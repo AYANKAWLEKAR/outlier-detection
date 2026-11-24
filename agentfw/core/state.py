@@ -29,6 +29,7 @@ __all__ = [
     "StateStore",
     "key_cal",
     "key_flow",
+    "key_hold",
     "key_kind",
     "key_mag",
     "key_nov",
@@ -174,6 +175,10 @@ def key_flow(a: str, t: str, p: str) -> str:
 
 def key_cal(a: str) -> str:
     return "c:" + _esc(a)
+
+
+def key_hold(a: str) -> str:
+    return _key("hold", a)
 
 
 def key_kind(a: str, t: str) -> str:
