@@ -41,7 +41,12 @@ from time import perf_counter_ns
 from types import MappingProxyType
 
 from agentfw.core.calibration import Calibrator
-from agentfw.core.config import CAL_CENSOR_MODES, EngineConfig
+from agentfw.core.config import (
+    CAL_CENSOR_MODES,
+    HOLD_CAL_MODES,
+    LEARN_FLAGGED_MODES,
+    EngineConfig,
+)
 from agentfw.core.detectors.base import SubDetector, signed_log1p, value_key
 from agentfw.core.detectors.magnitude import RESP_FIELD, MagnitudeDetector
 from agentfw.core.detectors.novelty import NoveltyDetector
@@ -104,6 +109,24 @@ class Engine:
             raise ValueError(f"unknown detectors {sorted(unknown)}; known: {DETECTOR_ORDER}")
         if cfg.cal_censor not in CAL_CENSOR_MODES:
             raise ValueError(f"unknown cal_censor {cfg.cal_censor!r}; known: {CAL_CENSOR_MODES}")
+        if cfg.learn_flagged not in LEARN_FLAGGED_MODES:
+            raise ValueError(
+                f"unknown learn_flagged {cfg.learn_flagged!r}; known: {LEARN_FLAGGED_MODES}"
+            )
+        if cfg.hold_cal not in HOLD_CAL_MODES:
+            raise ValueError(f"unknown hold_cal {cfg.hold_cal!r}; known: {HOLD_CAL_MODES}")
+        if cfg.hold_min_sessions < 2:
+            raise ValueError(f"hold_min_sessions must be >= 2, got {cfg.hold_min_sessions}")
+        if cfg.hold_min_days < 1:
+            raise ValueError(f"hold_min_days must be >= 1, got {cfg.hold_min_days}")
+        if cfg.hold_max_keys < 1:
+            raise ValueError(f"hold_max_keys must be >= 1, got {cfg.hold_max_keys}")
+        if cfg.hold_warm_n < 0:
+            raise ValueError(f"hold_warm_n must be >= 0, got {cfg.hold_warm_n}")
+        if cfg.learn_flagged == "hold" and cfg.cal_censor != "none":
+            raise ValueError(
+                "learn_flagged='hold' needs cal_censor='none' (one censoring at a time)"
+            )
         self.cfg = cfg
         self.store: StateStore = DictStore() if store is None else store
         self.enabled = frozenset(enabled)

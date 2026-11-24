@@ -10,6 +10,10 @@ __all__ = [
     "CalCensor",
     "Direction",
     "EngineConfig",
+    "HOLD_CAL_MODES",
+    "LEARN_FLAGGED_MODES",
+    "HoldCal",
+    "LearnFlagged",
     "PriorsMode",
     "ScoreModel",
     "VelCountStat",
@@ -20,7 +24,11 @@ Direction = Literal["up", "both"]
 CalCensor = Literal["none", "drop", "winsorize"]
 VelCountStat = Literal["logz", "poisson"]
 ScoreModel = Literal["z", "tail"]
+LearnFlagged = Literal["all", "hold"]
+HoldCal = Literal["skip", "theta"]
 CAL_CENSOR_MODES: tuple[CalCensor, ...] = ("none", "drop", "winsorize")
+LEARN_FLAGGED_MODES: tuple[LearnFlagged, ...] = ("all", "hold")
+HOLD_CAL_MODES: tuple[HoldCal, ...] = ("skip", "theta")
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -116,6 +124,17 @@ class EngineConfig:
     cal_censor: CalCensor = "none"
     # ... applied only once the agent's calibrator holds this many scores (shadow, then censor).
     cal_censor_min_n: int = 0
+    # Amendment A2 (hold what the engine flags), opt-in. "all" (today): every call the engine does
+    # not block is learned from. "hold": a flagged call is held back from the baseline and the
+    # calibrator until it recurs. The hold_* values are placeholders until the seed-0 grid
+    # (plan Task 6) freezes them.
+    learn_flagged: LearnFlagged = "all"
+    # What the calibrator sees for a held call: "skip" nothing, "theta" the threshold.
+    hold_cal: HoldCal = "skip"
+    hold_warm_n: int = 500
+    hold_min_sessions: int = 3
+    hold_min_days: int = 2
+    hold_max_keys: int = 4096
 
     def replace(self, **kw: Any) -> EngineConfig:
         """Return a copy with the given fields changed (``TypeError`` on unknown names)."""

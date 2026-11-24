@@ -89,6 +89,17 @@ A1_DEFAULTS: dict[str, object] = {
     "mag_bool_numeric": True,
 }
 
+# Amendment A2: opt-in hold fields, defaults keep today's behaviour (hold_* are placeholders
+# until the seed-0 grid freezes them).
+A2_DEFAULTS: dict[str, object] = {
+    "learn_flagged": "all",
+    "hold_cal": "skip",
+    "hold_warm_n": 500,
+    "hold_min_sessions": 3,
+    "hold_min_days": 2,
+    "hold_max_keys": 4096,
+}
+
 
 def test_engine_config_defaults_match_global_constraints() -> None:
     expected = (
@@ -98,6 +109,7 @@ def test_engine_config_defaults_match_global_constraints() -> None:
         | DECISION_OVERRIDES
         | USER_DECISION_DEFAULTS
         | A1_DEFAULTS
+        | A2_DEFAULTS
     )
     assert dataclasses.asdict(EngineConfig()) == expected
 
@@ -149,3 +161,15 @@ def test_tool_hint_defaults_and_immutability() -> None:
         h2.kind = "read"  # type: ignore[misc]
     with pytest.raises(TypeError):
         h2.field_hints["x"] = "count"  # type: ignore[index]
+
+
+def test_hold_fields_default_to_todays_behaviour() -> None:
+    cfg = EngineConfig()
+    assert cfg.learn_flagged == "all"
+    assert (
+        cfg.hold_cal,
+        cfg.hold_warm_n,
+        cfg.hold_min_sessions,
+        cfg.hold_min_days,
+        cfg.hold_max_keys,
+    ) == ("skip", 500, 3, 2, 4096)

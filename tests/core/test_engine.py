@@ -1213,3 +1213,21 @@ def test_bool_numeric_does_not_feed_pooled_priors() -> None:
     eng, _ = _qty_engine([1] * 60, A1)
     assert eng.store.get(key_mag("a", "shop.order", "qty")) is not None
     assert eng.store.get(key_prior_mag("shop.order", "qty")) is None
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"learn_flagged": "nope"},
+        {"hold_cal": "nope"},
+        {"learn_flagged": "hold", "hold_min_sessions": 1},
+        {"learn_flagged": "hold", "hold_min_days": 0},
+        {"learn_flagged": "hold", "hold_max_keys": 0},
+        {"learn_flagged": "hold", "hold_warm_n": -1},
+        # one censoring mechanism at a time
+        {"learn_flagged": "hold", "cal_censor": "drop"},
+    ],
+)
+def test_engine_rejects_bad_hold_config(kw: dict[str, object]) -> None:
+    with pytest.raises(ValueError):
+        Engine(EngineConfig().replace(**kw))
