@@ -8,12 +8,14 @@ from pathlib import Path
 from typing import Any
 
 import anyio
+import numpy as np
 import orjson
 import pytest
 from mcp import Client
 from mcp.types import CallToolResult, TextContent
 
 from agentfw.bench.dataset import load_traces
+from agentfw.core.config import EngineConfig
 from agentfw.core.engine import Engine
 from agentfw.core.envelope import (
     ActionEnvelope,
@@ -28,6 +30,7 @@ from agentfw.core.envelope import (
 from agentfw.core.patterns import is_id_like
 from agentfw.sandbox.proxy_py import FirewallProxy, JsonlSink, MutationResult
 from agentfw.sandbox.tools.stripe_server import fake_stripe_ids
+from tests.factories import make_env
 from tests.sandbox.proxy.conftest import COMPANY, SESSION, MemorySink, make_proxy
 from tests.sandbox.proxy.flaky import NOT_JSON
 
@@ -543,3 +546,32 @@ async def test_shadow_engine_end_to_end_writes_jsonl(tmp_path: Path) -> None:
     assert all(0.0 <= v["result"]["fused_score"] <= 1.0 for v in verdicts)
     assert [lab.envelope_id for lab in labels] == [calls[2].envelope_id]
     assert calls[-1].response_meta is not None and calls[-1].response_meta.error is True
+
+
+async def test_proxy_shadow_holds() -> None:
+    """A2: with ``learn_flagged="hold"`` the shadow engine holds a call it flags itself, though the
+    proxy updates every call with ``ALLOWED``."""
+    eng = Engine(EngineConfig().replace(learn_flagged="hold", hold_warm_n=0))
+    rng = np.random.default_rng(0)
+    start = 1_700_000_000_000 - 300 * 60_000
+    for i, x in enumerate(rng.lognormal(3.6, 0.35, 250)):
+        e = make_env(
+            session_id=f"w{i // 10}", agent_id=SESSION.agent_id, tool_id="stripe.create_refund",
+            ts_unix_ms=start + i * 60_000,
+            args={"charge_id": CHARGE_ID, "amount": round(float(x), 2), "reason": "x"},
+        )  # fmt: skip
+        eng.score(e)
+        eng.update(e, Outcome.APPROVED)  # learned as today in either mode
+    sink = MemorySink()
+    async with make_proxy(sink=sink, shadow=eng) as (proxy, _, _spies):
+        await proxy.call_tool(
+            "stripe.create_refund", {"charge_id": CHARGE_ID, "amount": 36.0, "reason": "x"}
+        )
+        assert sink.verdicts[-1][1].decision is Decision.ALLOW
+        assert eng.hold_stats()["held"] == 0
+        await proxy.call_tool(  # the fake backend refuses the amount; the call is still recorded
+            "stripe.create_refund", {"charge_id": CHARGE_ID, "amount": 1e6, "reason": "x"}
+        )
+    assert len(sink.calls) == 2  # shadow mode never blocks: both forwarded and logged
+    assert sink.verdicts[-1][1].decision in {Decision.BLOCK, Decision.REQUIRE_APPROVAL}
+    assert eng.hold_stats()["held"] == 1

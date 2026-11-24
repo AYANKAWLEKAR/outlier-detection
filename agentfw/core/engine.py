@@ -3,15 +3,29 @@
 ``score(e)`` (pure): look up the type of every flat and derived path once (``TypeView`` as of
 *before* this envelope), run the enabled sub-detectors, fuse (§6.7), and read the agent's
 calibrated threshold and decision band (§6.8). The result carries ``field_types`` for every
-path. The engine remembers ``(envelope_id, fused)`` of the last score; that cache is not
-detector state (it is not in the store and never counted by ``state_bytes``).
+path. The engine remembers ``(envelope_id, fused, threshold, flagged, key)`` of the last score
+(``flagged``: decision ``BLOCK`` or ``REQUIRE_APPROVAL``; ``key``: the A2 pattern key, computed only
+with ``learn_flagged="hold"`` for a flagged call); that cache is not detector state (it is not in
+the store and never counted by ``state_bytes``).
 
 ``update(e, outcome)``: nothing moves unless the outcome is ``ALLOWED`` / ``APPROVED`` (a blocked
 or denied action never moves a baseline; two exceptions (Task 1.15): with the opt-in
 ``cal_censor="winsorize"`` a ``BLOCKED`` call the engine itself would block (fused >= threshold)
 adds that threshold to the calibrator, and with ``vel_count_attempts`` (default on by user
 decision, decision 008; off = spec) a refused call counts in velocity's current window -- neither
-moves a baseline distribution). Otherwise, in order:
+moves a baseline distribution).
+
+Amendment A2 (opt-in ``learn_flagged="hold"``; default ``"all"`` = the rule below unchanged): an
+``ALLOWED`` call that ``score()`` just flagged (its cache entry, so never an unscored call), once
+the agent's calibrator is warm (``n_scored >= hold_warm_n``, read before anything moves), touches
+the agent's recurrence table (``agentfw.core.hold``) under its pattern key. While that key is not
+established the call is **held**: only velocity's refused window counts it (``observe_refused``)
+and, with ``hold_cal="theta"``, the calibrator gets the threshold once per (session, key); no
+detector, prior, type or calibrator sample moves. Once the key is established the call is learned
+as below, except that the calibrator takes its fused score only on the first touch of the
+(session, key). ``APPROVED`` calls, unflagged calls and cold agents are learned as below.
+
+Otherwise, in order:
 
 1. the fused score and threshold that decided ``e``: the cached ones when they are ``e``'s, else
    a fresh pure score (and the current threshold) computed *before* anything below mutates state;
@@ -54,6 +68,7 @@ from agentfw.core.detectors.sequence import SequenceDetector
 from agentfw.core.detectors.velocity import VelocityDetector
 from agentfw.core.envelope import (
     ActionEnvelope,
+    Decision,
     DetectorResult,
     DetectorScore,
     FieldType,
@@ -61,6 +76,7 @@ from agentfw.core.envelope import (
 )
 from agentfw.core.fusion import FusionResult, fuse
 from agentfw.core.hints import ToolHint
+from agentfw.core.hold import HoldTable, pattern_key
 from agentfw.core.patterns import try_number
 from agentfw.core.priors import PooledPriors
 from agentfw.core.schema_infer import TypeInference, TypeView
@@ -72,6 +88,8 @@ DETECTOR_ORDER = ("magnitude", "novelty", "velocity", "sequence")
 ALL_DETECTORS = frozenset(DETECTOR_ORDER)
 
 _LEARN = frozenset({Outcome.ALLOWED, Outcome.APPROVED})
+_FLAGGED = frozenset({Decision.BLOCK, Decision.REQUIRE_APPROVAL})  # as the replay's review loop
+_HOLD_STATS = ("held", "learned_established", "learned_cold", "cal_skipped_repeat")
 _CATEGORICAL = frozenset({FieldType.CATEGORICAL, FieldType.ID})
 _NO_HINTS: Mapping[str, ToolHint] = MappingProxyType({})
 
@@ -153,13 +171,24 @@ class Engine:
         self._velocity = (
             vel if isinstance(vel, VelocityDetector) and "velocity" in self.enabled else None
         )
-        self._cache: tuple[str, float, float] | None = None  # (envelope_id, fused, threshold)
+        self._hold = HoldTable(self.store, cfg) if cfg.learn_flagged == "hold" else None
+        # (envelope_id, fused, threshold, flagged, pattern key or None)
+        self._cache: tuple[str, float, float, bool, str | None] | None = None
+        self._hold_stats = dict.fromkeys(_HOLD_STATS, 0)  # process counters, not store state
 
     # -- Detector protocol ---------------------------------------------------------------------
 
     def reset(self) -> None:
         self.store.clear()
         self._cache = None
+        self._hold_stats = dict.fromkeys(_HOLD_STATS, 0)
+
+    def hold_stats(self) -> dict[str, int]:
+        """A2 counters since construction or ``reset()``: ``held`` (not learned),
+        ``learned_established`` / ``learned_cold`` (flagged ``ALLOWED`` calls learned because their
+        key is established / the calibrator was not warm yet) and ``cal_skipped_repeat`` (an
+        established call whose calibrator sample was skipped as a repeat of its (session, key))."""
+        return dict(self._hold_stats)
 
     def score(self, e: ActionEnvelope) -> DetectorResult:
         t0 = perf_counter_ns()
@@ -168,7 +197,9 @@ class Engine:
         agent = e.agent_id
         theta = self.calibrator.threshold(agent)
         decision = self.calibrator.decide(agent, fr.fused)
-        self._cache = (e.envelope_id, fr.fused, theta)
+        flagged = decision in _FLAGGED  # NaN fused decides ALLOW: never flagged
+        key = pattern_key(e, per, self.cfg) if flagged and self._hold is not None else None
+        self._cache = (e.envelope_id, fr.fused, theta, flagged, key)
         return DetectorResult(
             fused_score=fr.fused,
             per_detector=per,
@@ -183,9 +214,26 @@ class Engine:
         cached = self._cache
         fused: float | None = None
         theta = math.nan
+        key: str | None = None
         if cached is not None and cached[0] == e.envelope_id:
             self._cache = None
-            _, fused, theta = cached
+            _, fused, theta, _, key = cached  # key is set only for a flagged call under "hold"
+        cal_once = True  # False: an established key's repeat in its session skips the calibrator
+        if key is not None and outcome is Outcome.ALLOWED and self._hold is not None:
+            agent, stats = e.agent_id, self._hold_stats
+            if self.calibrator.n_scored(agent) < self.cfg.hold_warm_n:
+                stats["learned_cold"] += 1
+            else:
+                t = self._hold.touch(agent, key, e.session_id, e.ts_unix_ms)
+                if not t.established:  # held: counted as an attempt, learned nowhere else
+                    stats["held"] += 1
+                    if self._velocity is not None:
+                        self._velocity.observe_refused(e)
+                    if self.cfg.hold_cal == "theta" and t.first_in_session:
+                        self.calibrator.observe_censored(agent, theta)
+                    return
+                stats["learned_established"] += 1
+                cal_once = t.first_in_session
         censor = self.cfg.cal_censor
         if censor != "none" and self.calibrator.n_scored(e.agent_id) < self.cfg.cal_censor_min_n:
             censor = "none"  # still in shadow: learn like the spec
@@ -206,7 +254,9 @@ class Engine:
         for d in self._detectors:
             d.update(e, view)
         self._observe_priors(e, view)
-        if censor == "none" or fused < theta:
+        if not cal_once:
+            self._hold_stats["cal_skipped_repeat"] += 1
+        elif censor == "none" or fused < theta:
             self.calibrator.observe(e.agent_id, fused, outcome)
         elif censor == "winsorize":
             self.calibrator.observe(e.agent_id, theta, outcome)

@@ -1231,3 +1231,21 @@ def test_bool_numeric_does_not_feed_pooled_priors() -> None:
 def test_engine_rejects_bad_hold_config(kw: dict[str, object]) -> None:
     with pytest.raises(ValueError):
         Engine(EngineConfig().replace(**kw))
+
+
+def test_engine_rejects_hold_range_violation_under_default_learn_flagged() -> None:
+    """The hold_* ranges are checked whatever ``learn_flagged`` says."""
+    assert EngineConfig().learn_flagged == "all"
+    with pytest.raises(ValueError, match="hold_min_sessions"):
+        Engine(EngineConfig().replace(hold_min_sessions=1))
+
+
+def test_engine_accepts_hold_mode() -> None:
+    eng = Engine(EngineConfig().replace(learn_flagged="hold"))
+    assert eng.cfg.learn_flagged == "hold"
+    assert eng.hold_stats() == {
+        "held": 0,
+        "learned_established": 0,
+        "learned_cold": 0,
+        "cal_skipped_repeat": 0,
+    }
