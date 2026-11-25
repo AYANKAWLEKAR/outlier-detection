@@ -18,12 +18,14 @@ from agentfw.bench.lag_probe import (
     START_DAY,
     VELOCITY_COPIES,
     WINDOW_DAYS,
+    control_ids,
     inject,
     lag_days,
+    lag_detail,
     start_ms_of,
 )
 from agentfw.bench.replay import ScoreRow
-from agentfw.core.envelope import RawCall
+from agentfw.core.envelope import Label, RawCall
 
 T0 = 1_700_000_000_000
 START_MS = start_ms_of(
@@ -80,11 +82,12 @@ def _make() -> list[RawCall]:
 
 
 RAWS = _make()
+LABELS: dict[str, Label] = {}
 
 
 def test_inject_is_deterministic_and_touches_only_probe_sessions() -> None:
-    a, ids_a = inject(RAWS)
-    b, ids_b = inject(RAWS)
+    a, ids_a = inject(RAWS, LABELS)
+    b, ids_b = inject(RAWS, LABELS)
     assert a == b and ids_a == ids_b and all(ids_a.values())
     assert {r.envelope_id for r in RAWS} <= {r.envelope_id for r in a}
     assert set(ids_a) == {p.name for p in PROBES}
@@ -102,13 +105,12 @@ def test_inject_is_deterministic_and_touches_only_probe_sessions() -> None:
 
 
 def test_velocity_copies_and_seq_numbers() -> None:
-    a, ids = inject(RAWS)
+    a, ids = inject(RAWS, LABELS)
     n_orig = sum(1 for r in RAWS if r.agent_id == "support-refunds-c")
-    vel = [r for r in a if r.envelope_id in ids["velocity"]]
     assert len(ids["velocity"]) > 0
-    copies = [r for r in vel if r.envelope_id.endswith(("-p1", "-p2"))]
-    assert len(copies) == VELOCITY_COPIES * (len(vel) - len(copies))
-    assert len(copies) > 0 and len(vel) <= n_orig * (1 + VELOCITY_COPIES)
+    assert all(e.endswith(("-p1", "-p2")) for e in ids["velocity"])
+    n_probe_orig = len(ids["velocity"]) // VELOCITY_COPIES
+    assert len(ids["velocity"]) == VELOCITY_COPIES * n_probe_orig <= n_orig * VELOCITY_COPIES
     sessions: dict[str, list[RawCall]] = {}
     for r in a:
         sessions.setdefault(r.session_id, []).append(r)
@@ -150,43 +152,163 @@ def day_rows(flagged_share: list[float], per_day: int = 100) -> list[ScoreRow]:
     return rows
 
 
+def _rows(
+    flags: list[int], totals: list[int], prefix: str, label: str = "benign"
+) -> list[ScoreRow]:
+    """``totals[d]`` scored rows on day d, the first ``flags[d]`` of them flagged."""
+    rows: list[ScoreRow] = []
+    for d, (f, n) in enumerate(zip(flags, totals, strict=True)):
+        for i in range(n):
+            rows.append(
+                ScoreRow(
+                    envelope_id=f"{prefix}{d}-{i}",
+                    session_id="s",
+                    agent_id="a",
+                    tool_id="a.b",
+                    ts_unix_ms=START_MS + d * DAY_MS + i,
+                    split="test",
+                    fused_score=1.0 if i < f else 0.0,
+                    per_detector_json="{}",
+                    label=label,
+                    attack_family=None,
+                    attack_id=None,
+                    injection_level=None,
+                    strength=None,
+                    step=None,
+                    control_type=None,
+                    is_warm=True,
+                    n_key_obs=0,
+                    latency_us=0.0,
+                    threshold=1.0,
+                )
+            )
+    return rows
+
+
+def _lag(
+    probe: list[ScoreRow], control: list[ScoreRow] | None = None, cal_delta: float = 0.1
+) -> int:
+    ctl = control or []
+    return lag_days(probe + ctl, _ids(probe), _ids(ctl), START_MS, cal_delta)
+
+
 def _ids(rows: list[ScoreRow]) -> set[str]:
     return {r.envelope_id for r in rows}
 
 
-def test_lag_is_first_day_after_which_share_stays_low() -> None:
-    rows = day_rows([1.0, 1.0, 0.5, 0.0, 0.04, 0.0] + [0.0] * 15)
-    assert lag_days(rows, _ids(rows), START_MS, 0.1) == 3
+W = WINDOW_DAYS
+
+
+def test_lag_is_first_day_after_which_pooled_share_stays_low() -> None:
+    flags = [10, 10, 5, 0, 0, 0] + [0] * 15
+    assert _lag(_rows(flags, [10] * W, "p")) == 3  # day 2's window (5+0+0)/30 is still > 0.05
 
 
 def test_lag_never_settling_is_window() -> None:
-    rows = day_rows([1.0] * 21)
-    assert lag_days(rows, _ids(rows), START_MS, 0.1) == WINDOW_DAYS
+    assert _lag(_rows([10] * W, [10] * W, "p")) == WINDOW_DAYS
 
 
-def test_lag_ignores_unscored_and_other_ids() -> None:
-    rows = day_rows([0.0] * 21)
+def test_sparse_trailing_day_with_one_flag_does_not_set_lag() -> None:
+    flags = [0] * W
+    totals = [20] * W
+    flags[W - 1], totals[W - 1] = 1, 2  # last day: 1 of 2 flagged
+    assert _lag(_rows(flags, totals, "p")) == 0
+
+
+def test_probe_share_equal_to_control_rate_has_lag_zero() -> None:
+    probe = _rows([2] * W, [20] * W, "p")  # 10% flagged, as the control
+    control = _rows([10] * W, [100] * W, "c")
+    assert _lag(probe, control) == 0
+    assert _lag(probe) == WINDOW_DAYS  # against no control (C=0) it never settles
+
+
+def test_empty_pooled_window_counts_as_satisfied() -> None:
+    flags = [5] * 3 + [0] * 18
+    totals = [10] * 3 + [0] * 18
+    assert (
+        _lag(_rows(flags, totals, "p")) == 3
+    )  # windows 0-2 are above control; day 3 pools no rows
+
+
+def test_lag_ignores_unscored_attack_and_other_ids() -> None:
+    rows = _rows([0] * W, [10] * W, "p")
     rows[0].threshold = None
     rows[1].fused_score = float("nan")
-    other = day_rows([1.0] * 21)
-    for r in other:
-        r.envelope_id = "o" + r.envelope_id
-    assert lag_days(rows + other, _ids(rows), START_MS, 0.1) == 0
+    other = _rows([10] * W, [10] * W, "o")
+    assert lag_days(rows + other, _ids(rows), set(), START_MS, 0.1) == 0
+    # an attack-labelled control row is not part of the control
+    ctl = _rows([10] * W, [10] * W, "c", label="attack")
+    assert lag_detail(rows + ctl, _ids(rows), _ids(ctl), START_MS, 0.1)["control"]["n"] == 0
 
 
 def test_lag_band_uses_cal_delta() -> None:
-    rows = day_rows([0.0] * 21)
+    rows = _rows([0] * W, [10] * W, "p")
     for r in rows:
         r.fused_score = 0.95  # threshold 1.0: flagged only if cal_delta >= 0.05
-    assert lag_days(rows, _ids(rows), START_MS, 0.1) == WINDOW_DAYS
-    assert lag_days(rows, _ids(rows), START_MS, 0.01) == 0
+    assert _lag(rows, cal_delta=0.1) == WINDOW_DAYS
+    assert _lag(rows, cal_delta=0.01) == 0
+
+
+def test_lag_detail_is_auditable() -> None:
+    probe = _rows([2] * W, [20] * W, "p")
+    control = _rows([10] * W, [100] * W, "c")
+    d = lag_detail(probe + control, _ids(probe), _ids(control), START_MS, 0.1)
+    assert d["lag"] == 0
+    assert d["control"] == {"n": 100 * W, "flagged": 10 * W, "share": 0.1}
+    assert d["probe_n"] == [20] * W and d["probe_flagged"] == [2] * W
+    assert len(d["pooled_share"]) == W - 2 and d["pooled_share"][0] == 0.1
+
+
+def _session_raws(sess: str, agent: str, n: int = 3) -> list[RawCall]:
+    late = T0 + (START_DAY + 1) * DAY_MS
+    return [_raw(agent, sess, k, late + k * 100) for k in range(n)]
+
+
+def _probe_session_ids(n: int) -> list[str]:
+    ids = [f"ps{i}" for i in range(2000)]
+    from agentfw.bench.lag_probe import _is_probe_session
+
+    return [s for s in ids if _is_probe_session(s)][:n]
+
+
+def test_attack_sessions_are_excluded_from_probes_and_control() -> None:
+    s_ok, s_bad = _probe_session_ids(2)
+    raws = [_raw("support-refunds-a", "early", 0, T0)]
+    raws += _session_raws(s_ok, "support-refunds-a") + _session_raws(s_bad, "support-refunds-a")
+    labels = {
+        f"{s_bad}-1": Label(
+            envelope_id=f"{s_bad}-1",
+            label="attack",
+            attack_family="novel_target",
+            attack_id="a1",
+            injection_level="action",
+        )
+    }
+    out, ids = inject(raws, labels)
+    assert ids["novelty"] == {f"{s_ok}-{k}" for k in range(3)}
+    assert [r for r in out if r.session_id == s_bad] == [r for r in raws if r.session_id == s_bad]
+    ctl = control_ids(raws, labels)
+    assert not (ctl["novelty"] & ids["novelty"])
+    assert f"{s_bad}-1" not in ctl["novelty"]  # attack-labelled: never a control
+
+
+def test_non_list_to_is_replaced_by_a_string() -> None:
+    (s,) = _probe_session_ids(1)
+    r = _raw("support-refunds-a", s, 0, T0 + (START_DAY + 1) * DAY_MS)
+    raws = [
+        _raw("support-refunds-a", "early", 0, T0),
+        r.model_copy(update={"args": {"to": "a@b.example"}}),
+    ]
+    out, ids = inject(raws, {})
+    assert ids["novelty"] == {r.envelope_id}
+    assert {x.envelope_id: x for x in out}[r.envelope_id].args["to"] == NOVELTY_VALUE
 
 
 def test_probe_agents_exist_in_sw1() -> None:
     d = Path("traces/sw1-seed0")
     if not d.is_dir():
         pytest.skip("traces/sw1-seed0 not present")
-    raws, _, _ = load_dir(d)
+    raws, _labels, _ = load_dir(d)
     start = start_ms_of(raws)
     for p in PROBES:
         assert any(

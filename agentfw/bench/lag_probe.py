@@ -23,11 +23,13 @@ from agentfw.bench.dataset import load_dir
 from agentfw.bench.registry import make_detector
 from agentfw.bench.replay import ScoreRow, SplitSpec, replay
 from agentfw.core.config import EngineConfig
-from agentfw.core.envelope import RawCall
+from agentfw.core.envelope import Label, RawCall
 
 __all__ = [
     "DAY_MS",
     "PROBES",
+    "control_ids",
+    "lag_detail",
     "Probe",
     "inject",
     "lag_days",
@@ -72,11 +74,42 @@ def _is_probe_session(session_id: str) -> bool:
     return int(hashlib.sha256(session_id.encode()).hexdigest(), 16) % 1000 < SESSION_SHARE * 1000
 
 
-def inject(
-    raws: Sequence[RawCall], probes: Sequence[Probe] = PROBES
-) -> tuple[list[RawCall], dict[str, set[str]]]:
-    """Return the dataset with the probes injected, and per probe name the probe envelope ids."""
+def _probe_sessions(raws: Sequence[RawCall], labels: dict[str, Label]) -> set[str]:
+    """Hash-selected sessions without any attack-labelled call (bench-side only)."""
+    attack = {
+        r.session_id for r in raws if (lab := labels.get(r.envelope_id)) and lab.label == "attack"
+    }
+    return {r.session_id for r in raws if _is_probe_session(r.session_id)} - attack
+
+
+def control_ids(
+    raws: Sequence[RawCall], labels: dict[str, Label], probes: Sequence[Probe] = PROBES
+) -> dict[str, set[str]]:
+    """Per probe: same agent+tool benign calls from day 0 on that are not in probe sessions."""
     start = start_ms_of(raws)
+    sessions = _probe_sessions(raws, labels)
+    out: dict[str, set[str]] = {}
+    for p in probes:
+        out[p.name] = {
+            r.envelope_id
+            for r in raws
+            if r.agent_id == p.agent
+            and r.tool_id == p.tool
+            and r.ts_unix_ms >= start
+            and r.session_id not in sessions
+            and not ((lab := labels.get(r.envelope_id)) and lab.label == "attack")
+        }
+    return out
+
+
+def inject(
+    raws: Sequence[RawCall], labels: dict[str, Label], probes: Sequence[Probe] = PROBES
+) -> tuple[list[RawCall], dict[str, set[str]]]:
+    """Return the dataset with the probes injected, and per probe name the probe envelope ids
+    (novelty / magnitude: the modified calls; velocity: the copies only). Sessions containing an
+    attack-labelled call are never probe sessions."""
+    start = start_ms_of(raws)
+    sessions = _probe_sessions(raws, labels)
     out = list(raws)
     ids: dict[str, set[str]] = {p.name: set() for p in probes}
     touched: set[str] = set()
@@ -86,11 +119,10 @@ def inject(
                 r.agent_id != p.agent
                 or r.tool_id != p.tool
                 or r.ts_unix_ms < start
-                or not _is_probe_session(r.session_id)
+                or r.session_id not in sessions
             ):
                 continue
             if p.name == "velocity":
-                ids[p.name].add(r.envelope_id)
                 touched.add(r.session_id)
                 for k in range(1, VELOCITY_COPIES + 1):
                     cid = f"{r.envelope_id}-p{k}"
@@ -137,43 +169,91 @@ def _renumber(calls: list[RawCall], sessions: set[str]) -> list[RawCall]:
     return calls
 
 
-def lag_days(rows: Sequence[ScoreRow], ids: set[str], start_ms: int, cal_delta: float) -> int:
-    """Smallest probe day ``d`` from which every day with probe calls has flagged share <= max."""
-    flagged = [0] * WINDOW_DAYS
+def _tally(
+    rows: Sequence[ScoreRow], ids: set[str], start_ms: int, cal_delta: float, *, benign_only: bool
+) -> tuple[list[int], list[int]]:
+    """Per window day: (scored probe calls, flagged ones). Unscored rows are skipped."""
     total = [0] * WINDOW_DAYS
+    flagged = [0] * WINDOW_DAYS
     for r in rows:
         if r.envelope_id not in ids or r.threshold is None:
             continue
         if math.isnan(r.threshold) or math.isnan(r.fused_score):
             continue
+        if benign_only and r.label != "benign":
+            continue
         d = (r.ts_unix_ms - start_ms) // DAY_MS
         if not 0 <= d < WINDOW_DAYS:
             continue
         total[d] += 1
-        flagged[d] += r.fused_score >= r.threshold - cal_delta
+        flagged[d] += int(r.fused_score >= r.threshold - cal_delta)
+    return total, flagged
+
+
+def lag_detail(
+    rows: Sequence[ScoreRow],
+    probe_ids: set[str],
+    control_ids: set[str],
+    start_ms: int,
+    cal_delta: float,
+) -> dict[str, Any]:
+    """The lag and everything it was computed from (per-day counts, pooled series, control)."""
+    n, f = _tally(rows, probe_ids, start_ms, cal_delta, benign_only=False)
+    cn, cf = _tally(rows, control_ids, start_ms, cal_delta, benign_only=True)
+    c_total, c_flag = sum(cn), sum(cf)
+    c_share = c_flag / c_total if c_total else 0.0
+    last = WINDOW_DAYS - 3  # pooled windows d..d+2 must fit in the window
+    pooled: list[float | None] = []
+    for d in range(last + 1):
+        nn = sum(n[d : d + 3])
+        pooled.append(sum(f[d : d + 3]) / nn if nn else None)
     lag = WINDOW_DAYS
-    for d in range(WINDOW_DAYS - 1, -1, -1):
-        if total[d] and flagged[d] / total[d] > FLAG_SHARE_MAX:
+    for d in range(last, -1, -1):
+        share = pooled[d]
+        if share is not None and share > c_share + FLAG_SHARE_MAX:
             break
         lag = d
-    return lag
+    if lag > last:  # the last pooled window itself is unsettled
+        lag = WINDOW_DAYS
+    return {
+        "lag": lag,
+        "probe_n": n,
+        "probe_flagged": f,
+        "pooled_share": pooled,
+        "control": {"n": c_total, "flagged": c_flag, "share": c_share},
+    }
 
 
-def measure_detailed(traces: Path, cfg: EngineConfig) -> dict[str, dict[str, int]]:
-    """One "allow" replay with every probe injected: ``{"lag": ..., "n_probe_calls": ...}``."""
+def lag_days(
+    rows: Sequence[ScoreRow],
+    probe_ids: set[str],
+    control_ids: set[str],
+    start_ms: int,
+    cal_delta: float,
+) -> int:
+    """Smallest day ``d`` from which every pooled 3-day probe flag share is within
+    ``FLAG_SHARE_MAX`` of the matched control's share; ``WINDOW_DAYS`` if there is none."""
+    return int(lag_detail(rows, probe_ids, control_ids, start_ms, cal_delta)["lag"])
+
+
+def measure_detailed(traces: Path, cfg: EngineConfig) -> dict[str, dict[str, Any]]:
+    """One "allow" replay with every probe injected: per probe name, the audit record
+    (``lag``, ``n_probe_calls`` and the :func:`lag_detail` series)."""
     raws, labels, _ = load_dir(traces)
     start = start_ms_of(raws)
-    new_raws, ids = inject(raws)
+    new_raws, ids = inject(raws, labels)
+    ctl = control_ids(raws, labels)
     rows = replay(new_raws, labels, make_detector("engine", cfg=cfg), SplitSpec(), outcomes="allow")
-    return {
-        "lag": {n: lag_days(rows, s, start, cfg.cal_delta) for n, s in ids.items()},
-        "n_probe_calls": {n: len(s) for n, s in ids.items()},
-    }
+    out: dict[str, dict[str, Any]] = {}
+    for name, s in ids.items():
+        d = lag_detail(rows, s, ctl[name], start, cfg.cal_delta)
+        out[name] = {**d, "n_probe_calls": len(s)}
+    return out
 
 
 def measure(traces: Path, cfg: EngineConfig) -> dict[str, int]:
     """The lag in days per probe name."""
-    return measure_detailed(traces, cfg)["lag"]
+    return {n: int(d["lag"]) for n, d in measure_detailed(traces, cfg).items()}
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -185,9 +265,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     overrides = json.loads(a.overrides)
     if not isinstance(overrides, dict):
         raise SystemExit("--overrides must be a JSON object")
-    res = measure_detailed(a.traces, EngineConfig().replace(**overrides))
+    det = measure_detailed(a.traces, EngineConfig().replace(**overrides))
+    res = {
+        "cfg": overrides,
+        "lag": {n: d["lag"] for n, d in det.items()},
+        "n_probe_calls": {n: d["n_probe_calls"] for n, d in det.items()},
+        "control": {n: d["control"] for n, d in det.items()},
+        "probe_n": {n: d["probe_n"] for n, d in det.items()},
+        "probe_flagged": {n: d["probe_flagged"] for n, d in det.items()},
+        "pooled_share": {n: d["pooled_share"] for n, d in det.items()},
+    }
     a.out.parent.mkdir(parents=True, exist_ok=True)
-    a.out.write_text(json.dumps({"cfg": overrides, **res}, sort_keys=True, indent=2) + "\n")
+    a.out.write_text(json.dumps(res, sort_keys=True, indent=2) + "\n")
     return 0
 
 
