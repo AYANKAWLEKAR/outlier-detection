@@ -135,6 +135,10 @@ class EngineConfig:
     hold_min_sessions: int = 3
     hold_min_days: int = 2
     hold_max_keys: int = 4096
+    # Revision 1 (task 6a): a day counts toward hold_min_days only if the key was flagged that day
+    # in >= max(1, ceil(hold_min_share * D)) distinct sessions of the agent, D = max(the agent's
+    # distinct sessions on the previous day, so far today). 0.0: off (the rule above unchanged).
+    hold_min_share: float = 0.0
 
     def replace(self, **kw: Any) -> EngineConfig:
         """Return a copy with the given fields changed (``TypeError`` on unknown names)."""

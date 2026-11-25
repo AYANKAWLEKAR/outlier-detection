@@ -98,6 +98,7 @@ A2_DEFAULTS: dict[str, object] = {
     "hold_min_sessions": 3,
     "hold_min_days": 2,
     "hold_max_keys": 4096,
+    "hold_min_share": 0.0,
 }
 
 

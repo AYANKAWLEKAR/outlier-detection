@@ -24,6 +24,8 @@ and, with ``hold_cal="theta"``, the calibrator gets the threshold once per (sess
 detector, prior, type or calibrator sample moves. Once the key is established the call is learned
 as below, except that the calibrator takes its fused score only on the first touch of the
 (session, key). ``APPROVED`` calls, unflagged calls and cold agents are learned as below.
+Under ``"hold"`` every call, whatever its outcome, flag or cache entry, is first counted in the
+agent's daily session counter (``HoldTable.observe_session``; a no-op with ``hold_min_share=0``).
 
 Otherwise, in order:
 
@@ -141,6 +143,8 @@ class Engine:
             raise ValueError(f"hold_max_keys must be >= 1, got {cfg.hold_max_keys}")
         if cfg.hold_warm_n < 0:
             raise ValueError(f"hold_warm_n must be >= 0, got {cfg.hold_warm_n}")
+        if not 0.0 <= cfg.hold_min_share <= 1.0:  # NaN fails too
+            raise ValueError(f"hold_min_share must be in [0, 1], got {cfg.hold_min_share}")
         if cfg.learn_flagged == "hold" and cfg.cal_censor != "none":
             raise ValueError(
                 "learn_flagged='hold' needs cal_censor='none' (one censoring at a time)"
@@ -219,6 +223,8 @@ class Engine:
             self._cache = None
             _, fused, theta, _, key = cached  # key is set only for a flagged call under "hold"
         cal_once = True  # False: an established key's repeat in its session skips the calibrator
+        if self._hold is not None:  # every call, any outcome: the agent's daily session count
+            self._hold.observe_session(e.agent_id, e.session_id, e.ts_unix_ms)
         if key is not None and outcome is Outcome.ALLOWED and self._hold is not None:
             agent, stats = e.agent_id, self._hold_stats
             if self.calibrator.n_scored(agent) < self.cfg.hold_warm_n:

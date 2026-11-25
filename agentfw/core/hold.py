@@ -77,14 +77,19 @@ def pattern_key(e: ActionEnvelope, per: Sequence[DetectorScore], cfg: EngineConf
 
 _DAY_MS = 86_400_000
 _RECENT = 16
+_DAY_SESSIONS = 4096  # cap of an agent's distinct sessions per day: the count saturates there
 
 
 @dataclass(slots=True)
 class HoldEntry:
     sessions: list[str] = field(default_factory=list)  # distinct, capped at hold_min_sessions
-    days: list[int] = field(default_factory=list)  # distinct, capped at hold_min_days
+    days: list[int] = field(default_factory=list)  # distinct qualifying days, capped at min_days
     established: bool = False  # sticky
     recent: list[str] = field(default_factory=list)  # last 16 sessions counted, oldest first
+    # hold_min_share > 0 only: the latest day touched and its distinct flagged sessions, kept
+    # until the day qualifies (then emptied), so never more than the threshold needs
+    tally_day: int | None = None
+    tally: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -92,32 +97,54 @@ class HoldEntry:
             "days": list(self.days),
             "established": self.established,
             "recent": list(self.recent),
+            "tally_day": self.tally_day,
+            "tally": list(self.tally),
         }
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Self:
+        tally_day = d.get("tally_day")
         return cls(
             [str(x) for x in d["sessions"]],
             [int(x) for x in d["days"]],
             bool(d["established"]),
             [str(x) for x in d["recent"]],
+            None if tally_day is None else int(tally_day),
+            [str(x) for x in d.get("tally", ())],
         )
 
 
 @register_record
 @dataclass(slots=True)
 class HoldRecord:
-    """Per-agent recurrence table; `keys` is in LRU order (oldest first)."""
+    """Per-agent recurrence table; `keys` is in LRU order (oldest first). With
+    ``hold_min_share > 0`` it also counts the agent's distinct sessions per day: `day` (the
+    latest day seen), `day_sessions` (that day's, capped at 4096) and `prev_total` (the day
+    before's count, 0 when no session was seen that day)."""
 
     KIND: ClassVar[str] = "hold"
     keys: OrderedDict[str, HoldEntry] = field(default_factory=OrderedDict)
+    day: int | None = None
+    day_sessions: set[str] = field(default_factory=set)
+    prev_total: int = 0
 
     def to_dict(self) -> dict[str, object]:
-        return {"keys": [[k, e.to_dict()] for k, e in self.keys.items()]}
+        return {
+            "keys": [[k, e.to_dict()] for k, e in self.keys.items()],
+            "day": self.day,
+            "day_sessions": sorted(self.day_sessions),
+            "prev_total": self.prev_total,
+        }
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Self:
-        return cls(OrderedDict((str(k), HoldEntry.from_dict(e)) for k, e in d["keys"]))
+        day = d.get("day")
+        return cls(
+            OrderedDict((str(k), HoldEntry.from_dict(e)) for k, e in d["keys"]),
+            None if day is None else int(day),
+            {str(x) for x in d.get("day_sessions", ())},
+            int(d.get("prev_total", 0)),
+        )
 
 
 @dataclass(frozen=True)
@@ -131,13 +158,34 @@ class HoldTable:
         self.store = store
         self.cfg = cfg
 
-    def touch(self, agent: str, key: str, session_id: str, ts_unix_ms: int) -> Touch:
-        cfg = self.cfg
+    def _record(self, agent: str) -> HoldRecord:
         k = key_hold(agent)
         rec = self.store.get(k)
         if not isinstance(rec, HoldRecord):
             rec = HoldRecord()
             self.store.put(k, rec)
+        return rec
+
+    def observe_session(self, agent: str, session_id: str, ts_unix_ms: int) -> None:
+        """Count `session_id` among the agent's distinct sessions of its day (UTC). A later day
+        starts a new count (the previous total is the old count if the new day is the next one,
+        else 0); a call dated before the current day counts toward the current day. A no-op
+        with ``hold_min_share == 0`` (the count is not needed: no record is created)."""
+        if not self.cfg.hold_min_share:
+            return
+        rec = self._record(agent)
+        day = ts_unix_ms // _DAY_MS
+        if rec.day is None:
+            rec.day = day
+        elif day > rec.day:
+            rec.prev_total = len(rec.day_sessions) if day == rec.day + 1 else 0
+            rec.day, rec.day_sessions = day, set()
+        if len(rec.day_sessions) < _DAY_SESSIONS:
+            rec.day_sessions.add(session_id)
+
+    def touch(self, agent: str, key: str, session_id: str, ts_unix_ms: int) -> Touch:
+        cfg = self.cfg
+        rec = self._record(agent)
         e = rec.keys.get(key)
         if e is None:
             e = rec.keys[key] = HoldEntry()
@@ -148,8 +196,12 @@ class HoldTable:
         if session_id not in e.sessions and len(e.sessions) < cfg.hold_min_sessions:
             e.sessions.append(session_id)
         day = ts_unix_ms // _DAY_MS
-        if day not in e.days and len(e.days) < cfg.hold_min_days:
-            e.days.append(day)
+        if len(e.days) < cfg.hold_min_days:
+            if not cfg.hold_min_share:
+                if day not in e.days:
+                    e.days.append(day)
+            else:
+                self._tally(rec, e, session_id, day)
         if len(e.sessions) >= cfg.hold_min_sessions and len(e.days) >= cfg.hold_min_days:
             e.established = True
         first = session_id not in e.recent
@@ -158,3 +210,19 @@ class HoldTable:
             if len(e.recent) > _RECENT:
                 del e.recent[0]
         return Touch(e.established, first)
+
+    def _tally(self, rec: HoldRecord, e: HoldEntry, session_id: str, day: int) -> None:
+        """The day qualifies once the key was flagged in max(1, ceil(share * D)) distinct
+        sessions, D = max(rec.prev_total, len(rec.day_sessions)) read at this touch (the engine
+        counts the call's session first). A touch dated before the tally's day counts toward
+        the tally's day, as in observe_session."""
+        if e.tally_day is None or day > e.tally_day:
+            e.tally_day, e.tally = day, []
+        if e.tally_day in e.days:  # already qualified: stays so
+            return
+        if session_id not in e.tally:
+            e.tally.append(session_id)
+        d = max(rec.prev_total, len(rec.day_sessions))
+        if len(e.tally) >= max(1, math.ceil(self.cfg.hold_min_share * d)):
+            e.days.append(e.tally_day)
+            e.tally = []

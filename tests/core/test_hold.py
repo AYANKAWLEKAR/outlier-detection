@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from agentfw.core.config import EngineConfig
 from agentfw.core.envelope import DetectorScore
 from agentfw.core.hold import HoldRecord, HoldTable, pattern_key
@@ -197,3 +199,160 @@ def test_hold_record_round_trips(tmp_path: Path) -> None:
         r = store.get(key_hold("a"))
         assert isinstance(r, HoldRecord)
         assert list(r.keys) == ["k3", "k2", "k4"]
+
+
+# -- revision 1: a day counts only with a share of the agent's sessions ------------------------
+
+SHARE = EngineConfig().replace(hold_min_share=0.10)  # hold_min_sessions=3, hold_min_days=2
+
+
+def _rec(store: DictStore, agent: str = "a") -> HoldRecord:
+    rec = store.get(key_hold(agent))
+    assert isinstance(rec, HoldRecord)
+    return rec
+
+
+def test_low_share_recurrence_never_establishes() -> None:
+    # agent runs 40 sessions/day; the key is flagged in 1 session/day for 10 days
+    t = HoldTable(DictStore(), SHARE)
+    for day in range(10):
+        for s in range(40):
+            t.observe_session("a", f"d{day}s{s}", DAY0 + day * DAY)
+        assert not t.touch("a", "k", f"d{day}s0", DAY0 + day * DAY).established
+
+
+def test_high_share_adoption_establishes_by_day_two() -> None:
+    # 40 sessions/day, the key flagged in 8 of them (20 %) on day 0 and day 1
+    t = HoldTable(DictStore(), SHARE)
+    for s in range(40):
+        t.observe_session("a", f"d0s{s}", DAY0)
+    day0 = [t.touch("a", "k", f"d0s{s}", DAY0).established for s in range(8)]
+    assert not any(day0)  # 3 sessions and day 0 qualified (4 of 40), but one day only
+    day1 = []
+    for s in range(40):  # interleaved: the previous day's 40 is the denominator from the start
+        ts = DAY0 + DAY + s
+        t.observe_session("a", f"d1s{s}", ts)
+        if s < 8:
+            day1.append(t.touch("a", "k", f"d1s{s}", ts).established)
+    assert day1 == [False, False, False, True, True, True, True, True]
+
+
+def test_previous_day_total_is_the_early_day_denominator() -> None:
+    # day 0: 40 sessions; day 1 first session flags the key -> 1 < ceil(0.1 * 40)
+    store = DictStore()
+    t = HoldTable(store, SHARE)
+    for s in range(40):
+        t.observe_session("a", f"d0s{s}", DAY0)
+    for s in range(4):
+        t.touch("a", "k", f"d0s{s}", DAY0)  # day 0 qualifies, 3 sessions reached
+    t.observe_session("a", "d1s0", DAY0 + DAY)
+    assert _rec(store).prev_total == 40
+    assert not t.touch("a", "k", "d1s0", DAY0 + DAY).established  # D = 40, not 1
+    for s in range(1, 4):
+        t.observe_session("a", f"d1s{s}", DAY0 + DAY + s)
+    touches = [t.touch("a", "k", f"d1s{s}", DAY0 + DAY + s).established for s in range(1, 4)]
+    assert touches == [False, False, True]
+    assert _rec(store).keys["k"].days == [20_000, 20_001]
+
+
+def test_day_rollover_gap_and_out_of_order_calls() -> None:
+    store = DictStore()
+    t = HoldTable(store, SHARE)
+    for s in range(30):
+        t.observe_session("a", f"s{s}", DAY0)
+    t.observe_session("a", "late", DAY0 + DAY)
+    rec = _rec(store)
+    assert (rec.day, rec.prev_total, sorted(rec.day_sessions)) == (20_001, 30, ["late"])
+    t.observe_session("a", "early", DAY0)  # out of order: counts toward the current day
+    assert (rec.day, sorted(rec.day_sessions)) == (20_001, ["early", "late"])
+    t.observe_session("a", "s", DAY0 + 3 * DAY)  # a gap: the previous day had no session
+    assert (rec.day, rec.prev_total, sorted(rec.day_sessions)) == (20_003, 0, ["s"])
+
+
+def test_threshold_is_at_least_one_session() -> None:
+    # tiny share: ceil(share * D) rounds up to one flagged session, never zero
+    t = HoldTable(DictStore(), EngineConfig().replace(hold_min_share=1e-9))
+    for s in ("s1", "s2", "s3"):
+        t.touch("a", "k", s, DAY0)  # no session observed at all: D = 0, still needs 1
+    assert t.touch("a", "k", "s4", DAY0 + DAY).established
+
+
+def test_qualified_day_stays_qualified_and_tally_is_dropped() -> None:
+    store = DictStore()
+    t = HoldTable(store, SHARE)
+    for s in range(20):
+        t.observe_session("a", f"s{s}", DAY0)
+    t.touch("a", "k", "s0", DAY0)
+    t.touch("a", "k", "s1", DAY0)  # 2 of 20: day qualifies
+    e = _rec(store).keys["k"]
+    assert e.days == [20_000] and e.tally == []
+    for s in range(20, 100):  # the denominator grows past the threshold later that day
+        t.observe_session("a", f"s{s}", DAY0)
+    t.touch("a", "k", "s2", DAY0)
+    assert e.days == [20_000] and e.tally == []
+
+
+def test_share_one_needs_every_session() -> None:
+    store = DictStore()
+    t = HoldTable(store, EngineConfig().replace(hold_min_share=1.0))
+    for s in range(3):
+        t.observe_session("a", f"s{s}", DAY0)
+    t.touch("a", "k", "s0", DAY0)
+    t.touch("a", "k", "s1", DAY0)
+    assert _rec(store).keys["k"].days == []
+    t.touch("a", "k", "s2", DAY0)
+    assert _rec(store).keys["k"].days == [20_000]
+
+
+def _sequence() -> list[tuple[str, str, str, int]]:
+    """A deterministic in-order mix of agents, keys, sessions and days."""
+    out = []
+    for i in range(600):
+        day = i // 60
+        key = "k0" if i % 3 else f"k{1 + (i // 3) % 4}"  # one frequent key, LRU churn on others
+        out.append((f"a{i % 2}", key, f"s{(i * 13) % 11}", DAY0 + day * DAY + i))
+    return out
+
+
+@pytest.mark.parametrize("share", [0.0, 1e-9])
+def test_share_zero_is_todays_rule(share: float) -> None:
+    """share 0.0 (and, for in-order calls, any share whose threshold is one session) gives the
+    touch sequence of the rule without the share, observe_session calls or not."""
+    plain = HoldTable(DictStore(), CFG.replace(hold_max_keys=3))
+    store = DictStore()
+    shared = HoldTable(store, CFG.replace(hold_max_keys=3, hold_min_share=share))
+    a = [plain.touch(*x) for x in _sequence()]
+    b = []
+    for agent, key, session, ts in _sequence():
+        shared.observe_session(agent, session, ts)
+        b.append(shared.touch(agent, key, session, ts))
+    assert a == b
+    assert any(x.established for x in a) and not all(x.established for x in a)
+    if share == 0.0:
+        t = HoldTable(empty := DictStore(), CFG)
+        t.observe_session("a", "s1", DAY0)
+        assert empty.get(key_hold("a")) is None  # off: no counting work, no record
+
+
+def test_session_counter_bounded_and_round_trips(tmp_path: Path) -> None:
+    store = DictStore()
+    t = HoldTable(store, SHARE)
+    for s in range(5000):
+        t.observe_session("a", f"s{s:05d}", DAY0)
+    rec = _rec(store)
+    assert len(rec.day_sessions) == 4096  # saturates
+    t.touch("a", "k", "s00001", DAY0)
+    d = rec.to_dict()
+    assert d["day_sessions"] == sorted(rec.day_sessions)
+    assert rec.keys["k"].to_dict()["tally"] == ["s00001"]
+    path = tmp_path / "s.jsonl"
+    store.dump(path)
+    after = DictStore()
+    after.load(path)
+    assert _rec(after).to_dict() == d
+    t.observe_session("a", "next", DAY0 + DAY)
+    assert (rec.prev_total, len(rec.day_sessions)) == (4096, 1)
+    # the round-tripped table counts on identically
+    t2 = HoldTable(after, SHARE)
+    t2.observe_session("a", "next", DAY0 + DAY)
+    assert _rec(after).to_dict() == rec.to_dict()

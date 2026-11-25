@@ -27,6 +27,7 @@ from agentfw.core.envelope import (
     RawCall,
 )
 from agentfw.core.fusion import FusionResult
+from agentfw.core.hold import HoldRecord
 from agentfw.core.state import key_cal, key_hold, key_mag, key_vel
 from tests.factories import make_env
 
@@ -302,6 +303,63 @@ def test_hold_cal_theta_adds_threshold_once_per_session(
         assert fed == [("cens", thetas[0]), ("cens", thetas[3])]
         rec = eng.store.get(key_cal("a1"))
         assert rec is not None and rec.n_scored == 252  # type: ignore[attr-defined]
+
+
+# -- revision 1: the agent's daily session counter --------------------------------------------
+
+
+def _hold_rec(eng: Engine) -> HoldRecord:
+    rec = eng.store.get(key_hold("a1"))
+    assert isinstance(rec, HoldRecord)
+    return rec
+
+
+def test_engine_counts_every_session_under_hold_only(tmp_path: Path) -> None:
+    def run(eng: Engine) -> None:
+        typical = call(36.6, SPIKE.ts_unix_ms, "u1")
+        eng.update(typical, Outcome.ALLOWED)  # unscored, unflagged
+        eng.score(e := spike(SPIKE.ts_unix_ms + MIN, "b1"))
+        eng.update(e, Outcome.BLOCKED)  # refused
+        eng.score(e := spike(SPIKE.ts_unix_ms + 2 * MIN, "d1"))
+        eng.update(e, Outcome.DENIED)
+        eng.score(SPIKE)
+        eng.update(SPIKE, Outcome.ALLOWED)  # held
+
+    ref = warmed(ALL.replace(hold_min_share=0.10))
+    run(ref)
+    assert not [r for r in records(ref, tmp_path).values() if r["kind"] == "hold"]
+
+    eng = warmed(HOLD.replace(hold_min_share=0.10))
+    run(eng)
+    assert eng.hold_stats() == {**STATS, "held": 1}
+    rec = _hold_rec(eng)
+    assert rec.day == D0 // DAY
+    expected = {f"w{i}" for i in range(25)} | {"u1", "b1", "d1", "x1"}
+    assert rec.day_sessions == expected  # APPROVED warm-up calls are counted too
+
+
+def test_engine_counts_the_session_before_the_hold_branch() -> None:
+    """Two days after the warm-up (a gap: previous-day total 0) the held call's own session is
+    the whole denominator, so share 1.0 qualifies the day at once; counted afterwards, the
+    stale 25 warm-up sessions would be the denominator."""
+    eng = warmed(HOLD.replace(hold_min_share=1.0))
+    e = spike(D0 + 2 * DAY, "x1")
+    assert eng.score(e).decision in FLAGGED
+    eng.update(e, Outcome.ALLOWED)
+    assert eng.hold_stats()["held"] == 1
+    rec = _hold_rec(eng)
+    assert (rec.day, rec.prev_total, rec.day_sessions) == (D0 // DAY + 2, 0, {"x1"})
+    [entry] = rec.keys.values()
+    assert entry.days == [D0 // DAY + 2]
+
+
+@pytest.mark.parametrize("share", [-0.1, 1.5, math.nan])
+def test_engine_rejects_share_out_of_range(share: float) -> None:
+    for mode in ("all", "hold"):
+        with pytest.raises(ValueError, match="hold_min_share"):
+            Engine(EngineConfig().replace(learn_flagged=mode, hold_min_share=share))
+    for ok in (0.0, 1.0):
+        Engine(HOLD.replace(hold_min_share=ok))
 
 
 # -- counters ----------------------------------------------------------------------------------
