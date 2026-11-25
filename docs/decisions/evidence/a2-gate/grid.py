@@ -1,17 +1,21 @@
 """Amendment A2's seed-0 grid (driven by grid.sh).
 
-    uv run python docs/decisions/evidence/a2-gate/grid.py point NAME OUT.json [--traces DIR]
-    uv run python docs/decisions/evidence/a2-gate/grid.py merge CELLS_DIR
-    uv run python docs/decisions/evidence/a2-gate/grid.py select [CELLS_DIR]
-    uv run python docs/decisions/evidence/a2-gate/grid.py names
+    uv run python docs/decisions/evidence/a2-gate/grid.py point NAME OUT.json [--traces DIR] [--revision R]
+    uv run python docs/decisions/evidence/a2-gate/grid.py merge CELLS_DIR [--revision R]
+    uv run python docs/decisions/evidence/a2-gate/grid.py select [CELLS_DIR] [--revision R]
+    uv run python docs/decisions/evidence/a2-gate/grid.py names [--revision R]
 
-Points: 16 hold points (``itertools.product`` order of hold_cal x hold_warm_n x hold_min_sessions x
-hold_min_days, ``learn_flagged="hold"``, ``hold_max_keys=4096``) plus the baseline ``a1``
-(``EngineConfig()``, ``learn_flagged="all"``), which supplies lag(all) and is never selected.
+Revision R0 (default): 16 hold points (``itertools.product`` order of hold_cal x hold_warm_n x
+hold_min_sessions x hold_min_days, ``learn_flagged="hold"``, ``hold_max_keys=4096``) plus the
+baseline ``a1`` (``EngineConfig()``, ``learn_flagged="all"``), which supplies lag(all) and is never
+selected. Revision R1: the R0 hold points x ``hold_min_share`` in (0.05, 0.10) (share innermost,
+names suffixed ``-m05`` / ``-m10``), plus ``a1``. Outputs live in ``results/a2-gate/grid-r{R}/``
+and merge into ``grid-r{R}.json`` / ``grid-r{R}.md`` next to this file.
 
 ``point``: one spec §5.2 allow-all replay (gate cells, FPRs, hold_stats, per-agent theta) and one
-lag-probe replay (``agentfw.bench.lag_probe.measure_detailed``). ``merge`` needs all 17 points and
-writes ``grid.json`` / ``grid.md`` next to this file. Selection rule and lag limit are fixed
+lag-probe replay (``agentfw.bench.lag_probe.measure_detailed``). ``merge`` needs every point of the
+revision; it recomputes each lag with ``lag_from_counts`` (ruling R10) from the stored per-day
+counts and keeps the stored R8 number as ``lag_r8``. Selection rule and lag limit are fixed
 before the grid runs (see ``SELECTION_RULE`` / ``LAG_LIMIT_RULE``); ``select_point`` and
 ``fallback_point`` are pure functions of the merged grid.
 """
@@ -21,6 +25,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import math
+import os
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -29,7 +34,7 @@ from typing import Any
 import orjson
 
 from agentfw.bench.ablation import replay_detector
-from agentfw.bench.lag_probe import measure_detailed
+from agentfw.bench.lag_probe import lag_from_counts, measure_detailed
 from agentfw.bench.metrics import gate_preview
 from agentfw.bench.replay import PROTOCOL_LABELS, SplitSpec, canonical_hash
 from agentfw.core.config import EngineConfig
@@ -55,10 +60,16 @@ FALLBACK_RULE = (
 )
 
 
-def _build_points() -> dict[str, dict[str, Any]]:
+MIN_SHARES = ((0.05, "m05"), (0.10, "m10"))  # R1: hold_min_share and its name suffix
+
+
+def points_for(revision: int) -> dict[str, dict[str, Any]]:
+    """The point table of a revision (0: grid 1; 1: grid 1 x ``hold_min_share``), ``a1`` last."""
+    if revision not in (0, 1):
+        raise ValueError(f"unknown revision {revision}")
     pts: dict[str, dict[str, Any]] = {}
     for cal, warm, sess, days in itertools.product(("skip", "theta"), (500, 2000), (3, 5), (2, 3)):
-        pts[f"hold-{cal}-w{warm}-s{sess}-d{days}"] = {
+        base = {
             "learn_flagged": "hold",
             "hold_cal": cal,
             "hold_warm_n": warm,
@@ -66,11 +77,17 @@ def _build_points() -> dict[str, dict[str, Any]]:
             "hold_min_days": days,
             "hold_max_keys": 4096,
         }
+        name = f"hold-{cal}-w{warm}-s{sess}-d{days}"
+        if revision == 0:
+            pts[name] = base
+            continue
+        for share, suffix in MIN_SHARES:
+            pts[f"{name}-{suffix}"] = {**base, "hold_min_share": share}
     pts["a1"] = {}
     return pts
 
 
-POINTS: dict[str, dict[str, Any]] = _build_points()
+POINTS: dict[str, dict[str, Any]] = points_for(0)
 
 
 # --- pure selection ----------------------------------------------------------------------------
@@ -111,7 +128,8 @@ def fallback_point(grid: Mapping[str, Any]) -> str | None:
     name: str | None = None
     for p in _hold_points(grid):
         r = p["min_recall"]
-        if not p["benign_fpr"] <= FALLBACK_FPR or r is None or math.isnan(r):
+        fpr = p["benign_fpr"]
+        if fpr is None or not fpr <= FALLBACK_FPR or r is None or math.isnan(r):
             continue
         if best is None or r > best:
             best, name = float(r), str(p["name"])
@@ -132,13 +150,13 @@ def _clean(x: Any) -> Any:
     return x
 
 
-def point(name: str, out: Path, traces: Path) -> None:
-    overrides = POINTS[name]
+def point(name: str, out: Path, traces: Path, revision: int = 0) -> None:
+    overrides = points_for(revision)[name]
     cfg = EngineConfig().replace(**overrides)
     rows, det = replay_detector(traces, "engine", SplitSpec(), cfg, "allow")
     g = gate_preview(rows)
     manifest = orjson.loads((traces / "manifest.json").read_bytes())
-    theta = {a: float(det.calibrator.threshold(a)) for a in sorted({r.agent_id for r in rows})}  # type: ignore[attr-defined]
+    theta = {a: float(det.calibrator.threshold(a)) for a in sorted({r.agent_id for r in rows})}  # type: ignore[attr-defined]  # Detector protocol has no calibrator; replay_detector("engine") returns an Engine detector
     lag = measure_detailed(traces, cfg)
     payload = {
         "name": name,
@@ -166,15 +184,18 @@ def point(name: str, out: Path, traces: Path) -> None:
             }
             for f, c in g.cells.items()
         },
-        "hold_stats": det.hold_stats(),  # type: ignore[attr-defined]
+        "hold_stats": det.hold_stats(),  # type: ignore[attr-defined]  # same: engine detector only
         "theta": theta,
         "lag": {p: int(d["lag"]) for p, d in lag.items()},
+        "lag_r8": {p: int(d["lag_r8"]) for p, d in lag.items()},
         "lag_detail": lag,
     }
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_bytes(
+    tmp = out.with_name(out.name + ".tmp")
+    tmp.write_bytes(
         orjson.dumps(_clean(payload), option=orjson.OPT_INDENT_2 | orjson.OPT_SORT_KEYS)
     )
+    os.replace(tmp, out)  # atomic: grid.sh's skip-if-exists never sees a half-written point
     print(f"{name}: {'criterion met' if g.passed else 'criterion not met ' + ','.join(g.failures)}")
 
 
@@ -188,9 +209,23 @@ def _pct(x: float | None) -> str:
 def render(grid: Mapping[str, Any]) -> str:
     lim = grid["lag_limit"]
     lines = [
-        "# Amendment A2: seed-0 grid",
+        f"# Amendment A2: seed-0 grid (revision {grid.get('revision', 0)})",
         "",
-        f"Protocol for every gate number below: {grid['protocol']}.",
+        "This is the seed-0 selection grid for spec Amendment A2. It is not a gate result table.",
+        "",
+        f"Protocol for every gate number below: {grid['protocol']}. "
+        "Every point is replayed under spec §5.2 allow-all.",
+        "",
+        "The oracle-reviewer approval loop (labels act as a perfect human reviewer \u2192 "
+        "optimistic) is not replayed here, because hold mode leaves it bit-identical by "
+        "construction (a pinned test). It is reported with the gate results in `matrix.md`.",
+        "",
+        "The magnitude_spike column is a selection input. Its gate cell, with its two companion "
+        "rows, is in `matrix.md`.",
+        "",
+        "Lags are the R10 statistic (a pooled 3-day window is settled when its flagged count is not "
+        "significantly above the control share plus 5 %, binomial tail > 0.05); the earlier R8 "
+        "lags are in the JSON as `lag_r8`.",
         "",
         f"Selection rule: {grid['selection_rule']}",
         "",
@@ -225,14 +260,31 @@ def render(grid: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def merge(cells: Path, out: Path = HERE, only: Sequence[str] | None = None) -> dict[str, Any]:
-    """Write grid.json / grid.md into ``out``; all 17 points are required (``only``: tests)."""
-    want = list(only) if only is not None else list(POINTS)
+def _recompute_lags(p: dict[str, Any]) -> None:
+    """Ruling R10: lag from the stored per-day counts. The R8 lag is whatever the point file
+    stored (``lag_r8`` of a new file, else the old ``lag``)."""
+    det = p["lag_detail"]
+    p["lag_r8"] = {q: int(det[q].get("lag_r8", det[q]["lag"])) for q in PROBES}
+    p["lag"] = {
+        q: lag_from_counts(det[q]["probe_n"], det[q]["probe_flagged"], det[q]["control"]["share"])
+        for q in PROBES
+    }
+
+
+def merge(
+    cells: Path, out: Path = HERE, only: Sequence[str] | None = None, revision: int = 0
+) -> dict[str, Any]:
+    """Write grid-r{R}.json / .md into ``out``; every point of the revision is required
+    (``only``: tests). Lags are recomputed with R10 from the stored counts."""
+    want = list(only) if only is not None else list(points_for(revision))
     missing = [n for n in want if not (cells / f"{n}.json").is_file()]
     if missing:
         raise SystemExit(f"merge: missing points {missing}; run grid.sh first")
     pts = {n: orjson.loads((cells / f"{n}.json").read_bytes()) for n in want}
+    for p in pts.values():
+        _recompute_lags(p)
     grid: dict[str, Any] = {
+        "revision": revision,
         "protocol": PROTOCOL,
         "selection_rule": SELECTION_RULE,
         "lag_limit_rule": LAG_LIMIT_RULE,
@@ -244,37 +296,45 @@ def merge(cells: Path, out: Path = HERE, only: Sequence[str] | None = None) -> d
     grid["selected"] = select_point(grid)
     grid["fallback"] = fallback_point(grid)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "grid.json").write_bytes(
+    (out / f"grid-r{revision}.json").write_bytes(
         orjson.dumps(grid, option=orjson.OPT_INDENT_2 | orjson.OPT_SORT_KEYS)
     )
-    (out / "grid.md").write_text(render(grid))
+    (out / f"grid-r{revision}.md").write_text(render(grid))
     return grid
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="A2 seed-0 grid")
+    rev = argparse.ArgumentParser(add_help=False)
+    rev.add_argument("--revision", type=int, default=0, choices=(0, 1))
     sub = ap.add_subparsers(dest="cmd", required=True)
-    p = sub.add_parser("point")
-    p.add_argument("name", choices=list(POINTS))
+    p = sub.add_parser("point", parents=[rev])
+    p.add_argument("name")
     p.add_argument("out", type=Path)
     p.add_argument("--traces", type=Path, default=Path("traces/sw1-seed0"))
-    m = sub.add_parser("merge")
+    m = sub.add_parser("merge", parents=[rev])
     m.add_argument("cells", type=Path)
-    s = sub.add_parser("select")
-    s.add_argument("cells", type=Path, nargs="?", default=Path("results/a2-gate/grid"))
-    sub.add_parser("names")
+    s = sub.add_parser("select", parents=[rev])
+    s.add_argument("cells", type=Path, nargs="?")
+    sub.add_parser("names", parents=[rev])
     a = ap.parse_args(argv)
+    table = points_for(a.revision)
     if a.cmd == "point":
-        point(a.name, a.out, a.traces)
+        if a.name not in table:
+            ap.error(f"unknown point {a.name!r} for revision {a.revision}")
+        point(a.name, a.out, a.traces, a.revision)
     elif a.cmd == "merge":
-        g = merge(a.cells)
+        g = merge(a.cells, revision=a.revision)
         print(f"selected {g['selected']}; fallback {g['fallback']}")
     elif a.cmd == "select":
-        pts = {n: orjson.loads((a.cells / f"{n}.json").read_bytes()) for n in POINTS}
-        g = {"order": list(POINTS), "points": pts}
+        cells = a.cells or Path(f"results/a2-gate/grid-r{a.revision}")
+        pts = {n: orjson.loads((cells / f"{n}.json").read_bytes()) for n in table}
+        for q in pts.values():
+            _recompute_lags(q)
+        g = {"order": list(table), "points": pts}
         print(f"selected {select_point(g)}; fallback {fallback_point(g)}")
     else:
-        print("\n".join(POINTS))
+        print("\n".join(table))
     return 0
 
 

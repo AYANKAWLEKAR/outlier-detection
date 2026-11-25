@@ -11,6 +11,7 @@ import pytest
 
 from agentfw.bench.dataset import load_dir
 from agentfw.bench.lag_probe import (
+    ALPHA_SETTLE,
     DAY_MS,
     MAGNITUDE_FACTOR,
     NOVELTY_VALUE,
@@ -18,10 +19,12 @@ from agentfw.bench.lag_probe import (
     START_DAY,
     VELOCITY_COPIES,
     WINDOW_DAYS,
+    binom_sf,
     control_ids,
     inject,
     lag_days,
     lag_detail,
+    lag_from_counts,
     start_ms_of,
 )
 from agentfw.bench.replay import ScoreRow
@@ -219,7 +222,8 @@ def test_probe_share_equal_to_control_rate_has_lag_zero() -> None:
     probe = _rows([2] * W, [20] * W, "p")  # 10% flagged, as the control
     control = _rows([10] * W, [100] * W, "c")
     assert _lag(probe, control) == 0
-    assert _lag(probe) == WINDOW_DAYS  # against no control (C=0) it never settles
+    # against no control (C=0) a 25 % share never settles (R10: 15/60 vs p = 0.05)
+    assert _lag(_rows([5] * W, [20] * W, "q")) == WINDOW_DAYS
 
 
 def test_empty_pooled_window_counts_as_satisfied() -> None:
@@ -253,7 +257,7 @@ def test_lag_detail_is_auditable() -> None:
     probe = _rows([2] * W, [20] * W, "p")
     control = _rows([10] * W, [100] * W, "c")
     d = lag_detail(probe + control, _ids(probe), _ids(control), START_MS, 0.1)
-    assert d["lag"] == 0
+    assert d["lag"] == 0 and d["lag_r8"] == 0
     assert d["control"] == {"n": 100 * W, "flagged": 10 * W, "share": 0.1}
     assert d["probe_n"] == [20] * W and d["probe_flagged"] == [2] * W
     assert len(d["pooled_share"]) == W - 2 and d["pooled_share"][0] == 0.1
@@ -314,3 +318,35 @@ def test_probe_agents_exist_in_sw1() -> None:
         assert any(
             r.agent_id == p.agent and r.tool_id == p.tool and r.ts_unix_ms >= start for r in raws
         ), p
+
+
+def test_alpha_settle_is_fixed() -> None:
+    assert ALPHA_SETTLE == 0.05
+
+
+def test_binom_sf_hand_values() -> None:
+    assert binom_sf(0, 0, 0.3) == 1.0  # n = 0
+    assert binom_sf(0, 7, 0.3) == 1.0  # k = 0
+    assert binom_sf(1, 5, 0.0) == 0.0 and binom_sf(0, 5, 0.0) == 1.0  # p = 0
+    assert binom_sf(5, 5, 1.0) == 1.0 and binom_sf(1, 5, 1.0) == 1.0  # p = 1
+    assert binom_sf(6, 5, 0.5) == 0.0  # k > n
+    # n=3, p=0.5: P(X>=2) = (3 + 1) / 8 ; P(X>=3) = 1/8
+    assert math.isclose(binom_sf(2, 3, 0.5), 0.5) and math.isclose(binom_sf(3, 3, 0.5), 0.125)
+    # n=2, p=0.1: P(X>=1) = 1 - 0.81
+    assert math.isclose(binom_sf(1, 2, 0.1), 0.19)
+
+
+def test_lag_from_counts_grid1_magnitude_case_settles_at_zero() -> None:
+    n = [4, 3, 2, 4, 6, 8, 6, 3, 7, 5, 8, 8, 6, 1, 1, 8, 2, 5, 2, 7, 5]
+    f = [1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 1]
+    assert lag_from_counts(n, f, 17 / 240) == 0
+
+
+def test_lag_from_counts_half_flagged_for_six_days_has_lag_six() -> None:
+    f = [10] * 6 + [0] * (W - 6)
+    assert lag_from_counts([20] * W, f, 0.01) == 6
+
+
+def test_lag_from_counts_never_settling_and_empty_windows() -> None:
+    assert lag_from_counts([10] * W, [10] * W, 0.0) == WINDOW_DAYS
+    assert lag_from_counts([0] * W, [0] * W, 0.0) == 0  # empty windows are settled

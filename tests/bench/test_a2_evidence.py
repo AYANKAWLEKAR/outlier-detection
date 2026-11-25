@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import importlib.util
 import itertools
+import os
+import subprocess
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -32,6 +34,17 @@ def _grid_mod() -> ModuleType:
 G = _grid_mod()
 
 
+def _detail(lag: int, stale: int) -> dict[str, Any]:
+    """Per-day counts whose R10 lag is ``lag`` (about): 50 % flagged on days 0..lag-1, then none.
+    ``lag`` / ``lag_r8`` of the stored detail are ``stale`` (what an old point file carried)."""
+    return {
+        "lag": stale,
+        "probe_n": [20] * 21,
+        "probe_flagged": [10] * lag + [0] * (21 - lag),
+        "control": {"n": 240, "flagged": 2, "share": 2 / 240},
+    }
+
+
 def _pt(
     name: str,
     *,
@@ -41,13 +54,15 @@ def _pt(
     min_recall: float = 0.9,
     learn: str = "hold",
 ) -> dict[str, Any]:
+    probes = ("novelty", "magnitude", "velocity")
     return {
         "name": name,
         "learn_flagged": learn,
         "passed": passed,
         "benign_fpr": fpr,
         "min_recall": min_recall,
-        "lag": dict(zip(("novelty", "magnitude", "velocity"), lag, strict=True)),
+        "lag": dict(zip(probes, lag, strict=True)),
+        "lag_detail": {p: _detail(v, v + 100) for p, v in zip(probes, lag, strict=True)},
     }
 
 
@@ -129,12 +144,14 @@ def test_fallback_none_when_no_point_has_fpr_within_2_percent() -> None:
     assert G.fallback_point(_grid([A1, _pt("p1", fpr=0.05)])) is None
 
 
-def _full_points(**over: dict[str, Any]) -> dict[str, dict[str, Any]]:
+def _full_points(
+    revision: int = 0, over: dict[str, dict[str, Any]] | None = None
+) -> dict[str, dict[str, Any]]:
     out = {}
-    for n in G.POINTS:
+    for n in G.points_for(revision):
         p = _pt(n, learn="all" if n == "a1" else "hold")
         p.update(
-            overrides=G.POINTS[n],
+            overrides=G.points_for(revision)[n],
             control_fpr=0.01,
             cells={
                 "magnitude_spike": {
@@ -148,7 +165,7 @@ def _full_points(**over: dict[str, Any]) -> dict[str, dict[str, Any]]:
             failures=[],
         )
         out[n] = p
-    for n, d in over.items():
+    for n, d in (over or {}).items():
         out[n].update(d)
     return out
 
@@ -170,12 +187,12 @@ def test_merge_refuses_an_incomplete_set(tmp_path: Path) -> None:
 def test_merge_writes_json_and_md_without_the_forbidden_words(tmp_path: Path) -> None:
     _write_points(tmp_path / "cells", _full_points())
     G.merge(tmp_path / "cells", tmp_path / "out")
-    grid = orjson.loads((tmp_path / "out/grid.json").read_bytes())
+    grid = orjson.loads((tmp_path / "out/grid-r0.json").read_bytes())
     assert grid["protocol"] == "spec §5.2 allow-all"
     assert grid["selected"] == "hold-skip-w500-s3-d2"  # all tie: first in grid order
     assert grid["order"] == list(G.POINTS) and set(grid["points"]) == set(G.POINTS)
     assert grid["lag_limit"] == {"novelty": 3, "magnitude": 3, "velocity": 18}
-    md = (tmp_path / "out/grid.md").read_text()
+    md = (tmp_path / "out/grid-r0.md").read_text()
     assert "spec §5.2 allow-all" in md
     assert "gate PASS" not in md and "gate pass" not in md.lower()
     assert "criterion met" in md
@@ -186,17 +203,127 @@ def test_merge_writes_json_and_md_without_the_forbidden_words(tmp_path: Path) ->
 def test_merge_with_no_eligible_point_records_the_fallback(tmp_path: Path) -> None:
     over = {n: {"passed": False, "failures": ["recall:x"]} for n in G.POINTS if n != "a1"}
     over["hold-theta-w500-s3-d2"]["min_recall"] = 0.95
-    _write_points(tmp_path / "cells", _full_points(**over))
+    _write_points(tmp_path / "cells", _full_points(over=over))
     G.merge(tmp_path / "cells", tmp_path / "out")
-    grid = orjson.loads((tmp_path / "out/grid.json").read_bytes())
+    grid = orjson.loads((tmp_path / "out/grid-r0.json").read_bytes())
     assert grid["selected"] is None and grid["fallback"] == "hold-theta-w500-s3-d2"
-    assert "criterion not met" in (tmp_path / "out/grid.md").read_text()
+    assert "criterion not met" in (tmp_path / "out/grid-r0.md").read_text()
 
 
-def test_grid_sh_is_rerun_safe_and_runs_four_at_a_time() -> None:
-    sh = (EVIDENCE / "grid.sh").read_text()
-    assert "xargs -P 4" in sh and "--force" in sh and "results/a2-gate/grid" in sh
-    assert 'merge "$CELLS"' in sh or "merge" in sh
+def test_r1_points_are_the_r0_points_times_hold_min_share() -> None:
+    r0, r1 = G.points_for(0), G.points_for(1)
+    assert list(r0) == list(G.POINTS) and len(r0) == 17
+    assert len(r1) == 33 and list(r1)[-1] == "a1" and r1["a1"] == {}
+    names = list(r1)
+    assert names[:4] == [
+        "hold-skip-w500-s3-d2-m05",
+        "hold-skip-w500-s3-d2-m10",
+        "hold-skip-w500-s3-d3-m05",
+        "hold-skip-w500-s3-d3-m10",
+    ]
+    assert names[-3:] == ["hold-theta-w2000-s5-d3-m05", "hold-theta-w2000-s5-d3-m10", "a1"]
+    base = list(r0)[:16]
+    assert [n.rsplit("-m", 1)[0] for n in names[:32]] == [b for b in base for _ in (0, 1)]
+    for n in names[:32]:
+        o = dict(r1[n])
+        share = o.pop("hold_min_share")
+        assert share == (0.05 if n.endswith("-m05") else 0.10)
+        assert o == r0[n.rsplit("-m", 1)[0]]
+    with pytest.raises(ValueError):
+        G.points_for(2)
+
+
+def test_merge_recomputes_lag_with_r10_from_stored_counts_and_keeps_r8(tmp_path: Path) -> None:
+    pts = _full_points()
+    # the stored lag is the old R8 number; the counts say R10 lag 2 (novelty) / 5 (velocity)
+    pts["a1"]["lag_detail"]["novelty"] = _detail(1, 7)
+    pts["hold-skip-w500-s3-d2"]["lag_detail"]["novelty"] = _detail(2, 9)
+    pts["hold-skip-w500-s3-d2"]["lag_detail"]["velocity"] = _detail(5, 11)
+    _write_points(tmp_path / "cells", pts)
+    grid = G.merge(tmp_path / "cells", tmp_path / "out")
+    p = grid["points"]["hold-skip-w500-s3-d2"]
+    assert p["lag"]["novelty"] == 2 and p["lag"]["velocity"] == 5
+    assert p["lag_r8"]["novelty"] == 9 and p["lag_r8"]["velocity"] == 11
+    assert grid["points"]["a1"]["lag"]["novelty"] == 1
+    assert grid["lag_limit"]["novelty"] == 3  # from a1's R10 lag, not its stored 7
+    saved = orjson.loads((tmp_path / "out/grid-r0.json").read_bytes())
+    assert saved["points"]["hold-skip-w500-s3-d2"]["lag_r8"]["novelty"] == 9
+
+
+def test_merge_revision_1_uses_r1_names_and_files(tmp_path: Path) -> None:
+    _write_points(tmp_path / "cells", _full_points(1))
+    grid = G.merge(tmp_path / "cells", tmp_path / "out", revision=1)
+    assert grid["order"] == list(G.points_for(1)) and grid["revision"] == 1
+    assert grid["selected"] == "hold-skip-w500-s3-d2-m05"
+    assert (tmp_path / "out/grid-r1.json").exists() and (tmp_path / "out/grid-r1.md").exists()
+    assert "hold-skip-w500-s3-d2-m10" in (tmp_path / "out/grid-r1.md").read_text()
+
+
+def test_grid_md_header_states_what_the_grid_is_and_is_not(tmp_path: Path) -> None:
+    _write_points(tmp_path / "cells", _full_points())
+    G.merge(tmp_path / "cells", tmp_path / "out")
+    md = (tmp_path / "out/grid-r0.md").read_text()
+    assert (
+        "This is the seed-0 selection grid for spec Amendment A2. It is not a gate result table."
+    ) in md
+    assert "Every point is replayed under spec §5.2 allow-all." in md
+    assert (
+        "The oracle-reviewer approval loop (labels act as a perfect human reviewer "
+        "\u2192 optimistic) is not replayed here, because hold mode leaves it bit-identical "
+        "by construction (a pinned test). It is reported with the gate results in `matrix.md`."
+    ) in md
+    assert (
+        "The magnitude_spike column is a selection input. Its gate cell, with its two companion "
+        "rows, is in `matrix.md`."
+    ) in md
+    assert "gate PASS" not in md
+
+
+def test_fallback_skips_a_null_benign_fpr() -> None:
+    g = _grid([A1, _pt("p1", min_recall=0.9), _pt("p2", min_recall=0.95)])
+    g["points"]["p2"]["benign_fpr"] = None
+    assert G.fallback_point(g) == "p1"
+
+
+def test_point_writes_atomically(tmp_path: Path) -> None:
+    generate(CI_DATASET, tmp_path / "ds")
+    out = tmp_path / "cells/a1.json"
+    G.point("a1", out, tmp_path / "ds")
+    assert out.is_file() and [f.name for f in out.parent.iterdir()] == ["a1.json"]
+    p = orjson.loads(out.read_bytes())
+    assert set(p["lag_r8"]) == {"novelty", "magnitude", "velocity"}
+    assert all("lag_r8" in d for d in p["lag_detail"].values())
+
+
+def test_grid_sh_skips_an_existing_point_unless_forced(tmp_path: Path) -> None:
+    stub = tmp_path / "stub.sh"
+    log = tmp_path / "log"
+    stub.write_text(
+        "#!/bin/sh\n"
+        'case "$2" in\n'
+        '  names) printf "one\\ntwo\\n";;\n'
+        '  *) echo "$2 $3" >> "$STUB_LOG";;\n'
+        "esac\n"
+    )
+    stub.chmod(0o755)
+    cells = tmp_path / "cells"
+    cells.mkdir()
+    (cells / "one.json").write_text("{}")
+    env = {**os.environ, "GRID_RUN": str(stub), "STUB_LOG": str(log)}
+
+    def run(*flags: str) -> list[str]:
+        log.write_text("")
+        subprocess.run(
+            [str(EVIDENCE / "grid.sh"), "--cells", str(cells), *flags],
+            env=env,
+            check=True,
+            capture_output=True,
+        )
+        return [ln for ln in log.read_text().splitlines() if ln.startswith("point")]
+
+    assert run() == ["point two"]
+    assert sorted(run("--force")) == ["point one", "point two"]
+    assert "merge" in log.read_text()
 
 
 def test_smoke_point_and_merge_subset_on_a_tiny_dataset(tmp_path: Path) -> None:
@@ -214,4 +341,4 @@ def test_smoke_point_and_merge_subset_on_a_tiny_dataset(tmp_path: Path) -> None:
     q = orjson.loads((a / "a1.json").read_bytes())
     assert q["learn_flagged"] == "all"
     G.merge(a, tmp_path / "out", only=("hold-skip-w500-s3-d2", "a1"))
-    assert (tmp_path / "out/grid.md").exists()
+    assert (tmp_path / "out/grid-r0.md").exists()
