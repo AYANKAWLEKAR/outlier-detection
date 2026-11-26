@@ -235,7 +235,7 @@ def test_r1_points_are_the_r0_points_times_hold_min_share() -> None:
         assert share == (0.05 if n.endswith("-m05") else 0.10)
         assert o == r0[n.rsplit("-m", 1)[0]]
     with pytest.raises(ValueError):
-        G.points_for(3)
+        G.points_for(4)
 
 
 def test_merge_recomputes_lag_with_r10_from_stored_counts_and_keeps_r8(tmp_path: Path) -> None:
@@ -615,7 +615,7 @@ def test_r0_and_r1_tables_are_unchanged() -> None:
     assert "a1-review" not in G.points_for(0) and "a1-review" not in G.points_for(1)
     assert all("hold_nov_count" not in o for o in G.points_for(1).values())
     with pytest.raises(ValueError):
-        G.points_for(3)
+        G.points_for(4)
 
 
 def test_r2_hold_points_build_valid_engine_configs() -> None:
@@ -644,12 +644,63 @@ def test_merge_revision_2_reads_limits_from_the_review_reference(tmp_path: Path)
     assert g["lag_limit"] == G.lag_limits(pts["a1-review"]["lag"])
 
 
-def test_cli_accepts_revision_2_and_rejects_3(capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_accepts_revision_2(capsys: pytest.CaptureFixture[str]) -> None:
     assert G.main(["names", "--revision", "2"]) == 0
     out = capsys.readouterr().out.split()
     assert len(out) == 66 and out[-1] == "a1-review"
+
+
+# --- Amendment A2, ruling R14: revision 3 = the warm-500, id-count points x hold_cal_est ------
+
+
+def test_r3_points_are_the_warm_500_id_points_with_every_call_feeding_the_calibrator() -> None:
+    r2, r3 = G.points_for(2), G.points_for(3)
+    names = list(r3)
+    assert len(names) == 18 and len(set(names)) == 18
+    assert names[0] == "hold-skip-w500-s3-d2-m05-nid-ca"
+    assert names[-3:] == ["hold-theta-w500-s5-d3-m10-nid-ca", "a1", "a1-review"]
+    kept = [
+        n for n, o in r2.items() if o.get("hold_warm_n") == 500 and o.get("hold_nov_count") == "id"
+    ]
+    assert len(kept) == 16
+    assert names[:16] == [f"{n}-ca" for n in kept]
+    for n in kept:
+        assert r3[f"{n}-ca"] == {**r2[n], "hold_cal_est": "all"}
+    assert r3["a1"] == {} and r3["a1-review"] == {}
+
+
+def test_r3_hold_points_build_valid_engine_configs() -> None:
+    from agentfw.core.engine import Engine
+
+    table = G.points_for(3)
+    hold = [n for n in table if n not in ("a1", "a1-review")]
+    for n in (hold[0], hold[-1]):
+        cfg = G.EngineConfig().replace(**table[n])
+        assert cfg.hold_cal_est == "all"
+        Engine(cfg)
+
+
+def test_r3_lag_reference_is_a1_review() -> None:
+    assert G.lag_reference(3) == "a1-review"
+
+
+def test_cli_accepts_revision_3_and_rejects_4(capsys: pytest.CaptureFixture[str]) -> None:
+    assert G.main(["names", "--revision", "3"]) == 0
+    out = capsys.readouterr().out.split()
+    assert len(out) == 18 and out[-2:] == ["a1", "a1-review"]
     with pytest.raises(SystemExit):
-        G.main(["names", "--revision", "3"])
+        G.main(["names", "--revision", "4"])
+
+
+def test_earlier_revision_tables_are_unchanged_by_revision_3() -> None:
+    for rev, size, first, last in (
+        (0, 17, "hold-skip-w500-s3-d2", "a1"),
+        (1, 33, "hold-skip-w500-s3-d2-m05", "a1"),
+        (2, 66, "hold-skip-w500-s3-d2-m05-nid", "a1-review"),
+    ):
+        names = list(G.points_for(rev))
+        assert (len(names), names[0], names[-1]) == (size, first, last)
+        assert all("hold_cal_est" not in o for o in G.points_for(rev).values())
 
 
 def test_merge_with_an_unknown_reference_names_the_known_ones(tmp_path: Path) -> None:

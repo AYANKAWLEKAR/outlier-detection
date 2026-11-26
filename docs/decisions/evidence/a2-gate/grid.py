@@ -12,7 +12,11 @@ selected. Revision R1: the R0 hold points x ``hold_min_share`` in (0.05, 0.10) (
 names suffixed ``-m05`` / ``-m10``), plus ``a1``. Revision R2: the R1 hold points x
 ``hold_nov_count`` in (``id``, ``all``) (innermost, names suffixed ``-nid`` / ``-nall``), then ``a1``
 and ``a1-review`` (64 hold points plus the two references); its lag reference is ``a1-review`` by
-the user's decision of 2026-11-25. Outputs live in ``results/a2-gate/grid-r{R}/``
+the user's decision of 2026-11-25. Revision R3: the R2 points with ``hold_warm_n == 500`` and
+``hold_nov_count == "id"`` (16), each with ``hold_cal_est="all"`` (names suffixed ``-ca``), then
+``a1`` and ``a1-review``. Revision 3 keeps only the warm-500, id-count points: the new switch can
+only raise the threshold, which can only lower recall and the false-positive rate, and every
+warm-2000 and every all-count point failed a recall cell in revision 2. Outputs live in ``results/a2-gate/grid-r{R}/``
 and merge into ``grid-r{R}.json`` / ``grid-r{R}.md`` next to this file.
 
 Reference points (any revision): ``a1`` (above) and ``a1-review``, the default engine with both of
@@ -101,9 +105,18 @@ def _outcomes(name: str) -> OutcomeMode:
 
 def points_for(revision: int) -> dict[str, dict[str, Any]]:
     """The point table of a revision (0: grid 1; 1: grid 1 x ``hold_min_share``; 2: grid 2 x
-    ``hold_nov_count``), the references last (``a1``; revision 2 also ``a1-review``)."""
-    if revision not in (0, 1, 2):
+    ``hold_nov_count``; 3: the warm-500, id-count points of 2 x ``hold_cal_est="all"``), the
+    references last (``a1``; revisions 2 and 3 also ``a1-review``)."""
+    if revision not in (0, 1, 2, 3):
         raise ValueError(f"unknown revision {revision}")
+    if revision == 3:
+        r2 = points_for(2)
+        pts = {
+            f"{n}-ca": {**o, "hold_cal_est": "all"}
+            for n, o in r2.items()
+            if o.get("hold_warm_n") == 500 and o.get("hold_nov_count") == "id"
+        }
+        return {**pts, "a1": {}, REVIEW_REFERENCE: {}}
     pts: dict[str, dict[str, Any]] = {}
     for cal, warm, sess, days in itertools.product(("skip", "theta"), (500, 2000), (3, 5), (2, 3)):
         base = {
@@ -384,7 +397,7 @@ def merge(
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="A2 seed-0 grid")
     rev = argparse.ArgumentParser(add_help=False)
-    rev.add_argument("--revision", type=int, default=0, choices=(0, 1, 2))
+    rev.add_argument("--revision", type=int, default=0, choices=(0, 1, 2, 3))
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("point", parents=[rev])
     p.add_argument("name")

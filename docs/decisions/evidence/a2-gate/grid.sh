@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Amendment A2 (Task 6): the seed-0 grid of one revision (R0: 16 hold points + a1; R1: 32 + a1;
-# R2: 64 hold points + a1 + a1-review).
+# R2: 64 hold points + a1 + a1-review; R3: 16 hold points + a1 + a1-review).
 #
 #   docs/decisions/evidence/a2-gate/grid.sh [--revision R] [--force] [--traces DIR] [--cells DIR]
 #                                           [--lag-reference a1|a1-review]
