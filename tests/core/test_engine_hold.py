@@ -16,19 +16,21 @@ from agentfw.bench.ci_regress import GOLDENS, ci_dataset
 from agentfw.bench.registry import make_detector
 from agentfw.bench.replay import OutcomeMode, ScoreRow, SplitSpec, canonical_hash, replay
 from agentfw.core.config import EngineConfig
+from agentfw.core.detectors.novelty import NoveltyRecord
 from agentfw.core.engine import ALL_DETECTORS, Engine
 from agentfw.core.envelope import (
     ActionEnvelope,
     Decision,
     DetectorResult,
     DetectorScore,
+    FieldType,
     Label,
     Outcome,
     RawCall,
 )
 from agentfw.core.fusion import FusionResult
 from agentfw.core.hold import HoldRecord
-from agentfw.core.state import key_cal, key_hold, key_mag, key_vel
+from agentfw.core.state import key_cal, key_hold, key_mag, key_nov, key_vel
 from tests.factories import make_env
 
 HOLD = EngineConfig().replace(learn_flagged="hold", hold_warm_n=0)
@@ -38,7 +40,13 @@ TOOL = "stripe.create_refund"
 DAY = 86_400_000
 MIN = 60_000
 D0 = 20_000 * DAY  # midnight UTC: day boundaries are explicit below
-STATS = {"held": 0, "learned_established": 0, "learned_cold": 0, "cal_skipped_repeat": 0}
+STATS = {
+    "held": 0,
+    "learned_established": 0,
+    "learned_cold": 0,
+    "cal_skipped_repeat": 0,
+    "nov_counted": 0,
+}
 
 
 def call(amount: float, ts: int, session: str = "s1", *, agent: str = "a1") -> ActionEnvelope:
@@ -259,9 +267,9 @@ def test_established_key_learns_detectors_and_one_cal_sample_per_session() -> No
     assert _mag_n(eng) == mag0 + 11
     assert eng.calibrator.n_scored("a1") == cal0 + 2
     assert eng.hold_stats() == {
+        **STATS,
         "held": 2,
         "learned_established": 11,
-        "learned_cold": 0,
         "cal_skipped_repeat": 9,
     }
 
@@ -360,6 +368,198 @@ def test_engine_rejects_share_out_of_range(share: float) -> None:
             Engine(EngineConfig().replace(learn_flagged=mode, hold_min_share=share))
     for ok in (0.0, 1.0):
         Engine(HOLD.replace(hold_min_share=ok))
+
+
+# -- revision 2: a held first sighting counts in the field's new-value rate ---------------------
+
+NOV_TOOL = "crm.update_ticket"
+NOV = frozenset({"novelty"})  # novelty alone: its hits are the top hits below
+KNOWN = [f"cus_known{i:04d}" for i in range(5)]
+
+
+def nov_call(
+    x_id: str, ts: int, session: str, *, kind: str = "refund", flag: object = True
+) -> ActionEnvelope:
+    return make_env(
+        agent_id="a1",
+        tool_id=NOV_TOOL,
+        session_id=session,
+        ts_unix_ms=ts,
+        args={"x_id": x_id, "kind": kind, "flag": flag},
+    )
+
+
+def nov_engine(mode: str, **kw: Any) -> Engine:
+    """Warmed with APPROVED calls over 5 ids and 2 kinds: the first ``type_min_obs`` type the
+    paths, the next ``novelty_full_n`` fill each novelty record with no singletons and a full
+    ramp, so an unseen ``x_id`` or ``kind`` scores 1.0."""
+    eng = Engine(HOLD.replace(hold_nov_count=mode, **kw), enabled=NOV)
+    n = eng.cfg.type_min_obs + eng.cfg.novelty_full_n
+    feed(
+        eng,
+        (
+            nov_call(KNOWN[i % 5], D0 + i * MIN, f"w{i // 10}", kind=("refund", "charge")[i % 2])
+            for i in range(n)
+        ),
+        Outcome.APPROVED,
+    )
+    return eng
+
+
+def _nov_rec(eng: Engine, path: str) -> NoveltyRecord:
+    rec = eng.store.get(key_nov("a1", NOV_TOOL, path))
+    assert isinstance(rec, NoveltyRecord)
+    return rec
+
+
+def _counts(eng: Engine, path: str) -> tuple[int, int, int]:
+    rec = _nov_rec(eng, path)
+    return rec.n_total, rec.n_singletons, rec.n_distinct
+
+
+def _top(r: DetectorResult) -> DetectorScore:
+    return max(r.per_detector, key=lambda s: s.score)
+
+
+def _held(eng: Engine, e: ActionEnvelope) -> DetectorResult:
+    r = eng.score(e)
+    assert r.decision in FLAGGED
+    eng.update(e, Outcome.ALLOWED)
+    return r
+
+
+T1 = D0 + 10 * 60 * MIN
+
+
+def test_nov_count_fixture_types() -> None:
+    r = nov_engine("id").score(nov_call(KNOWN[0], T1, "x1"))
+    assert r.field_types is not None
+    assert r.field_types["x_id"] is FieldType.ID
+    assert r.field_types["kind"] is FieldType.CATEGORICAL
+    assert r.field_types["flag"] is FieldType.BOOL
+    assert r.decision is Decision.ALLOW
+
+
+def test_held_first_sighting_of_an_id_counts_once() -> None:
+    eng = nov_engine("id")
+    before = _counts(eng, "x_id")
+    e = nov_call("cus_fresh0000", T1, "x1")
+    r = _held(eng, e)
+    assert (_top(r).detector, _top(r).field) == ("novelty", "x_id")
+    assert _counts(eng, "x_id") == tuple(c + 1 for c in before)
+    assert "cus_fresh0000" not in _nov_rec(eng, "x_id").seen  # still unseen: still held
+    assert eng.hold_stats() == {**STATS, "held": 1, "nov_counted": 1}
+    _held(eng, nov_call("cus_fresh0000", T1 + MIN, "x2"))  # same key: not new
+    assert _counts(eng, "x_id") == tuple(c + 1 for c in before)
+    assert eng.hold_stats() == {**STATS, "held": 2, "nov_counted": 1}
+
+
+@pytest.mark.parametrize(("mode", "counted"), [("id", 0), ("all", 1)])
+def test_categorical_path_counts_only_under_all(mode: str, counted: int) -> None:
+    eng = nov_engine(mode)
+    before = _counts(eng, "kind")
+    r = _held(eng, nov_call(KNOWN[0], T1, "x1", kind="chargeback"))
+    assert (_top(r).detector, _top(r).field) == ("novelty", "kind")
+    assert _counts(eng, "kind") == tuple(c + counted for c in before)
+    assert eng.hold_stats() == {**STATS, "held": 1, "nov_counted": counted}
+
+
+def test_bool_type_violation_never_counts() -> None:
+    eng = nov_engine("all")
+    before = _counts(eng, "flag")
+    r = _held(eng, nov_call(KNOWN[0], T1, "x1", flag=7))
+    assert (_top(r).field, _top(r).evidence.get("type_violation")) == ("flag", "bool")
+    assert _counts(eng, "flag") == before
+    assert eng.hold_stats() == {**STATS, "held": 1}
+
+
+def test_off_counts_nothing(tmp_path: Path) -> None:
+    eng = nov_engine("off")
+    before = snapshot_except(eng, tmp_path, {"hold"})
+    _held(eng, nov_call("cus_fresh0000", T1, "x1"))
+    assert snapshot_except(eng, tmp_path, {"hold"}) == before
+    assert eng.hold_stats() == {**STATS, "held": 1}
+
+
+@pytest.mark.parametrize(
+    ("kw", "outcome"),
+    [
+        ({"hold_warm_n": 10**6}, Outcome.ALLOWED),  # learned: calibrator cold
+        ({}, Outcome.BLOCKED),
+        ({}, Outcome.DENIED),
+        ({}, Outcome.APPROVED),
+    ],
+)
+def test_calls_not_held_count_nothing(kw: dict[str, Any], outcome: Outcome, tmp_path: Path) -> None:
+    eng, ref = nov_engine("id", **kw), nov_engine("off", **kw)
+    e = nov_call("cus_fresh0000", T1, "x1")
+    for x in (eng, ref):
+        assert x.score(e).decision in FLAGGED
+        x.update(e, outcome)
+    assert records(eng, tmp_path) == records(ref, tmp_path)
+    assert eng.hold_stats() == ref.hold_stats()
+    assert eng.hold_stats()["nov_counted"] == 0
+
+
+def test_learned_established_call_counts_nothing_more() -> None:
+    """Stated approximation (2): the held first sighting counted once, and the learned call
+    pushes the value as the first sighting of the record."""
+    eng = nov_engine("id", hold_min_sessions=2, hold_min_days=1)
+    before = _counts(eng, "x_id")
+    _held(eng, nov_call("cus_fresh0000", T1, "x1"))
+    e = nov_call("cus_fresh0000", T1 + MIN, "x2")
+    assert eng.score(e).decision in FLAGGED
+    eng.update(e, Outcome.ALLOWED)  # established: learned
+    assert eng.hold_stats() == {**STATS, "held": 1, "learned_established": 1, "nov_counted": 1}
+    assert _counts(eng, "x_id") == (before[0] + 2, before[1] + 2, before[2] + 2)
+    assert _nov_rec(eng, "x_id").seen["cus_fresh0000"] == 1
+
+
+def _fresh_id_scores(mode: str) -> tuple[Engine, list[float]]:
+    """``novelty_full_n + 2`` fresh ids, one per session. Under counting the k-th fresh id scores
+    n / (n + k) (n = novelty_full_n warm-up sightings, k earlier fresh singletons), so the last
+    one, k = n + 1, is below 0.5."""
+    eng = nov_engine(mode)
+    out: list[float] = []
+    for k in range(eng.cfg.novelty_full_n + 2):
+        e = nov_call(f"cus_fresh{k:04d}", T1 + k * MIN, f"x{k}")
+        r = eng.score(e)
+        [s] = [s for s in r.per_detector if s.field == "x_id"]
+        out.append(s.score)
+        eng.update(e, Outcome.ALLOWED)
+    return eng, out
+
+
+def test_fresh_ids_lower_the_unseen_score_only_when_counted() -> None:
+    eng, counted = _fresh_id_scores("id")
+    n = eng.cfg.novelty_full_n
+    assert counted == [pytest.approx(n / (n + k)) for k in range(len(counted))]
+    assert counted[-1] < counted[0] and counted[-1] < 0.5
+    assert eng.hold_stats() == {**STATS, "held": len(counted), "nov_counted": len(counted)}
+    off, flat = _fresh_id_scores("off")
+    assert flat == [pytest.approx(1.0)] * len(flat)
+    assert off.hold_stats() == {**STATS, "held": len(flat)}
+
+
+def test_engine_rejects_unknown_hold_nov_count() -> None:
+    for mode in ("all", "hold"):
+        with pytest.raises(ValueError, match="hold_nov_count.*off.*id.*all"):
+            Engine(EngineConfig().replace(learn_flagged=mode, hold_nov_count="bogus"))
+    for ok in ("off", "id", "all"):
+        Engine(HOLD.replace(hold_nov_count=ok))
+
+
+def test_counts_survive_snapshot_restore(tmp_path: Path) -> None:
+    eng = nov_engine("id")
+    _held(eng, nov_call("cus_fresh0000", T1, "x1"))
+    path = tmp_path / "snap.jsonl"
+    eng.store.dump(path)
+    back = Engine(eng.cfg, enabled=NOV)
+    back.store.load(path)
+    assert _counts(back, "x_id") == _counts(eng, "x_id")
+    assert records(back, tmp_path) == records(eng, tmp_path)
+    nxt = nov_call("cus_fresh0001", T1 + MIN, "x2")
+    assert back.score(nxt).fused_score == eng.score(nxt).fused_score
 
 
 # -- counters ----------------------------------------------------------------------------------

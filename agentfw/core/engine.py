@@ -3,10 +3,11 @@
 ``score(e)`` (pure): look up the type of every flat and derived path once (``TypeView`` as of
 *before* this envelope), run the enabled sub-detectors, fuse (§6.7), and read the agent's
 calibrated threshold and decision band (§6.8). The result carries ``field_types`` for every
-path. The engine remembers ``(envelope_id, fused, threshold, flagged, key)`` of the last score
-(``flagged``: decision ``BLOCK`` or ``REQUIRE_APPROVAL``; ``key``: the A2 pattern key, computed only
-with ``learn_flagged="hold"`` for a flagged call); that cache is not detector state (it is not in
-the store and never counted by ``state_bytes``).
+path. The engine remembers ``(envelope_id, fused, threshold, flagged, key, count_path)`` of the
+last score (``flagged``: decision ``BLOCK`` or ``REQUIRE_APPROVAL``; ``key``: the A2 pattern key and
+``count_path``: the novelty path revision 2 would count, or ``None``, both computed only with
+``learn_flagged="hold"`` for a flagged call); that cache is not detector state (it is not in the
+store and never counted by ``state_bytes``).
 
 ``update(e, outcome)``: nothing moves unless the outcome is ``ALLOWED`` / ``APPROVED`` (a blocked
 or denied action never moves a baseline; two exceptions (Task 1.15): with the opt-in
@@ -26,6 +27,17 @@ as below, except that the calibrator takes its fused score only on the first tou
 (session, key). ``APPROVED`` calls, unflagged calls and cold agents are learned as below.
 Under ``"hold"`` every call, whatever its outcome, flag or cache entry, is first counted in the
 agent's daily session counter (``HoldTable.observe_session``; a no-op with ``hold_min_share=0``).
+
+Revision 2 (``hold_nov_count``, default ``"off"``: nothing below happens): a held call whose top
+hit (``hold.top_hit``, the hit its pattern key is built from) is a novelty hit that is not a BOOL
+type violation, on a path typed ``ID`` (``"id"``) or ``ID`` / ``CATEGORICAL`` (``"all"``), and whose
+key had no entry in the hold table before this touch, is counted as a new singleton of that
+path's novelty record (``NoveltyDetector.count_unseen``: ``n_total``, ``n_singletons`` and
+``n_distinct`` + 1; the value stays unseen and the call stays held). Without it, holding exactly
+the first sightings freezes the field's new-value rate and every new id scores about 1 for
+ever. Stated approximations: (1) a held value that is seen again is not un-singled; (2) a key
+that later establishes is counted once more when its value is first learned; (3) a key evicted
+from the hold table and seen again is counted again.
 
 Otherwise, in order:
 
@@ -60,6 +72,7 @@ from agentfw.core.calibration import Calibrator
 from agentfw.core.config import (
     CAL_CENSOR_MODES,
     HOLD_CAL_MODES,
+    HOLD_NOV_COUNT_MODES,
     LEARN_FLAGGED_MODES,
     EngineConfig,
 )
@@ -78,7 +91,7 @@ from agentfw.core.envelope import (
 )
 from agentfw.core.fusion import FusionResult, fuse
 from agentfw.core.hints import ToolHint
-from agentfw.core.hold import HoldTable, pattern_key
+from agentfw.core.hold import HoldTable, pattern_key, top_hit
 from agentfw.core.patterns import try_number
 from agentfw.core.priors import PooledPriors
 from agentfw.core.schema_infer import TypeInference, TypeView
@@ -91,7 +104,20 @@ ALL_DETECTORS = frozenset(DETECTOR_ORDER)
 
 _LEARN = frozenset({Outcome.ALLOWED, Outcome.APPROVED})
 _FLAGGED = frozenset({Decision.BLOCK, Decision.REQUIRE_APPROVAL})  # as the replay's review loop
-_HOLD_STATS = ("held", "learned_established", "learned_cold", "cal_skipped_repeat")
+_HOLD_STATS = (
+    "held",
+    "learned_established",
+    "learned_cold",
+    "cal_skipped_repeat",
+    "nov_counted",
+)
+_NOV_COUNT_TYPES: Mapping[str, frozenset[FieldType]] = MappingProxyType(
+    {
+        "off": frozenset(),
+        "id": frozenset({FieldType.ID}),
+        "all": frozenset({FieldType.ID, FieldType.CATEGORICAL}),
+    }
+)
 _CATEGORICAL = frozenset({FieldType.CATEGORICAL, FieldType.ID})
 _NO_HINTS: Mapping[str, ToolHint] = MappingProxyType({})
 
@@ -135,6 +161,10 @@ class Engine:
             )
         if cfg.hold_cal not in HOLD_CAL_MODES:
             raise ValueError(f"unknown hold_cal {cfg.hold_cal!r}; known: {HOLD_CAL_MODES}")
+        if cfg.hold_nov_count not in HOLD_NOV_COUNT_MODES:
+            raise ValueError(
+                f"unknown hold_nov_count {cfg.hold_nov_count!r}; known: {HOLD_NOV_COUNT_MODES}"
+            )
         if cfg.hold_min_sessions < 2:
             raise ValueError(f"hold_min_sessions must be >= 2, got {cfg.hold_min_sessions}")
         if cfg.hold_min_days < 1:
@@ -175,9 +205,14 @@ class Engine:
         self._velocity = (
             vel if isinstance(vel, VelocityDetector) and "velocity" in self.enabled else None
         )
+        nov = built["novelty"]
+        self._novelty = (
+            nov if isinstance(nov, NoveltyDetector) and "novelty" in self.enabled else None
+        )
         self._hold = HoldTable(self.store, cfg) if cfg.learn_flagged == "hold" else None
-        # (envelope_id, fused, threshold, flagged, pattern key or None)
-        self._cache: tuple[str, float, float, bool, str | None] | None = None
+        self._nov_count_types = _NOV_COUNT_TYPES[cfg.hold_nov_count]
+        # (envelope_id, fused, threshold, flagged, pattern key or None, path to count or None)
+        self._cache: tuple[str, float, float, bool, str | None, str | None] | None = None
         self._hold_stats = dict.fromkeys(_HOLD_STATS, 0)  # process counters, not store state
 
     # -- Detector protocol ---------------------------------------------------------------------
@@ -190,8 +225,9 @@ class Engine:
     def hold_stats(self) -> dict[str, int]:
         """A2 counters since construction or ``reset()``: ``held`` (not learned),
         ``learned_established`` / ``learned_cold`` (flagged ``ALLOWED`` calls learned because their
-        key is established / the calibrator was not warm yet) and ``cal_skipped_repeat`` (an
-        established call whose calibrator sample was skipped as a repeat of its (session, key))."""
+        key is established / the calibrator was not warm yet), ``cal_skipped_repeat`` (an
+        established call whose calibrator sample was skipped as a repeat of its (session, key))
+        and ``nov_counted`` (held calls counted in a novelty record, revision 2)."""
         return dict(self._hold_stats)
 
     def score(self, e: ActionEnvelope) -> DetectorResult:
@@ -202,8 +238,12 @@ class Engine:
         theta = self.calibrator.threshold(agent)
         decision = self.calibrator.decide(agent, fr.fused)
         flagged = decision in _FLAGGED  # NaN fused decides ALLOW: never flagged
-        key = pattern_key(e, per, self.cfg) if flagged and self._hold is not None else None
-        self._cache = (e.envelope_id, fr.fused, theta, flagged, key)
+        key: str | None = None
+        count_path: str | None = None
+        if flagged and self._hold is not None:
+            key = pattern_key(e, per, self.cfg)
+            count_path = self._nov_count_path(per, view)
+        self._cache = (e.envelope_id, fr.fused, theta, flagged, key, count_path)
         return DetectorResult(
             fused_score=fr.fused,
             per_detector=per,
@@ -219,9 +259,11 @@ class Engine:
         fused: float | None = None
         theta = math.nan
         key: str | None = None
+        count_path: str | None = None
         if cached is not None and cached[0] == e.envelope_id:
             self._cache = None
-            _, fused, theta, _, key = cached  # key is set only for a flagged call under "hold"
+            # key and count_path are set only for a flagged call under "hold"
+            _, fused, theta, _, key, count_path = cached
         cal_once = True  # False: an established key's repeat in its session skips the calibrator
         if self._hold is not None:  # every call, any outcome: the agent's daily session count
             self._hold.observe_session(e.agent_id, e.session_id, e.ts_unix_ms)
@@ -233,6 +275,9 @@ class Engine:
                 t = self._hold.touch(agent, key, e.session_id, e.ts_unix_ms)
                 if not t.established:  # held: counted as an attempt, learned nowhere else
                     stats["held"] += 1
+                    if t.new and count_path is not None and self._novelty is not None:
+                        self._novelty.count_unseen(agent, e.tool_id, count_path)
+                        stats["nov_counted"] += 1
                     if self._velocity is not None:
                         self._velocity.observe_refused(e)
                     if self.cfg.hold_cal == "theta" and t.first_in_session:
@@ -274,6 +319,20 @@ class Engine:
         return self.store.nbytes()
 
     # -- internals ------------------------------------------------------------------------------
+
+    def _nov_count_path(self, per: tuple[DetectorScore, ...], view: _CallTypes) -> str | None:
+        """The path revision 2 counts if the call is held under a new key, else ``None``."""
+        if not self._nov_count_types:
+            return None
+        top = top_hit(per)
+        if (
+            top is None
+            or top.detector != "novelty"
+            or top.field is None
+            or "type_violation" in top.evidence
+        ):
+            return None
+        return top.field if view.types.get(top.field) in self._nov_count_types else None
 
     def _view(self, e: ActionEnvelope) -> _CallTypes:
         base = TypeView(self.inference, e.agent_id, e.tool_id)

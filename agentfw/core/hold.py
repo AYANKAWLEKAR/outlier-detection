@@ -12,7 +12,7 @@ from agentfw.core.config import EngineConfig
 from agentfw.core.envelope import ActionEnvelope, DetectorScore
 from agentfw.core.state import StateStore, key_hold, register_record
 
-__all__ = ["HoldRecord", "HoldTable", "Touch", "pattern_key"]
+__all__ = ["HoldRecord", "HoldTable", "Touch", "pattern_key", "top_hit"]
 
 _SEP = "|"
 
@@ -61,15 +61,21 @@ def _value_key(e: ActionEnvelope, top: DetectorScore) -> str:
     return ""
 
 
-def pattern_key(e: ActionEnvelope, per: Sequence[DetectorScore], cfg: EngineConfig) -> str:
-    """Key of the top-scoring detector hit (first wins ties, NaN as 0); `none` if nothing > 0."""
-    del cfg  # interface stability only
+def top_hit(per: Sequence[DetectorScore]) -> DetectorScore | None:
+    """The top-scoring detector hit (first wins ties, NaN as 0); ``None`` if nothing is > 0."""
     top: DetectorScore | None = None
     best = 0.0
     for s in per:
         v = 0.0 if math.isnan(s.score) else s.score
         if v > best:
             best, top = v, s
+    return top
+
+
+def pattern_key(e: ActionEnvelope, per: Sequence[DetectorScore], cfg: EngineConfig) -> str:
+    """Key of ``top_hit(per)``; `none` if nothing > 0."""
+    del cfg  # interface stability only
+    top = top_hit(per)
     if top is None:
         return f"{_seg(e.tool_id)}|none||"
     return _SEP.join((_seg(e.tool_id), top.detector, _seg(top.field), _value_key(e, top)))
@@ -151,6 +157,7 @@ class HoldRecord:
 class Touch:
     established: bool  # after this touch
     first_in_session: bool  # first touch of this (session, key) (within the 16-session LRU)
+    new: bool  # the key had no entry before this touch (never seen, or evicted since)
 
 
 class HoldTable:
@@ -187,6 +194,7 @@ class HoldTable:
         cfg = self.cfg
         rec = self._record(agent)
         e = rec.keys.get(key)
+        new = e is None
         if e is None:
             e = rec.keys[key] = HoldEntry()
             while len(rec.keys) > cfg.hold_max_keys:
@@ -209,7 +217,7 @@ class HoldTable:
             e.recent.append(session_id)
             if len(e.recent) > _RECENT:
                 del e.recent[0]
-        return Touch(e.established, first)
+        return Touch(e.established, first, new)
 
     def _tally(self, rec: HoldRecord, e: HoldEntry, session_id: str, day: int) -> None:
         """The day qualifies once the key was flagged in max(1, ceil(share * D)) distinct

@@ -6,7 +6,7 @@ import pytest
 
 from agentfw.core.config import EngineConfig
 from agentfw.core.envelope import DetectorScore
-from agentfw.core.hold import HoldRecord, HoldTable, pattern_key
+from agentfw.core.hold import HoldRecord, HoldTable, pattern_key, top_hit
 from agentfw.core.normalize import SessionTracker
 from agentfw.core.state import DictStore, key_hold
 from tests.factories import make_env
@@ -98,6 +98,18 @@ def test_pattern_key_never_raises_on_huge_int() -> None:
     assert pattern_key(env, per, CFG).endswith("|inf")
 
 
+def test_top_hit_highest_first_on_ties_nan_as_zero_none_when_nothing_scores() -> None:
+    nan = DetectorScore("magnitude", "amount", float("nan"), {})
+    a = DetectorScore("novelty", "to", 0.8, {})
+    b = DetectorScore("sequence", None, 0.8, {})
+    c = DetectorScore("velocity", None, 0.9, {})
+    assert top_hit([nan, a, b]) is a
+    assert top_hit([a, c, b]) is c
+    zero = DetectorScore("novelty", "to", 0.0, {})
+    assert top_hit([nan, zero]) is None
+    assert top_hit([]) is None
+
+
 def test_burst_in_one_session_counts_once() -> None:
     t = HoldTable(DictStore(), CFG)
     touches = [t.touch("a", "k", "s1", DAY0 + i) for i in range(34)]
@@ -145,6 +157,16 @@ def test_table_is_bounded_and_evicts_lru() -> None:
     assert isinstance(rec, HoldRecord)
     assert len(rec.keys) == 2
     assert not t.touch("a", "old", "s9", DAY0).established
+
+
+def test_touch_new_on_first_touch_and_again_after_eviction() -> None:
+    t = HoldTable(DictStore(), CFG.replace(hold_max_keys=1))
+    assert t.touch("a", "k", "s1", DAY0).new
+    assert not t.touch("a", "k", "s1", DAY0).new
+    assert not t.touch("a", "k", "s2", DAY0).new
+    assert t.touch("a", "k2", "s1", DAY0).new  # evicts k
+    assert t.touch("a", "k", "s3", DAY0).new  # evicted, back: new again
+    assert t.touch("b", "k", "s1", DAY0).new  # per agent
 
 
 def test_agents_are_independent() -> None:
