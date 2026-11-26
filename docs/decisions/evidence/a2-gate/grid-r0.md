@@ -4,6 +4,8 @@ This is the seed-0 selection grid for spec Amendment A2. It is not a gate result
 
 Protocol for every gate number below: spec §5.2 allow-all. Every point is replayed under spec §5.2 allow-all.
 
+Lag reference: `a1` (spec §5.2 allow-all).
+
 The oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic) is not replayed here, because hold mode leaves it bit-identical by construction (a pinned test). It is reported with the gate results in `matrix.md`.
 
 The magnitude_spike column is a selection input. Its gate cell, with its two companion rows, is in `matrix.md`.

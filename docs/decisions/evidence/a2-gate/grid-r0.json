@@ -7,6 +7,8 @@
     "velocity": 3
   },
   "lag_limit_rule": "Per probe p: limit(p) = 3 if lag_a1(p) <= 3 else lag_a1(p) + 3 (days), lag_a1 read from the a1 point; a point meets the lag limit iff lag(p) <= limit(p) for all three probes.",
+  "lag_reference": "a1",
+  "lag_reference_protocol": "spec §5.2 allow-all",
   "order": [
     "hold-skip-w500-s3-d2",
     "hold-skip-w500-s3-d3",
