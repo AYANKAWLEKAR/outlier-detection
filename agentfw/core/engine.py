@@ -16,31 +16,35 @@ adds that threshold to the calibrator, and with ``vel_count_attempts`` (default 
 decision, decision 008; off = spec) a refused call counts in velocity's current window -- neither
 moves a baseline distribution).
 
-Amendment A2 (opt-in ``learn_flagged="hold"``; default ``"all"`` = the rule below unchanged): an
+Amendment A2 (opt-in ``learn_flagged="hold"``; default ``"all"`` = the rule below unchanged;
+the other ``hold_*`` values are the frozen revision-2 fallback point, e.g. ``hold_min_days=3`` and
+``hold_min_share=0.10``, see ``EngineConfig``): an
 ``ALLOWED`` call that ``score()`` just flagged (its cache entry, so never an unscored call), once
 the agent's calibrator is warm (``n_scored >= hold_warm_n``, read before anything moves), touches
 the agent's recurrence table (``agentfw.core.hold``) under its pattern key. While that key is not
 established the call is **held**: only velocity's refused window counts it (``observe_refused``)
-and, with ``hold_cal="theta"``, the calibrator gets the threshold once per (session, key); no
-detector, prior, type or calibrator sample moves. Once the key is established the call is learned
-as below, except that the calibrator takes its fused score only on the first touch of the
-(session, key). ``APPROVED`` calls, unflagged calls and cold agents are learned as below.
-Under ``"hold"`` every call, whatever its outcome, flag or cache entry, is first counted in the
-agent's daily session counter (``HoldTable.observe_session``; a no-op with ``hold_min_share=0``).
+and, with ``hold_cal="theta"`` (the default; ``"skip"`` is opt-in), the calibrator gets the
+threshold once per (session, key); no detector, prior, type or calibrator sample moves. Once the key
+is established the call is learned as below, except that the calibrator takes its fused score only
+on the first touch of the (session, key). ``APPROVED`` calls, unflagged calls and cold agents are
+learned as below. Under ``"hold"`` every call, whatever its outcome, flag or cache entry, is first
+counted in the agent's daily session counter (``HoldTable.observe_session``; a no-op with
+``hold_min_share=0``).
 
-Revision 2 (``hold_nov_count``, default ``"off"``: nothing below happens): a held call whose top
-hit (``hold.top_hit``, the hit its pattern key is built from) is a novelty hit that is not a BOOL
-type violation, on a path typed ``ID`` (``"id"``) or ``ID`` / ``CATEGORICAL`` (``"all"``), and whose
-key had no entry in the hold table before this touch, is counted as a new singleton of that
-path's novelty record (``NoveltyDetector.count_unseen``: ``n_total``, ``n_singletons`` and
-``n_distinct`` + 1; the value stays unseen and the call stays held). Without it, holding exactly
-the first sightings freezes the field's new-value rate and every new id scores about 1 for
-ever. Stated approximations: (1) a held value that is seen again is not un-singled; (2) a key
-that later establishes is counted once more when its value is first learned; (3) a key evicted
+Revision 2 (``hold_nov_count``, default ``"id"``; ``"off"`` is opt-in and nothing below happens): a
+held call whose top hit (``hold.top_hit``, the hit its pattern key is built from) is a novelty hit
+that is not a BOOL type violation, on a path typed ``ID`` (``"id"``) or ``ID`` / ``CATEGORICAL``
+(``"all"``), and whose key had no entry in the hold table before this touch, is counted as a new
+singleton of that path's novelty record (``NoveltyDetector.count_unseen``: ``n_total``,
+``n_singletons`` and ``n_distinct`` + 1; the value stays unseen and the call stays held). Without
+it, holding exactly the first sightings freezes the field's new-value rate and every new id scores
+about 1 for ever. Stated approximations: (1) a held value that is seen again is not un-singled; (2)
+a key that later establishes is counted once more when its value is first learned; (3) a key evicted
 from the hold table and seen again is counted again.
 
-Revision 3 (``hold_cal_est``, default ``"once"``: the rule above): with ``"all"`` every call of an
-established key feeds the calibrator its fused score, as an unflagged allowed call does.
+Revision 3 (``hold_cal_est``, default ``"once"``: the rule above; revision 3 was investigated and
+not retained): the opt-in ``"all"`` feeds the calibrator the fused score of every call of an
+established key, as an unflagged allowed call does.
 
 Otherwise, in order:
 

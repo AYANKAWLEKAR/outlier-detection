@@ -211,10 +211,29 @@ def _clean(x: Any) -> Any:
     return x
 
 
+# The hold_* values before the freeze: the fields a revision's table may omit (revisions 0-2 predate
+# hold_min_share, hold_nov_count and hold_cal_est) start here, not at the frozen defaults.
+PRE_FREEZE_HOLD: dict[str, Any] = {
+    "hold_cal": "skip",
+    "hold_min_share": 0.0,
+    "hold_nov_count": "off",
+    "hold_cal_est": "once",
+}
+
+
+def point_config(name: str, revision: int = 0) -> EngineConfig:
+    """The engine config a point runs: the references use the defaults, a hold point starts from the
+    pre-freeze values and applies its overrides, so the frozen defaults never leak into it."""
+    overrides = {} if name == REVIEW_REFERENCE else points_for(revision)[name]
+    if overrides.get("learn_flagged") == "hold":
+        overrides = {**PRE_FREEZE_HOLD, **overrides}
+    return EngineConfig().replace(**overrides)
+
+
 def point(name: str, out: Path, traces: Path, revision: int = 0) -> None:
     overrides = {} if name == REVIEW_REFERENCE else points_for(revision)[name]
     outcomes = _outcomes(name)
-    cfg = EngineConfig().replace(**overrides)
+    cfg = point_config(name, revision)
     rows, det = replay_detector(traces, "engine", SplitSpec(), cfg, outcomes)
     g = gate_preview(rows)
     manifest = orjson.loads((traces / "manifest.json").read_bytes())

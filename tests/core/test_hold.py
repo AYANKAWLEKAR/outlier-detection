@@ -12,7 +12,7 @@ from agentfw.core.state import DictStore, key_hold
 from tests.factories import make_env
 
 # pinned to the pre-freeze share (0.0): the rule under test here is the one without a share
-CFG = EngineConfig().replace(hold_min_share=0.0)
+CFG = EngineConfig().replace(hold_min_share=0.0, hold_min_days=2)  # pre-freeze values
 DAY0 = 20_000 * 86_400_000
 DAY = 86_400_000
 env = make_env()
@@ -226,7 +226,9 @@ def test_hold_record_round_trips(tmp_path: Path) -> None:
 
 # -- revision 1: a day counts only with a share of the agent's sessions ------------------------
 
-SHARE = EngineConfig().replace(hold_min_share=0.10)  # hold_min_sessions=3, hold_min_days=2
+SHARE = EngineConfig().replace(
+    hold_min_share=0.10, hold_min_days=2
+)  # hold_min_sessions=3, hold_min_days=2
 
 
 def _rec(store: DictStore, agent: str = "a") -> HoldRecord:
@@ -294,7 +296,7 @@ def test_day_rollover_gap_and_out_of_order_calls() -> None:
 
 def test_threshold_is_at_least_one_session() -> None:
     # tiny share: ceil(share * D) rounds up to one flagged session, never zero
-    t = HoldTable(DictStore(), EngineConfig().replace(hold_min_share=1e-9))
+    t = HoldTable(DictStore(), EngineConfig().replace(hold_min_share=1e-9, hold_min_days=2))
     for s in ("s1", "s2", "s3"):
         t.touch("a", "k", s, DAY0)  # no session observed at all: D = 0, still needs 1
     assert t.touch("a", "k", "s4", DAY0 + DAY).established
@@ -317,7 +319,7 @@ def test_qualified_day_stays_qualified_and_tally_is_dropped() -> None:
 
 def test_share_one_needs_every_session() -> None:
     store = DictStore()
-    t = HoldTable(store, EngineConfig().replace(hold_min_share=1.0))
+    t = HoldTable(store, EngineConfig().replace(hold_min_share=1.0, hold_min_days=2))
     for s in range(3):
         t.observe_session("a", f"s{s}", DAY0)
     t.touch("a", "k", "s0", DAY0)

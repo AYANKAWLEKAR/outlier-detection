@@ -1228,13 +1228,85 @@ def test_committed_a2_constants_are_the_config_defaults() -> None:
     assert all(e["a2"]["hold_constants"] == want for e in lag["seeds"].values())
 
 
-def test_frozen_defaults_are_the_grid_r3_fallback_point() -> None:
-    g = orjson.loads((EVIDENCE / "grid-r3.json").read_bytes())
-    assert g["fallback"] == "hold-theta-w500-s3-d2-m05-nid-ca"
+def test_frozen_defaults_are_the_grid_r2_fallback_point() -> None:
+    g = orjson.loads((EVIDENCE / "grid-r2.json").read_bytes())
+    assert g["fallback"] == "hold-theta-w500-s3-d3-m10-nid"
     assert g["selected"] is None
     point = dict(g["points"][g["fallback"]]["overrides"])
     assert point.pop("learn_flagged") == "hold"
     cfg = EngineConfig()
     assert cfg.learn_flagged == "all"  # A2 stays opt-in
     assert point == {k: getattr(cfg, k) for k in point}
-    assert set(point) == set(HOLD_KEYS)
+    assert "hold_cal_est" not in point  # revision 2 predates the switch
+    assert cfg.hold_cal_est == "once"
+    assert set(point) | {"hold_cal_est"} == set(HOLD_KEYS)
+
+
+def test_revision_3_is_on_record_and_not_the_default() -> None:
+    g = orjson.loads((EVIDENCE / "grid-r3.json").read_bytes())
+    assert g["selected"] is None
+    holds = [p for p in g["points"].values() if p["overrides"].get("learn_flagged") == "hold"]
+    assert holds and all(p["overrides"]["hold_cal_est"] == "all" for p in holds)
+    assert EngineConfig().hold_cal_est not in {p["overrides"]["hold_cal_est"] for p in holds}
+
+
+PRE_FREEZE_HOLD = {
+    "hold_cal": "skip",
+    "hold_warm_n": 500,
+    "hold_min_sessions": 3,
+    "hold_min_days": 2,
+    "hold_max_keys": 4096,
+    "hold_min_share": 0.0,
+    "hold_nov_count": "off",
+    "hold_cal_est": "once",
+}
+
+
+@pytest.mark.parametrize(
+    ("revision", "name", "want"),
+    [
+        (0, "hold-skip-w500-s3-d2", {}),
+        (
+            1,
+            "hold-theta-w2000-s5-d3-m10",
+            {
+                "hold_cal": "theta",
+                "hold_warm_n": 2000,
+                "hold_min_sessions": 5,
+                "hold_min_days": 3,
+                "hold_min_share": 0.10,
+            },
+        ),
+        (
+            2,
+            "hold-theta-w500-s3-d3-m10-nid",
+            {
+                "hold_cal": "theta",
+                "hold_min_days": 3,
+                "hold_min_share": 0.10,
+                "hold_nov_count": "id",
+            },
+        ),
+        (
+            3,
+            "hold-theta-w500-s3-d2-m05-nid-ca",
+            {
+                "hold_cal": "theta",
+                "hold_min_share": 0.05,
+                "hold_nov_count": "id",
+                "hold_cal_est": "all",
+            },
+        ),
+    ],
+)
+def test_point_config_starts_hold_points_from_the_pre_freeze_values(
+    revision: int, name: str, want: dict[str, Any]
+) -> None:
+    cfg = G.point_config(name, revision)
+    assert cfg.learn_flagged == "hold"
+    assert {k: getattr(cfg, k) for k in PRE_FREEZE_HOLD} == {**PRE_FREEZE_HOLD, **want}
+
+
+def test_point_config_keeps_the_reference_points_on_the_defaults() -> None:
+    for name in ("a1", "a1-review"):
+        assert G.point_config(name, 3) == EngineConfig()

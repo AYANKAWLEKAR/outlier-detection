@@ -134,20 +134,22 @@ class EngineConfig:
     cal_censor_min_n: int = 0
     # Amendment A2 (hold what the engine flags), opt-in. "all" (today): every call the engine does
     # not block is learned from. "hold": a flagged call is held back from the baseline and the
-    # calibrator until it recurs. The hold_* values below are frozen from the seed-0 grid
-    # (docs/decisions/evidence/a2-gate/grid-r3.md, point hold-theta-w500-s3-d2-m05-nid-ca); see
-    # docs/decisions/011.
+    # calibrator until it recurs. Frozen from the seed-0 grid: the pre-registered fallback point
+    # of revision 2, hold-theta-w500-s3-d3-m10-nid (docs/decisions/evidence/a2-gate/grid-r2.md).
+    # No point met the adaptation-lag limit. hold_cal_est="all" (revision 3, a later protocol
+    # amendment) was investigated and not retained:
+    # docs/decisions/evidence/a2-gate/rev3-investigation/README.md. See docs/decisions/011.
     learn_flagged: LearnFlagged = "all"
     # What the calibrator sees for a held call: "skip" nothing, "theta" the threshold.
     hold_cal: HoldCal = "theta"
     hold_warm_n: int = 500
     hold_min_sessions: int = 3
-    hold_min_days: int = 2
+    hold_min_days: int = 3
     hold_max_keys: int = 4096
     # Revision 1 (task 6a): a day counts toward hold_min_days only if the key was flagged that day
     # in >= max(1, ceil(hold_min_share * D)) distinct sessions of the agent, D = max(the agent's
     # distinct sessions on the previous day, so far today). 0.0: off (the rule above unchanged).
-    hold_min_share: float = 0.05
+    hold_min_share: float = 0.10
     # Revision 2 (task 6b): a held call whose top hit is a novelty first sighting (its key new in
     # the hold table) still counts as a new value of the field's novelty record (counts only, the
     # value stays unseen), on paths typed "id": ID, "all": ID or CATEGORICAL. "off": never.
@@ -155,7 +157,7 @@ class EngineConfig:
     # Revision 3 (task 6c): what the calibrator sees for a call whose key is established. "once":
     # its fused score on the first touch of each (session, key) only. "all": every such call's
     # fused score, as for an unflagged allowed call.
-    hold_cal_est: HoldCalEst = "all"
+    hold_cal_est: HoldCalEst = "once"
 
     def replace(self, **kw: Any) -> EngineConfig:
         """Return a copy with the given fields changed (``TypeError`` on unknown names)."""

@@ -90,17 +90,17 @@ A1_DEFAULTS: dict[str, object] = {
 }
 
 # Amendment A2: opt-in (learn_flagged stays "all"); the hold_* values are frozen from the seed-0
-# grid (grid-r3, point hold-theta-w500-s3-d2-m05-nid-ca).
+# grid (the revision-2 fallback point hold-theta-w500-s3-d3-m10-nid; revision 3 not retained).
 A2_DEFAULTS: dict[str, object] = {
     "learn_flagged": "all",
     "hold_cal": "theta",
     "hold_warm_n": 500,
     "hold_min_sessions": 3,
-    "hold_min_days": 2,
+    "hold_min_days": 3,
     "hold_max_keys": 4096,
-    "hold_min_share": 0.05,
+    "hold_min_share": 0.10,
     "hold_nov_count": "id",
-    "hold_cal_est": "all",
+    "hold_cal_est": "once",
 }
 
 
@@ -178,4 +178,4 @@ def test_hold_fields_default_to_the_frozen_grid_point() -> None:
         cfg.hold_min_share,
         cfg.hold_nov_count,
         cfg.hold_cal_est,
-    ) == ("theta", 500, 3, 2, 4096, 0.05, "id", "all")
+    ) == ("theta", 500, 3, 3, 4096, 0.10, "id", "once")

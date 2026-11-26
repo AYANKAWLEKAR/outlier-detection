@@ -39,6 +39,7 @@ HOLD = EngineConfig().replace(
     learn_flagged="hold",
     hold_warm_n=0,
     hold_cal="skip",
+    hold_min_days=2,
     hold_min_share=0.0,
     hold_nov_count="off",
     hold_cal_est="once",
