@@ -549,6 +549,63 @@ def test_engine_rejects_unknown_hold_nov_count() -> None:
         Engine(HOLD.replace(hold_nov_count=ok))
 
 
+# -- revision 3: an established key's calls all feed the calibrator ----------------------------
+
+
+def _established_burst(eng: Engine) -> None:
+    """Establish the spike key: two sessions on day 0, a third on day 1."""
+    for ts, s in ((D0 + 600 * MIN, "x1"), (D0 + 601 * MIN, "x2"), (D0 + DAY + 60 * MIN, "x3")):
+        e = spike(ts, s)
+        assert eng.score(e).decision in FLAGGED
+        eng.update(e, Outcome.ALLOWED)
+
+
+def _two_repeats(eng: Engine) -> int:
+    n0 = eng.calibrator.n_scored("a1")
+    for i in range(2):
+        e = spike(D0 + DAY + (120 + i) * MIN, "x4")
+        assert eng.score(e).decision in FLAGGED
+        eng.update(e, Outcome.ALLOWED)
+    return eng.calibrator.n_scored("a1") - n0
+
+
+def test_cal_est_all_feeds_every_established_call() -> None:
+    eng = warmed(HOLD.replace(hold_cal_est="all"), ALL_DETECTORS - {"velocity"})
+    _established_burst(eng)
+    assert _two_repeats(eng) == 2
+    assert eng.hold_stats()["cal_skipped_repeat"] == 0
+
+
+def test_cal_est_once_feeds_an_established_key_once_per_session() -> None:
+    eng = warmed(HOLD, ALL_DETECTORS - {"velocity"})
+    assert eng.cfg.hold_cal_est == "once"
+    _established_burst(eng)
+    assert _two_repeats(eng) == 1
+    assert eng.hold_stats()["cal_skipped_repeat"] == 1
+
+
+@pytest.mark.parametrize("hold_cal", ["skip", "theta"])
+def test_cal_est_all_leaves_held_calls_to_hold_cal(
+    hold_cal: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    eng = warmed(HOLD.replace(hold_cal=hold_cal, hold_cal_est="all"))
+    fed = _cal_spy(eng, monkeypatch)
+    for i, s in enumerate(("x1", "x1", "x1", "x2", "x2")):  # one day: never established
+        e = spike(D0 + (10 * 60 + i) * MIN, s)
+        assert eng.score(e).decision in FLAGGED
+        eng.update(e, Outcome.ALLOWED)
+    assert eng.hold_stats() == {**STATS, "held": 5}
+    assert [kind for kind, _ in fed] == ([] if hold_cal == "skip" else ["cens", "cens"])
+
+
+def test_engine_rejects_unknown_hold_cal_est() -> None:
+    for mode in ("all", "hold"):
+        with pytest.raises(ValueError, match="hold_cal_est.*once.*all"):
+            Engine(EngineConfig().replace(learn_flagged=mode, hold_cal_est="bogus"))
+    for ok in ("once", "all"):
+        Engine(HOLD.replace(hold_cal_est=ok))
+
+
 def test_counts_survive_snapshot_restore(tmp_path: Path) -> None:
     eng = nov_engine("id")
     _held(eng, nov_call("cus_fresh0000", T1, "x1"))

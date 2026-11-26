@@ -100,6 +100,7 @@ A2_DEFAULTS: dict[str, object] = {
     "hold_max_keys": 4096,
     "hold_min_share": 0.0,
     "hold_nov_count": "off",
+    "hold_cal_est": "once",
 }
 
 
@@ -176,4 +177,5 @@ def test_hold_fields_default_to_todays_behaviour() -> None:
         cfg.hold_max_keys,
         cfg.hold_min_share,
         cfg.hold_nov_count,
-    ) == ("skip", 500, 3, 2, 4096, 0.0, "off")
+        cfg.hold_cal_est,
+    ) == ("skip", 500, 3, 2, 4096, 0.0, "off", "once")

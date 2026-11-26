@@ -10,10 +10,12 @@ __all__ = [
     "CalCensor",
     "Direction",
     "EngineConfig",
+    "HOLD_CAL_EST_MODES",
     "HOLD_CAL_MODES",
     "HOLD_NOV_COUNT_MODES",
     "LEARN_FLAGGED_MODES",
     "HoldCal",
+    "HoldCalEst",
     "HoldNovCount",
     "LearnFlagged",
     "PriorsMode",
@@ -29,10 +31,12 @@ ScoreModel = Literal["z", "tail"]
 LearnFlagged = Literal["all", "hold"]
 HoldCal = Literal["skip", "theta"]
 HoldNovCount = Literal["off", "id", "all"]
+HoldCalEst = Literal["once", "all"]
 CAL_CENSOR_MODES: tuple[CalCensor, ...] = ("none", "drop", "winsorize")
 LEARN_FLAGGED_MODES: tuple[LearnFlagged, ...] = ("all", "hold")
 HOLD_CAL_MODES: tuple[HoldCal, ...] = ("skip", "theta")
 HOLD_NOV_COUNT_MODES: tuple[HoldNovCount, ...] = ("off", "id", "all")
+HOLD_CAL_EST_MODES: tuple[HoldCalEst, ...] = ("once", "all")
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -147,6 +151,10 @@ class EngineConfig:
     # the hold table) still counts as a new value of the field's novelty record (counts only, the
     # value stays unseen), on paths typed "id": ID, "all": ID or CATEGORICAL. "off": never.
     hold_nov_count: HoldNovCount = "off"
+    # Revision 3 (task 6c): what the calibrator sees for a call whose key is established. "once":
+    # its fused score on the first touch of each (session, key) only. "all": every such call's
+    # fused score, as for an unflagged allowed call.
+    hold_cal_est: HoldCalEst = "once"
 
     def replace(self, **kw: Any) -> EngineConfig:
         """Return a copy with the given fields changed (``TypeError`` on unknown names)."""

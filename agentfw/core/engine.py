@@ -39,6 +39,9 @@ ever. Stated approximations: (1) a held value that is seen again is not un-singl
 that later establishes is counted once more when its value is first learned; (3) a key evicted
 from the hold table and seen again is counted again.
 
+Revision 3 (``hold_cal_est``, default ``"once"``: the rule above): with ``"all"`` every call of an
+established key feeds the calibrator its fused score, as an unflagged allowed call does.
+
 Otherwise, in order:
 
 1. the fused score and threshold that decided ``e``: the cached ones when they are ``e``'s, else
@@ -71,6 +74,7 @@ from types import MappingProxyType
 from agentfw.core.calibration import Calibrator
 from agentfw.core.config import (
     CAL_CENSOR_MODES,
+    HOLD_CAL_EST_MODES,
     HOLD_CAL_MODES,
     HOLD_NOV_COUNT_MODES,
     LEARN_FLAGGED_MODES,
@@ -164,6 +168,10 @@ class Engine:
         if cfg.hold_nov_count not in HOLD_NOV_COUNT_MODES:
             raise ValueError(
                 f"unknown hold_nov_count {cfg.hold_nov_count!r}; known: {HOLD_NOV_COUNT_MODES}"
+            )
+        if cfg.hold_cal_est not in HOLD_CAL_EST_MODES:
+            raise ValueError(
+                f"unknown hold_cal_est {cfg.hold_cal_est!r}; known: {HOLD_CAL_EST_MODES}"
             )
         if cfg.hold_min_sessions < 2:
             raise ValueError(f"hold_min_sessions must be >= 2, got {cfg.hold_min_sessions}")
@@ -284,7 +292,7 @@ class Engine:
                         self.calibrator.observe_censored(agent, theta)
                     return
                 stats["learned_established"] += 1
-                cal_once = t.first_in_session
+                cal_once = t.first_in_session or self.cfg.hold_cal_est == "all"
         censor = self.cfg.cal_censor
         if censor != "none" and self.calibrator.n_scored(e.agent_id) < self.cfg.cal_censor_min_n:
             censor = "none"  # still in shadow: learn like the spec
