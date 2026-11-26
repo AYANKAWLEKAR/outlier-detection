@@ -20,7 +20,8 @@ PRE_A1_SWITCHES)``. Each cell also keeps ``hold_stats`` and the per-agent thresh
 loop), the reference the per-seed lag limit is read from (``lag_limits`` of ``grid.py``).
 
 ``merge``: refuses an incomplete set of cells, cells of different dataset versions and ``a2`` cells
-that ran with different hold constants; writes ``matrix.json``, ``matrix.md`` and ``lag.json`` next
+that ran with different hold constants or with constants other than the current ``config.py``
+defaults (a set replayed before the freeze); writes ``matrix.json``, ``matrix.md`` and ``lag.json`` next
 to this file. ``render`` regenerates ``matrix.md`` from ``matrix.json`` alone.
 
 This script imports a private helper of ``agentfw.bench.metrics`` through the a1-gate script and
@@ -239,6 +240,19 @@ def _stale(cells: Path) -> list[str]:
         }
     if len(consts) > 1:
         stale.append("a2 cells ran with different hold constants")
+    current = hold_constants(ENGINES["a2"][1])
+    off = sorted(
+        {
+            f"{k} (cell {c[k]!r}, config {current[k]!r})"
+            for f in sorted(cells.glob("*.json"))
+            for c in [orjson.loads(f.read_bytes()).get("hold_constants")]
+            if c
+            for k in HOLD_KEYS
+            if c.get(k) != current[k]
+        }
+    )
+    if off:  # run.sh skips existing cells: a set replayed before the freeze must not be merged
+        stale.append("a2 hold constants differ from the config defaults: " + ", ".join(off))
     return stale
 
 
@@ -291,6 +305,7 @@ def _lag_section(cells: Path) -> dict[str, Any]:
                 "protocol_label": p["protocol_label"],
                 "lag": p["lag"],
                 "lag_r8": p["lag_r8"],
+                "hold_constants": p["hold_constants"],
                 "detail": p["detail"],
             }
             for pr, p in probes.items()
@@ -498,6 +513,8 @@ def _shares_md(m: dict[str, Any]) -> list[str]:
         "|---|---|---|" + "---|" * len(head),
     ]
     for engine in ENGINES:
+        if not all(_find(m, "sw1", s, engine, p) for s, p in cols):
+            continue  # an engine with no rows (a matrix rendered without it)
         for d in A1.SHARE_DETECTORS:
             vals = [_pct(_find(m, "sw1", s, engine, p)["benign_share_ge_0_5"][d]) for s, p in cols]
             lines.append(f"| sw1 | {engine} | {d} | " + " | ".join(vals) + " |")

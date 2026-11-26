@@ -20,6 +20,7 @@ import orjson
 import pytest
 
 from agentfw.bench.ci_regress import CI_DATASET
+from agentfw.bench.gate import ENGINE_ROW, PRE_A1_ROW
 from agentfw.bench.replay import PROTOCOL_LABELS
 from agentfw.core.config import EngineConfig
 from agentfw.synth.generate import generate
@@ -893,6 +894,181 @@ def test_merge_refuses_cells_of_different_dataset_versions(
         M.merge(bad)
 
 
+# --- fix round 1: labels, companion rows, lag reference, frozen constants ----------------------
+
+
+def _copy_dataset(cells: Path, src: str, dst: str) -> None:
+    for f in list(cells.glob(f"{src}--*.json")):
+        shutil.copy(f, cells / f.name.replace(f"{src}--", f"{dst}--", 1))
+
+
+@pytest.fixture
+def two_seed_matrix(
+    tiny_cells: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[dict[str, Any], Path]:
+    """The merged matrix of seeds 0 and 1 (the same tiny dataset under two names) plus the
+    sensitivity stand-in, and the directory holding the cells."""
+    cells = tmp_path / "cells2"
+    shutil.copytree(tiny_cells, cells)
+    _copy_dataset(cells, "ds", "ds1")
+    out = tmp_path / "out2"
+    out.mkdir()
+    monkeypatch.setattr(M, "HERE", out)
+    monkeypatch.setattr(M, "SEEDS", (0, 1))
+    monkeypatch.setattr(M, "DATASETS", {("sw1", 0): "ds", ("sw1", 1): "ds1", ("sens", 0): "sens"})
+    M.merge(cells)
+    return orjson.loads((out / "matrix.json").read_bytes()), cells
+
+
+def _section(md: str, title: str) -> list[str]:
+    body = next(b for b in md.split("\n## ") if b.startswith(title))
+    return [ln for ln in body.splitlines() if ln.startswith("|")]
+
+
+def _cols(line: str) -> list[str]:
+    return [c.strip() for c in line.strip().strip("|").split("|")]
+
+
+def test_every_row_carries_the_label_of_its_protocol(
+    two_seed_matrix: tuple[dict[str, Any], Path],
+) -> None:
+    m, _ = two_seed_matrix
+    assert len(m["rows"]) == 3 * 6
+    assert all(r["protocol_label"] == PROTOCOL_LABELS[r["protocol"]] for r in m["rows"])
+
+
+def test_md_puts_each_protocol_label_on_its_own_numbers(
+    two_seed_matrix: tuple[dict[str, Any], Path],
+) -> None:
+    """Make the two protocols' rows differ, render, and read every table back by its label."""
+    m, _ = two_seed_matrix
+    for r in m["rows"]:
+        rev = r["protocol"] == "review"
+        r["score_hash"] = f"{r['engine']}-{r['protocol']}"
+        r["passed"], r["failures"] = rev, [] if rev else ["x"]
+        r["hold_stats"] = {**r["hold_stats"], "held": 111 if rev else 222}
+        r["theta"] = {a: 1.5 if rev else 2.5 for a in r["theta"]}
+        r["benign_share_ge_0_5"] = {d: 0.1 if rev else 0.2 for d in r["benign_share_ge_0_5"]}
+    md = M.render(m)
+    by_label = {PROTOCOL_LABELS[p]: p for p in ("review", "allow")}
+    for ln in _section(md, "Every cell")[2:]:
+        c = _cols(ln)
+        assert (
+            by_label[c[2]] == c[7].strip("`").rsplit("-", 1)[1]
+        )  # label matches the hash's protocol
+        assert (c[3] == "criterion met") == (by_label[c[2]] == "review")
+    for ln in _section(md, "Criterion per protocol")[2:]:
+        c = _cols(ln)
+        want = (
+            "criterion met on 2 of 4 seeds"
+            if by_label[c[1]] == "review"
+            else "criterion met on 0 of 4 seeds"
+        )
+        assert c[2].startswith(want)
+    held = _section(md, "A2 hold constants")
+    for ln in held[2:]:
+        c = _cols(ln)
+        assert c[2] == str(111 if by_label[c[1]] == "review" else 222)
+    theta = _section(md, "Per-agent threshold theta")
+    head = _cols(theta[0])[1:]
+    assert head == [f"seed {s}, {PROTOCOL_LABELS[p]}" for s in (0, 1) for p in ("review", "allow")]
+    for ln in theta[2:]:
+        assert _cols(ln)[1:] == ["1.5000", "2.5000"] * 2
+    shares = _section(md, "Benign side")
+    head = _cols(shares[0])[3:]
+    assert head == [
+        f"sw1 seed {s}, {PROTOCOL_LABELS[p]}" for s in (0, 1) for p in ("review", "allow")
+    ]
+    for ln in shares[2:]:
+        assert _cols(ln)[3:] == ["10.00 %", "20.00 %"] * 2
+
+
+def test_md_shows_both_seeds_in_every_four_seed_table(
+    two_seed_matrix: tuple[dict[str, Any], Path],
+) -> None:
+    m, _ = two_seed_matrix
+    md = M.render(m)
+    assert "## SW1 seed 0: selection seed" in md
+    assert (
+        "## SW1 seed 1: held out (replayed with A2 only after the constants were committed)" in md
+    )
+    assert [_cols(ln)[0] for ln in _section(md, "Adaptation lag")[2:]] == ["0", "1"]
+    assert {_cols(ln)[0] for ln in _section(md, "Every cell")[2:]} >= {
+        "sw1 seed 0",
+        "sw1 seed 1",
+        "sensitivity (seed 0)",
+    }
+
+
+def test_md_shows_the_magnitude_cell_with_both_companion_rows(
+    two_seed_matrix: tuple[dict[str, Any], Path],
+) -> None:
+    m, _ = two_seed_matrix
+    md = M.render(m)
+    assert "withheld" not in md
+    assert M.A2_ROW in md and PRE_A1_ROW in md and ENGINE_ROW in md
+    assert md.count("Companion: sensitivity dataset (seed 0, ") == 2  # one under each seed
+    assert md.count("## SW1 seed") == 2 and "magnitude_spike" in md
+
+
+@pytest.mark.parametrize("drop", ["sens", "pre-a1"])
+def test_md_withholds_the_magnitude_cell_without_a_companion_row(
+    two_seed_matrix: tuple[dict[str, Any], Path], drop: str
+) -> None:
+    m, _ = two_seed_matrix
+    m["rows"] = [
+        r
+        for r in m["rows"]
+        if not (r["dataset"] == "sens" if drop == "sens" else r["engine"] == drop)
+    ]
+    assert "withheld (spec A1.5 rule 4" in M.render(m)
+
+
+@pytest.mark.parametrize(
+    ("ref", "a1", "a2", "meets"),
+    [(5, 0, 8, True), (5, 0, 9, False), (2, 9, 3, True), (2, 9, 4, False)],
+)
+def test_lag_limit_is_read_from_the_review_reference(
+    two_seed_matrix: tuple[dict[str, Any], Path],
+    tmp_path: Path,
+    ref: int,
+    a1: int,
+    a2: int,
+    meets: bool,
+) -> None:
+    _, cells = two_seed_matrix
+    for probe, value in (("a1-review", ref), ("a1", a1), ("a2", a2)):
+        f = cells / f"ds--lag-{probe}.json"
+        c = orjson.loads(f.read_bytes())
+        c["lag"] = dict.fromkeys(c["lag"], value)
+        f.write_bytes(orjson.dumps(c))
+    M.merge(cells)
+    e = orjson.loads((M.HERE / "lag.json").read_bytes())["seeds"]["0"]
+    limit = 3 if ref <= 3 else ref + 3
+    assert e["limit"] == dict.fromkeys(e["limit"], limit)  # not read from a1 (lag a1)
+    assert e["a2_meets_limit"] is meets
+    assert ("limit met" if meets else "limit not met") in (M.HERE / "matrix.md").read_text()
+
+
+def test_merge_refuses_a2_cells_that_ran_with_other_constants_than_the_config(
+    tiny_matrix: tuple[Path, Path], tmp_path: Path
+) -> None:
+    cells, out = tiny_matrix
+    old = tmp_path / "pre-freeze"
+    shutil.copytree(cells, old)
+    for f in old.glob("*.json"):  # every a2 cell and lag file agrees: a pre-freeze set
+        c = orjson.loads(f.read_bytes())
+        if c.get("hold_constants"):
+            c["hold_constants"]["hold_warm_n"] += 7
+            c["hold_constants"]["hold_nov_count"] = "other"
+            f.write_bytes(orjson.dumps(c))
+    with pytest.raises(SystemExit, match="differ from the config defaults") as ei:
+        M.merge(old)
+    assert "hold_warm_n" in str(ei.value) and "hold_nov_count" in str(ei.value)
+    assert "hold_cal" not in str(ei.value)  # only the differing fields are named
+    assert not (out / "matrix.json").exists()
+
+
 # --- run.sh ------------------------------------------------------------------------------------
 
 _STUB = """#!/bin/sh
@@ -987,3 +1163,14 @@ def test_matrix_md_regenerates_byte_identical_from_matrix_json() -> None:
     assert M.render(m) == (EVIDENCE / "matrix.md").read_text()
     lag = orjson.loads((EVIDENCE / "lag.json").read_bytes())
     assert lag == m["lag"]
+
+
+@_NEED
+def test_committed_a2_constants_are_the_config_defaults() -> None:
+    m = orjson.loads((EVIDENCE / "matrix.json").read_bytes())
+    want = {k: getattr(EngineConfig(), k) for k in HOLD_KEYS}
+    a2 = [r for r in m["rows"] if r["engine"] == "a2"]
+    assert len(a2) == 10 and all(r["hold_constants"] == want for r in a2)
+    lag = orjson.loads((EVIDENCE / "lag.json").read_bytes())
+    assert set(lag["seeds"]) == {"0", "1", "2", "3"}
+    assert all(e["a2"]["hold_constants"] == want for e in lag["seeds"].values())
