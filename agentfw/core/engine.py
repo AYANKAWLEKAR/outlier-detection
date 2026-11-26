@@ -234,7 +234,8 @@ class Engine:
         """A2 counters since construction or ``reset()``: ``held`` (not learned),
         ``learned_established`` / ``learned_cold`` (flagged ``ALLOWED`` calls learned because their
         key is established / the calibrator was not warm yet), ``cal_skipped_repeat`` (an
-        established call whose calibrator sample was skipped as a repeat of its (session, key))
+        established call, under ``hold_cal_est="once"``, whose calibrator sample was skipped as a
+        repeat of its (session, key))
         and ``nov_counted`` (held calls counted in a novelty record, revision 2)."""
         return dict(self._hold_stats)
 
@@ -272,7 +273,9 @@ class Engine:
             self._cache = None
             # key and count_path are set only for a flagged call under "hold"
             _, fused, theta, _, key, count_path = cached
-        cal_once = True  # False: an established key's repeat in its session skips the calibrator
+        # False: an established key's repeat in its session skips the calibrator (under
+        # hold_cal_est="once")
+        cal_once = True
         if self._hold is not None:  # every call, any outcome: the agent's daily session count
             self._hold.observe_session(e.agent_id, e.session_id, e.ts_unix_ms)
         if key is not None and outcome is Outcome.ALLOWED and self._hold is not None:

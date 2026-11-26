@@ -11,7 +11,8 @@ from agentfw.core.normalize import SessionTracker
 from agentfw.core.state import DictStore, key_hold
 from tests.factories import make_env
 
-CFG = EngineConfig()
+# pinned to the pre-freeze share (0.0): the rule under test here is the one without a share
+CFG = EngineConfig().replace(hold_min_share=0.0)
 DAY0 = 20_000 * 86_400_000
 DAY = 86_400_000
 env = make_env()

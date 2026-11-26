@@ -16,8 +16,9 @@ the user's decision of 2026-11-25. Revision R3: the R2 points with ``hold_warm_n
 ``hold_nov_count == "id"`` (16), each with ``hold_cal_est="all"`` (names suffixed ``-ca``), then
 ``a1`` and ``a1-review``. Revision 3 keeps only the warm-500, id-count points: the new switch can
 only raise the threshold, which can only lower recall and the false-positive rate, and every
-warm-2000 and every all-count point failed a recall cell in revision 2. Outputs live in ``results/a2-gate/grid-r{R}/``
-and merge into ``grid-r{R}.json`` / ``grid-r{R}.md`` next to this file.
+warm-2000 and every all-count point failed a recall cell in revision 2. Outputs live in
+``results/a2-gate/grid-r{R}/`` and merge into ``grid-r{R}.json`` / ``grid-r{R}.md`` next to this
+file.
 
 Reference points (any revision): ``a1`` (above) and ``a1-review``, the default engine with both of
 its replays under the oracle-reviewer approval loop; it is never eligible and never the fallback.

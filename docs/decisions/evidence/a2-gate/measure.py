@@ -87,6 +87,7 @@ HOLD_KEYS = (
     "hold_max_keys",
     "hold_min_share",
     "hold_nov_count",
+    "hold_cal_est",
 )
 #: lag probe name -> (engine, protocol of its replay); a1-review is the lag-limit reference
 LAG_PROBES: dict[str, tuple[str, OutcomeMode]] = {

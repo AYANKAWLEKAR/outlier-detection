@@ -33,7 +33,16 @@ from agentfw.core.hold import HoldRecord
 from agentfw.core.state import key_cal, key_hold, key_mag, key_nov, key_vel
 from tests.factories import make_env
 
-HOLD = EngineConfig().replace(learn_flagged="hold", hold_warm_n=0)
+# These tests were written against the pre-freeze hold_* defaults; pin them so each keeps testing
+# the mechanism it names (the frozen grid point is EngineConfig()'s default, see test_config).
+HOLD = EngineConfig().replace(
+    learn_flagged="hold",
+    hold_warm_n=0,
+    hold_cal="skip",
+    hold_min_share=0.0,
+    hold_nov_count="off",
+    hold_cal_est="once",
+)
 ALL = EngineConfig()
 FLAGGED = frozenset({Decision.BLOCK, Decision.REQUIRE_APPROVAL})
 TOOL = "stripe.create_refund"

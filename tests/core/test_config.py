@@ -89,18 +89,18 @@ A1_DEFAULTS: dict[str, object] = {
     "mag_bool_numeric": True,
 }
 
-# Amendment A2: opt-in hold fields, defaults keep today's behaviour (hold_* are placeholders
-# until the seed-0 grid freezes them).
+# Amendment A2: opt-in (learn_flagged stays "all"); the hold_* values are frozen from the seed-0
+# grid (grid-r3, point hold-theta-w500-s3-d2-m05-nid-ca).
 A2_DEFAULTS: dict[str, object] = {
     "learn_flagged": "all",
-    "hold_cal": "skip",
+    "hold_cal": "theta",
     "hold_warm_n": 500,
     "hold_min_sessions": 3,
     "hold_min_days": 2,
     "hold_max_keys": 4096,
-    "hold_min_share": 0.0,
-    "hold_nov_count": "off",
-    "hold_cal_est": "once",
+    "hold_min_share": 0.05,
+    "hold_nov_count": "id",
+    "hold_cal_est": "all",
 }
 
 
@@ -166,7 +166,7 @@ def test_tool_hint_defaults_and_immutability() -> None:
         h2.field_hints["x"] = "count"  # type: ignore[index]
 
 
-def test_hold_fields_default_to_todays_behaviour() -> None:
+def test_hold_fields_default_to_the_frozen_grid_point() -> None:
     cfg = EngineConfig()
     assert cfg.learn_flagged == "all"
     assert (
@@ -178,4 +178,4 @@ def test_hold_fields_default_to_todays_behaviour() -> None:
         cfg.hold_min_share,
         cfg.hold_nov_count,
         cfg.hold_cal_est,
-    ) == ("skip", 500, 3, 2, 4096, 0.0, "off", "once")
+    ) == ("theta", 500, 3, 2, 4096, 0.05, "id", "all")

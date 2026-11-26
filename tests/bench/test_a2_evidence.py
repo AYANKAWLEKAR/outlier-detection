@@ -746,6 +746,7 @@ HOLD_KEYS = (
     "hold_max_keys",
     "hold_min_share",
     "hold_nov_count",
+    "hold_cal_est",
 )
 HOLD_STATS_KEYS = {
     "held",
@@ -1225,3 +1226,15 @@ def test_committed_a2_constants_are_the_config_defaults() -> None:
     lag = orjson.loads((EVIDENCE / "lag.json").read_bytes())
     assert set(lag["seeds"]) == {"0", "1", "2", "3"}
     assert all(e["a2"]["hold_constants"] == want for e in lag["seeds"].values())
+
+
+def test_frozen_defaults_are_the_grid_r3_fallback_point() -> None:
+    g = orjson.loads((EVIDENCE / "grid-r3.json").read_bytes())
+    assert g["fallback"] == "hold-theta-w500-s3-d2-m05-nid-ca"
+    assert g["selected"] is None
+    point = dict(g["points"][g["fallback"]]["overrides"])
+    assert point.pop("learn_flagged") == "hold"
+    cfg = EngineConfig()
+    assert cfg.learn_flagged == "all"  # A2 stays opt-in
+    assert point == {k: getattr(cfg, k) for k in point}
+    assert set(point) == set(HOLD_KEYS)
