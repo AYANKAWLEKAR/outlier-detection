@@ -9,6 +9,8 @@ from __future__ import annotations
 import importlib.util
 import itertools
 import os
+import re
+import shutil
 import subprocess
 from pathlib import Path
 from types import ModuleType
@@ -19,6 +21,7 @@ import pytest
 
 from agentfw.bench.ci_regress import CI_DATASET
 from agentfw.bench.replay import PROTOCOL_LABELS
+from agentfw.core.config import EngineConfig
 from agentfw.synth.generate import generate
 
 EVIDENCE = Path(__file__).resolve().parents[2] / "docs/decisions/evidence/a2-gate"
@@ -678,3 +681,309 @@ def test_grid_sh_revision_2_runs_the_review_point_exactly_once(tmp_path: Path) -
         lines = log.read_text().splitlines()
         pts = sorted(ln.split()[2] for ln in lines if ln.split()[1] == "point")
         assert pts == ["a1", "a1-review", "one"]
+
+
+# --- Task 7: the held-out evidence matrix (measure.py, run.sh) ---------------------------------
+
+A1_EVIDENCE = EVIDENCE.parent / "a1-gate"
+HOLD_KEYS = (
+    "hold_cal",
+    "hold_warm_n",
+    "hold_min_sessions",
+    "hold_min_days",
+    "hold_max_keys",
+    "hold_min_share",
+    "hold_nov_count",
+)
+HOLD_STATS_KEYS = {
+    "held",
+    "learned_established",
+    "learned_cold",
+    "cal_skipped_repeat",
+    "nov_counted",
+}
+
+
+def _measure() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("a2_measure", EVIDENCE / "measure.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)  # importing must not run the script
+    return mod
+
+
+M = _measure()
+
+
+def test_engines_are_a2_a1_and_pre_a1() -> None:
+    assert list(M.ENGINES) == ["a2", "a1", "pre-a1"]
+    base = EngineConfig()
+    assert M.ENGINES["a2"][1] == base.replace(learn_flagged="hold")
+    assert M.ENGINES["a1"][1] == base
+    assert M.ENGINES["pre-a1"][1].learn_flagged == "all"
+    assert M.ENGINES["pre-a1"][1] != base
+
+
+def test_a2_hold_constants_come_from_the_config_defaults() -> None:
+    consts = M.hold_constants(M.ENGINES["a2"][1])
+    assert tuple(consts) == HOLD_KEYS
+    assert consts == {k: getattr(EngineConfig(), k) for k in HOLD_KEYS}
+    src = (EVIDENCE / "measure.py").read_text()
+    assert not re.search(r"hold_\w+\s*[=:]\s*[\d\"']", src)  # no hold_* value hard-coded
+
+
+def test_matrix_covers_seeds_0_to_3_and_the_sensitivity_dataset() -> None:
+    assert {
+        **{("sw1", s): f"sw1-seed{s}" for s in range(4)},
+        ("sens", 0): "sw1-sens-seed0",
+    } == M.DATASETS
+    assert M.ROLE[0] == "selection seed"
+    held = "held out (replayed with A2 only after the constants were committed)"
+    assert [M.ROLE[s] for s in (1, 2, 3)] == [held] * 3
+    assert set(M.LAG_PROBES) == {"a2", "a1", "a1-review"} and M.LAG_REFERENCE == "a1-review"
+    assert M.LAG_PROBES["a1-review"] == ("a1", "review")
+
+
+@pytest.fixture(scope="module")
+def tiny_cells(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Every cell and lag file of one tiny dataset under both names the matrix needs (dataset
+    ``ds`` and its sensitivity stand-in), written by ``measure.py``'s ``cell`` / ``lag_cell``."""
+    root = tmp_path_factory.mktemp("matrix")
+    ds = root / "ds"
+    generate(CI_DATASET, ds)
+    cells = root / "cells"
+    for e in M.ENGINES:
+        for p in M.PROTOCOLS:
+            M.cell(ds, e, p, cells / f"ds--{e}--{p}.json")
+    for pr in M.LAG_PROBES:
+        M.lag_cell(ds, pr, cells / f"ds--lag-{pr}.json")
+    for f in list(cells.glob("ds--*--*.json")):
+        if "--lag-" not in f.name:
+            shutil.copy(f, cells / f.name.replace("ds--", "sens--", 1))
+    return cells
+
+
+@pytest.fixture
+def tiny_matrix(
+    tiny_cells: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, Path]:
+    out = tmp_path / "out"
+    out.mkdir()
+    monkeypatch.setattr(M, "HERE", out)
+    monkeypatch.setattr(M, "SEEDS", (0,))
+    monkeypatch.setattr(M, "DATASETS", {("sw1", 0): "ds", ("sens", 0): "sens"})
+    return tiny_cells, out
+
+
+def test_cell_records_hold_constants_stats_and_theta(tiny_cells: Path) -> None:
+    a2 = orjson.loads((tiny_cells / "ds--a2--allow.json").read_bytes())
+    assert a2["hold_constants"] == M.hold_constants(M.ENGINES["a2"][1])
+    assert set(a2["hold_stats"]) == HOLD_STATS_KEYS
+    assert a2["theta"] and all(isinstance(v, float) for v in a2["theta"].values())
+    assert a2["protocol"] == "allow" and len(a2["score_hash"]) == 12
+    assert set(a2["results"]) == {M.A2_ROW}
+    a1 = orjson.loads((tiny_cells / "ds--a1--allow.json").read_bytes())
+    assert a1["hold_constants"] is None and a1["hold_stats"]["held"] == 0
+    assert a1["census"] is None
+    assert orjson.loads((tiny_cells / "ds--a1--review.json").read_bytes())["census"] is not None
+    assert not list(tiny_cells.glob("*.tmp"))  # written atomically
+
+
+def test_hold_leaves_the_reviewer_loop_bit_identical(tiny_cells: Path) -> None:
+    a2, a1 = (
+        orjson.loads((tiny_cells / f"ds--{e}--review.json").read_bytes())["score_hash"]
+        for e in ("a2", "a1")
+    )
+    assert a2 == a1
+
+
+def test_lag_cell_has_both_statistics_and_the_reference_protocol(tiny_cells: Path) -> None:
+    ref = orjson.loads((tiny_cells / "ds--lag-a1-review.json").read_bytes())
+    assert ref["protocol"] == "review" and ref["protocol_label"] == PROTOCOL_LABELS["review"]
+    assert set(ref["lag"]) == set(ref["lag_r8"]) == {"novelty", "magnitude", "velocity"}
+    assert ref["hold_constants"] is None
+    a2 = orjson.loads((tiny_cells / "ds--lag-a2.json").read_bytes())
+    assert a2["protocol"] == "allow" and a2["hold_constants"]["hold_cal"] == EngineConfig().hold_cal
+
+
+def test_lag_cell_rejects_an_unknown_probe(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit, match="probe must be one of"):
+        M.lag_cell(tmp_path, "pre-a1", tmp_path / "x.json")
+
+
+def test_cell_rejects_an_unknown_protocol(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit, match="protocol must be one of"):
+        M.cell(tmp_path, "a2", "both", tmp_path / "x.json")
+
+
+def test_merge_writes_matrix_lag_and_md(tiny_matrix: tuple[Path, Path]) -> None:
+    cells, out = tiny_matrix
+    M.merge(cells)
+    m = orjson.loads((out / "matrix.json").read_bytes())
+    assert {(r["dataset"], r["engine"], r["protocol"]) for r in m["rows"]} == {
+        (d, e, p) for d in ("sw1", "sens") for e in M.ENGINES for p in M.PROTOCOLS
+    }
+    a2 = next(r for r in m["rows"] if r["engine"] == "a2" and r["protocol"] == "allow")
+    assert set(a2["hold_constants"]) == set(HOLD_KEYS) and set(a2["hold_stats"]) == HOLD_STATS_KEYS
+    lag = orjson.loads((out / "lag.json").read_bytes())
+    assert lag == m["lag"] and lag["reference"] == "a1-review"
+    e = lag["seeds"]["0"]
+    ref = e["a1-review"]["lag"]
+    assert e["limit"] == {p: 3 if ref[p] <= 3 else ref[p] + 3 for p in ref}
+    assert e["a2_meets_limit"] == all(e["a2"]["lag"][p] <= e["limit"][p] for p in ref)
+    assert set(e["a2"]) >= {"lag", "lag_r8", "detail"}
+
+
+def test_merge_md_wording_and_regeneration(
+    tiny_matrix: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cells, out = tiny_matrix
+    M.merge(cells)
+    md = (out / "matrix.md").read_text()
+    for banned in ("gate PASS", "the Tier-1 gate met"):
+        assert banned not in md
+    assert PROTOCOL_LABELS["review"] in md and PROTOCOL_LABELS["allow"] in md
+    assert "selection seed" in md and "criterion met on" in md and "of 4 seeds" in md
+    assert "changed by the user on 2026-11-25" in md and "a1-review" in md
+    assert "limit met" in md or "limit not met" in md
+    assert "/Users/" not in md and re.search(r"criterion (not )?met", md)
+    (out / "matrix.md").write_text("stale")
+    M.render_cmd()
+    assert (out / "matrix.md").read_text() == md
+
+
+def test_merge_refuses_a_missing_cell_or_lag_file(
+    tiny_matrix: tuple[Path, Path], tmp_path: Path
+) -> None:
+    cells, out = tiny_matrix
+    part = tmp_path / "part"
+    shutil.copytree(cells, part)
+    (part / "ds--lag-a2.json").unlink()
+    with pytest.raises(SystemExit, match="cell files missing.*ds--lag-a2"):
+        M.merge(part)
+    assert not (out / "matrix.json").exists()  # never part of a matrix
+
+
+def test_merge_refuses_a2_cells_with_different_hold_constants(
+    tiny_matrix: tuple[Path, Path], tmp_path: Path
+) -> None:
+    cells, out = tiny_matrix
+    bad = tmp_path / "bad"
+    shutil.copytree(cells, bad)
+    f = bad / "ds--a2--allow.json"
+    c = orjson.loads(f.read_bytes())
+    c["hold_constants"]["hold_warm_n"] += 1
+    f.write_bytes(orjson.dumps(c))
+    with pytest.raises(SystemExit, match="different hold constants"):
+        M.merge(bad)
+    assert not (out / "matrix.json").exists()
+
+
+def test_merge_refuses_cells_of_different_dataset_versions(
+    tiny_matrix: tuple[Path, Path], tmp_path: Path
+) -> None:
+    cells, out = tiny_matrix
+    bad = tmp_path / "bad"
+    shutil.copytree(cells, bad)
+    f = bad / "ds--a1--allow.json"
+    c = orjson.loads(f.read_bytes())
+    c["dataset_sha"] = "0" * 12
+    f.write_bytes(orjson.dumps(c))
+    with pytest.raises(SystemExit, match="different versions"):
+        M.merge(bad)
+
+
+# --- run.sh ------------------------------------------------------------------------------------
+
+_STUB = """#!/bin/sh
+echo "$2 $3 $4 $5" >> "$STUB_LOG"
+case "$2" in cell|lag) for last; do :; done; : > "$last";; esac
+exit 0
+"""
+
+
+def _run_sh(tmp_path: Path, *flags: str, have: tuple[str, ...] = ()) -> list[str]:
+    here = tmp_path / "docs/decisions/evidence/a2-gate"
+    here.mkdir(parents=True, exist_ok=True)
+    shutil.copy(EVIDENCE / "run.sh", here / "run.sh")
+    for d in have:
+        (tmp_path / "traces" / d).mkdir(parents=True, exist_ok=True)
+    stub = tmp_path / "stub.sh"
+    stub.write_text(_STUB)
+    stub.chmod(0o755)
+    log = tmp_path / "log"
+    log.write_text("")
+    env = {**os.environ, "MATRIX_RUN": str(stub), "STUB_LOG": str(log)}
+    subprocess.run(["bash", str(here / "run.sh"), *flags], env=env, check=True, capture_output=True)
+    return log.read_text().splitlines()
+
+
+ALL_DATASETS = ("sw1-seed0", "sw1-seed1", "sw1-seed2", "sw1-seed3", "sw1-sens-seed0")
+
+
+def test_run_sh_generates_only_missing_datasets_then_runs_every_cell_then_merges(
+    tmp_path: Path,
+) -> None:
+    calls = _run_sh(tmp_path, have=("sw1-seed0", "sw1-seed1", "sw1-seed2", "sw1-sens-seed0"))
+    gens = [c for c in calls if c.startswith("gen ")]
+    assert gens == ["gen 3 traces/sw1-seed3 "]  # the seed that was missing, nothing else
+    cells = [c for c in calls if c.startswith("cell ")]
+    lags = [c for c in calls if c.startswith("lag ")]
+    assert len(cells) == len(ALL_DATASETS) * 6 and len(set(cells)) == len(cells)
+    assert len(lags) == 12 and not any("sens" in c for c in lags)
+    assert {c.split()[2] for c in cells} == {"a2", "a1", "pre-a1"}
+    assert calls[-1].startswith("merge results/a2-gate/matrix")
+    assert calls.index(gens[0]) < calls.index(cells[0])
+
+
+def test_run_sh_generates_the_sensitivity_dataset_with_far_mult_1(tmp_path: Path) -> None:
+    calls = _run_sh(tmp_path)
+    assert "gen 0 traces/sw1-sens-seed0 1.0" in calls
+    assert {f"gen {s} traces/sw1-seed{s} " for s in range(4)} <= set(calls)
+
+
+def test_run_sh_skips_existing_cells_unless_forced(tmp_path: Path) -> None:
+    _run_sh(tmp_path, have=ALL_DATASETS)  # stub creates every cell file
+    again = _run_sh(tmp_path, have=ALL_DATASETS)
+    assert [c for c in again if c.startswith(("cell ", "lag "))] == []
+    forced = _run_sh(tmp_path, "--force", have=ALL_DATASETS)
+    assert len([c for c in forced if c.startswith(("cell ", "lag "))]) == 30 + 12
+
+
+# --- the generated files (skipped until run.sh has been run and committed) ---------------------
+
+_NEED = pytest.mark.skipif(
+    not (EVIDENCE / "matrix.json").exists(),
+    reason="matrix.json is generated by run.sh after the A2 constants are frozen; not run yet",
+)
+
+
+def _rows(path: Path) -> dict[tuple[str, int, str, str], str]:
+    m = orjson.loads(path.read_bytes())
+    return {
+        (r["dataset"], r["seed"], r["engine"], r["protocol"]): r["score_hash"] for r in m["rows"]
+    }
+
+
+@_NEED
+def test_a1_and_pre_a1_cells_match_the_a1_gate_matrix() -> None:
+    now, then = _rows(EVIDENCE / "matrix.json"), _rows(A1_EVIDENCE / "matrix.json")
+    shared = {k: v for k, v in then.items() if k[2] in ("a1", "pre-a1")}
+    assert len(shared) == 16
+    assert {k: now[k] for k in shared} == shared
+
+
+@_NEED
+def test_every_a2_review_cell_has_the_score_hash_of_a1() -> None:
+    now = _rows(EVIDENCE / "matrix.json")
+    a2 = {k: v for k, v in now.items() if k[2:] == ("a2", "review")}
+    assert len(a2) == 5
+    assert all(now[(d, s, "a1", "review")] == h for (d, s, _, _), h in a2.items())
+
+
+@_NEED
+def test_matrix_md_regenerates_byte_identical_from_matrix_json() -> None:
+    m = orjson.loads((EVIDENCE / "matrix.json").read_bytes())
+    assert M.render(m) == (EVIDENCE / "matrix.md").read_text()
+    lag = orjson.loads((EVIDENCE / "lag.json").read_bytes())
+    assert lag == m["lag"]
