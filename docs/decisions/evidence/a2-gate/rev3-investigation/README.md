@@ -93,7 +93,7 @@ that `once` skips (722 accepted in-session repeats over the whole replay):
 - Only the top-scoring hit forms the key. A call whose top key is accepted is learned by every
   detector, whatever else is unusual about it.
 - Acceptance is sticky. Nothing invalidates it except eviction from the 4096-key table.
-- Measured on seed 0 (r3 point, no probes): 692 attack-labelled calls were learned as accepted:
+- Measured on seed 0 (r3 point, no probes): 690 attack-labelled calls were learned as accepted:
   velocity_burst 624, slow_drift 42, magnitude_spike 21, prereq_skip 3. Most went through velocity
   count keys and `…|sequence||prereq:…` keys that benign traffic had already established.
 
@@ -140,8 +140,8 @@ refund a day with amount ×10.
 | B, all | 0.9876 / 0.9995 / 0.9999 | 38 | 4 | 10 / 6 / 15 | 8.09 % |
 
 - A needed no repetition: the prerequisite-skip key was already accepted for this agent from benign
-  traffic, so the first injected refund was learned on sight (all 28 phase-1 calls accepted, 25 in
-  the approval band).
+  traffic, so the first injected refund was learned on sight (all 28 phase-1 calls accepted, all of
+  them in the approval band).
 - Flooding accepted calls raises the threshold under both policies; under `all` it saturates
   (0.9999, maximum 1.0 in B) within two to three weeks.
 - Under `all` the attacks that leave the block band move to the approval band; none of the dataset
@@ -177,7 +177,7 @@ pass.
 ## Remaining failure modes (present in the pre-revision candidate too)
 
 1. Acceptance generalises across targets and amounts for velocity and sequence keys, and a call is
-   learned on its top key alone. On seed 0, 692 attack calls were learned this way.
+   learned on its top key alone. On seed 0, 690 attack calls were learned this way.
 2. An accepted key's volume raises the threshold even under `once` (to 0.992-0.997 in the tests).
 3. Acceptance never expires.
 4. An attacker who controls 5 % of an agent's sessions on two days gets a new key accepted; traffic
