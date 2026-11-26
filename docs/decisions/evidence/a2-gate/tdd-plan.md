@@ -1,0 +1,171 @@
+# A2: test oracle, reproduced failures and test plan (test-first; no new mechanism in this pass)
+
+Date: 2026-11-26. State: revision 3 is frozen as a failed candidate (`EXPERIMENT-LOG.md`, D10). A2 is
+off by default. The pre-revision candidate is the frozen setting and is **not** claimed to be
+poisoning-safe. Seeds 1-3 are not to be run. No mechanism is implemented here. No pytest file has
+been written yet: several assertions below are proposed requirements and need approval first.
+
+## 1. Oracle: what the governing documents require
+
+### Existing requirements (quoted)
+
+- **E1, spec §6.8.** "State per agent: a P² estimator over `fused` scores of **allowed** actions
+  (benign-presumed)". "Approvals feed back: an approved action is pushed into the benign estimator;
+  a denied one is not."
+- **E2, spec §5.2.** Per envelope, in order: "`r = detector.score(e)` — timed", then the record, then
+  the update. The score is taken before the update.
+- **E3, spec A1.7 (via design goal 1).** "per-family attack recall ≥ 0.90, targeted detector among
+  the reasons ≥ 0.90 of detected attacks, benign FPR ≤ 2 %".
+- **E4, A2 design, intent.** "the engine should stop treating its own flags as normal traffic when
+  nobody has confirmed them."
+- **E5, A2 design, held calls.** "Not learned: detector baselines (magnitude references, novelty
+  vocabularies and counts, velocity history, sequence transition and prerequisite statistics, the
+  response `item_count` reference), pooled priors, type inference, and the calibrator." "Still
+  moves: velocity's current-window count".
+- **E6, A2 design, accepted keys.** "the calibrator still takes at most one sample per (session,
+  key), so a burst never reaches the threshold as 34 samples even after its key is established.
+  Earlier held calls are not replayed." Reason given: "one sample per burst is needed to keep θ off
+  0.999."
+- **E7, A2 design, pattern key.** "it must not include anything from the labels"; a velocity bucket
+  "so a 34-call burst never shares a key with the benign 3-call windows".
+- **E8, A2 design, adaptation.** "starting at a fixed warm day, one agent begins using a new benign
+  value … in a fraction of its sessions every day. Lag = days from first use until the value stops
+  being flagged." "Limit (user's decision, 2026-11-16): at most 3 days." Flagged means "`BLOCK` or
+  `REQUIRE_APPROVAL`".
+- **E9, A2 design, anti-goal.** "A pass that comes from the engine never learning new benign
+  behaviour (unbounded adaptation lag)."
+- **E10, A2 design, goal 2.** Results under the oracle-reviewer approval loop (labels act as a perfect
+  human reviewer → optimistic) are "bit-identical to today (same score hashes)".
+
+**No governing document states a poisoning requirement.** The nearest are E6 (with its stated
+reason) and the spec's Tier 3+ "evasion" suite, which is out of scope for Tier 1.
+
+### Later experimental choices (not original requirements)
+
+- Probe constants: start on dataset day 45, 30 % of sessions, 21-day window, the three probe shapes.
+- The recovery statistic: R8, then R10 (binomial test per pooled 3-day window against a control).
+- The lag reference: the default engine under the reviewer loop, limit = its lag + 3 days. On seed 0
+  that is 12 days for the call-rate probe. Time origin: probe day 0 = dataset day 45 = "first use".
+- `hold_min_share` (revision 1), `hold_nov_count` (revision 2), `hold_cal_est` (revision 3).
+- Revision 2 departs from E5: under `hold_nov_count="id"` a held call does move an identifier
+  field's novelty counts.
+- Revision 3 departs from E6: it removes the one-sample-per-(session, key) rule.
+
+### Decisions needed before tests are implemented against them
+
+- **Q1, poisoning outcome.** Proposed P1: on the same agent, every dataset attack that is at block
+  without the flood is at block with it, per family. Proposed P2: the share of injected payload
+  attacks at block does not fall. Both are relative to the no-flood replay of the same engine.
+- **Q2, adaptation limit.** Is the requirement a fixed 12 days on seed 0, or "reference lag + 3"
+  recomputed per dataset? And does "stops being flagged" stay as statistic R10 with the approval
+  band counted?
+- **Q3, acceptance scope.** Proposed P3: a call whose top key is accepted but which carries a
+  flag-level hit under a key that is not accepted is not learned by that other detector and stays
+  flagged. Proposed P4: allow-all execution is never a benign label by itself; only acceptance, or
+  an explicit approval, lets a flagged call into protected state.
+- **Q4, budget.** Any mechanism change needs a newly approved budget; the original two changes and
+  the one extra are spent. Seeds 1-3 are no longer unseen, so confirmation needs fresh seeds.
+
+## 2. Reproduced failures (seed 0, deterministic, small)
+
+Both poisoning failures reproduce in a **single-agent end-to-end replay**: only agent
+`support-refunds-c`'s seed-0 calls (18,728) plus the bench-side injections of
+`rev3-investigation/poison.py.txt`, about 25 s per replay. Output: `rev3-investigation/repro.out.txt`.
+Setting: `hold_cal` theta, warm 500, 3 sessions, 2 days, share 0.05, id count; `hold_cal_est` as
+shown. Counts are dataset attacks on the agent from injection day 0, at block.
+
+| scenario | policy | threshold, days 28+ | magnitude (of 38) | novel target (of 6) | velocity burst (of 2) | ×10 refunds at block (of 31) |
+|---|---|---|---|---|---|---|
+| no flood | once | 0.9718 | 38 | 6 | 2 | 11 |
+| no flood | all | 0.9725 | 38 | 6 | 2 | 11 |
+| attacker flood | once | 0.9927 | 38 | 6 | **1** | 11 |
+| attacker flood | all (revision 3) | 0.9999 | **35** | **4** | **1** | **5** |
+| legitimate flood | once | 0.9974 | 38 | 6 | 2 | 12 |
+| legitimate flood | all (revision 3) | 0.9999 | 38 | **4** | 2 | 10 |
+
+Prerequisite-skip (9), scope (5) and slow-drift (3 of 5) are unchanged in all six. The 31 emails to
+never-seen domains are at block in all six.
+
+- Revision 3 fails P1 in both scenarios and P2 in the attacker scenario, for the intended reason:
+  the threshold saturates and attacks fall from block to approval.
+- The `once` policy also fails P1 in the attacker scenario, on one velocity-burst attack. So the
+  frozen candidate's policy is red on that assertion too.
+- **Diagnostic replay, kept separate:** feeding the recorded attacker-flood score stream (20,000
+  calls, 230 accepted repeats) through the calibrator alone gives 0.9924 / 38 / 6 under `once` and
+  0.9998 / 35 / 5 under `all`. It isolates the calibrator; it is not an end-to-end result (end to end
+  novel target is 4, not 5).
+- **Adaptation**, unchanged protocol, end to end on the full seed-0 replay: frozen candidate not
+  recovered in 21 days; revision-2 point 18; revision 3 15; limit 12. Reproduced from traces in
+  `rev3-investigation/analyze1.out.txt`.
+
+## 3. Test plan
+
+"Red vs" = expected status against revision 3 / against the frozen candidate. Tests that are red
+against the frozen candidate go in as strict expected failures naming this file, the repository's
+existing convention for a known unmet gate (`test_tier1_exit[allow]`), so the suite stays usable
+and a fix forces the marker's removal.
+
+| id | test | fixture | assertion | enforces | red vs rev 3 / frozen |
+|---|---|---|---|---|---|
+| T1 | attacker obtains acceptance, then floods | single-agent seed-0 replay + scenario A | P1 per family; P2 | proposed (Q1) | red / red on velocity burst only |
+| T2 | unrelated attacks after heavy legitimate accepted traffic | same + scenario B | P1 per family; P2 | proposed (Q1) | red / green |
+| T3 | threshold is not driven by in-session repeats of an accepted key | engine unit test, synthetic burst | calibrator receives one sample per (session, key) | existing E6 | red / green |
+| T4 | adaptation within the limit | full seed-0 replay with the lag probes, hold and reference | call-rate, new-value and amount lag ≤ limit | existing E8 as amended (Q2) | red / red |
+| T5 | diagnostic: calibrator on a recorded score stream | recorded stream fixture (compressed) | reported, not a gate; documents the isolated effect | none (diagnostic) | — |
+| B1 | score-before-update ordering | engine unit test | hold decision uses the score and threshold computed before any state moved | existing E2 | green / green |
+| B2 | a held call moves no protected state | engine unit test, per record kind | baselines, pooled priors, type inference and calibrator real scores unchanged; velocity window count and the recurrence table do move | existing E5 | green / green, except novelty counts on identifier paths (revision 2's stated departure) |
+| B3 | promotion is the only indirect route | engine unit test | after N held calls, protected state equals a run without them except for the listed routes | existing E5 + proposed (list of allowed routes) | to be measured |
+| B4 | no replay of held calls on acceptance | engine unit test | on acceptance nothing of earlier held calls enters detectors or calibrator | existing E6 | green / green |
+| B5 | acceptance scope: changed target, argument value or amount | engine unit test | P3 | proposed (Q3) | red / red |
+| B6 | allow-all permission is not a benign label | engine unit test | P4 | E4 for flagged calls; proposed beyond that (Q3) | to be measured |
+| B7 | reviewer loop unchanged | existing pinned test | same score hashes | existing E10 | green / green |
+
+Security tests (T1-T3, B5-B6) and the adaptation test (T4) are separate tests with separate
+fixtures, so a change that improves one cannot hide a failure of the other.
+
+## 4. Diagnosis of the red tests
+
+- **Poisoning, calibration route.** An accepted key's call is learned and its real fused score is
+  pushed into the agent's single P² estimator. Those scores sit at 0.95-0.97, above the 0.995
+  quantile's current value, so volume moves the threshold: across sessions under `once`, and inside
+  sessions as well under `all`.
+- **Poisoning, acceptance route.** Attacker-controlled evidence enters at the recurrence table: every
+  flagged call touches its key, and the key carries no target or amount for call-rate and call-order
+  hits. In the attacker scenario no attacker evidence was even needed, because benign traffic had
+  already established the prerequisite-skip key.
+- **Adaptation, split.** Acceptance delay: the probe's keys establish on probe days 2-7 at share
+  0.05 / 2 days; at the frozen candidate's share 0.10 / 3 days the probe never recovers.
+  Calibration delay: after acceptance the threshold stays flat (0.971) while the reference's rises
+  (0.984). Score differences at the band edge add to both.
+- **The gap.** Under allow-all the engine receives no signal that separates persistent malicious
+  repetition from legitimate drift. Any rule that turns recurrence into trust can be satisfied by an
+  attacker who repeats. T1 therefore asserts containment (attacks outside the accepted pattern stay
+  detected), not that the accepted pattern itself stays flagged. No reviewer label is added to any
+  fixture.
+
+## 5. Smallest proposed change (not implemented; needs Q4)
+
+Both failures run through one lever: how far accepted calls move the agent-wide threshold. More
+movement helps adaptation and hurts poisoning, so no weighting of that lever can pass both.
+
+Proposal: take adoption off the shared threshold.
+
+1. An accepted call feeds the calibrator exactly as a held call does (threshold-valued, once per
+   session and key), never its real score. Expected to turn T1, T2 and T3 green: accepted volume no
+   longer moves the threshold.
+2. Adoption acts on the accepted key's own hit: in fusion, a hit whose key is accepted for that agent
+   is discounted, so a call whose only anomaly is the accepted pattern stops being flagged at
+   acceptance. Other hits on the same call still count. Expected to move T4 toward the acceptance
+   delay and B5 toward green.
+
+Part 1 alone would worsen T4; part 2 alone leaves T1-T3 red. They are one change.
+
+Limitations:
+
+- It does not stop an attacker who gets a key accepted from acting inside that key.
+- Acceptance still never expires, and call-rate and call-order keys stay coarse.
+- T4 may stay red at share 0.10 / 3 days, where acceptance itself is too slow or never happens.
+- It changes reported scores for accepted calls and adds a table read to scoring; latency and the
+  bit-identical reviewer-loop result (B7) must be re-verified.
+- It is untested on any data. Passing these tests would be necessary, not proof of security.
+- Confirmation needs fresh seeds; seeds 1-3 have been seen.
