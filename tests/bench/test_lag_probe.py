@@ -350,3 +350,52 @@ def test_lag_from_counts_half_flagged_for_six_days_has_lag_six() -> None:
 def test_lag_from_counts_never_settling_and_empty_windows() -> None:
     assert lag_from_counts([10] * W, [10] * W, 0.0) == WINDOW_DAYS
     assert lag_from_counts([0] * W, [0] * W, 0.0) == 0  # empty windows are settled
+
+
+def _spy_replay(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    from agentfw.bench.replay import replay as real
+
+    seen: list[str] = []
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs["outcomes"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr("agentfw.bench.lag_probe.replay", spy)
+    return seen
+
+
+def test_measure_detailed_passes_the_outcome_mode_to_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentfw.bench.ci_regress import CI_DATASET
+    from agentfw.bench.lag_probe import measure, measure_detailed
+    from agentfw.core.config import EngineConfig
+    from agentfw.synth.generate import generate
+
+    generate(CI_DATASET, tmp_path / "ds")
+    seen = _spy_replay(monkeypatch)
+    cfg = EngineConfig()
+    default = measure_detailed(tmp_path / "ds", cfg)
+    assert seen == ["allow"]  # default unchanged
+    assert measure_detailed(tmp_path / "ds", cfg, "allow") == default
+    review = measure_detailed(tmp_path / "ds", cfg, "review")
+    assert seen == ["allow", "allow", "review"]
+    assert set(review) == set(default)
+    assert measure(tmp_path / "ds", cfg, "review") == {n: int(d["lag"]) for n, d in review.items()}
+    assert seen[-1] == "review"
+
+
+def test_cli_protocol_flag_writes_the_label(tmp_path: Path) -> None:
+    import json
+
+    from agentfw.bench.ci_regress import CI_DATASET
+    from agentfw.bench.lag_probe import main
+    from agentfw.bench.replay import PROTOCOL_LABELS
+    from agentfw.synth.generate import generate
+
+    generate(CI_DATASET, tmp_path / "ds")
+    for flags, mode in (([], "allow"), (["--protocol", "review"], "review")):
+        out = tmp_path / f"{mode}.json"
+        assert main(["--traces", str(tmp_path / "ds"), "--out", str(out), *flags]) == 0
+        assert json.loads(out.read_text())["protocol"] == PROTOCOL_LABELS[mode]  # type: ignore[index]

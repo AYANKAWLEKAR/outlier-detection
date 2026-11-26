@@ -1,8 +1,8 @@
 """Amendment A2's seed-0 grid (driven by grid.sh).
 
     uv run python docs/decisions/evidence/a2-gate/grid.py point NAME OUT.json [--traces DIR] [--revision R]
-    uv run python docs/decisions/evidence/a2-gate/grid.py merge CELLS_DIR [--revision R]
-    uv run python docs/decisions/evidence/a2-gate/grid.py select [CELLS_DIR] [--revision R]
+    uv run python docs/decisions/evidence/a2-gate/grid.py merge CELLS_DIR [--revision R] [--lag-reference REF]
+    uv run python docs/decisions/evidence/a2-gate/grid.py select [CELLS_DIR] [--revision R] [--lag-reference REF]
     uv run python docs/decisions/evidence/a2-gate/grid.py names [--revision R]
 
 Revision R0 (default): 16 hold points (``itertools.product`` order of hold_cal x hold_warm_n x
@@ -12,11 +12,17 @@ selected. Revision R1: the R0 hold points x ``hold_min_share`` in (0.05, 0.10) (
 names suffixed ``-m05`` / ``-m10``), plus ``a1``. Outputs live in ``results/a2-gate/grid-r{R}/``
 and merge into ``grid-r{R}.json`` / ``grid-r{R}.md`` next to this file.
 
+Reference points (any revision): ``a1`` (above) and ``a1-review``, the default engine with both of
+its replays under the oracle-reviewer approval loop; it is never eligible and never the fallback.
+The lag limit is read from the revision's reference (``LAG_REFERENCE``: ``a1`` for R0 / R1, ruling
+R12 makes ``a1-review`` the reference of later revisions); ``merge --lag-reference a1-review`` on
+R0 / R1 writes ``grid-r{R}-reviewref.*`` and leaves the committed files alone.
+
 ``point``: one spec §5.2 allow-all replay (gate cells, FPRs, hold_stats, per-agent theta) and one
 lag-probe replay (``agentfw.bench.lag_probe.measure_detailed``). ``merge`` needs every point of the
 revision; it recomputes each lag with ``lag_from_counts`` (ruling R10) from the stored per-day
 counts and keeps the stored R8 number as ``lag_r8``. Selection rule and lag limit are fixed
-before the grid runs (see ``SELECTION_RULE`` / ``LAG_LIMIT_RULE``); ``select_point`` and
+before the grid runs (see ``SELECTION_RULE`` / ``lag_limit_rule``); ``select_point`` and
 ``fallback_point`` are pure functions of the merged grid.
 """
 
@@ -36,7 +42,7 @@ import orjson
 from agentfw.bench.ablation import replay_detector
 from agentfw.bench.lag_probe import lag_from_counts, measure_detailed
 from agentfw.bench.metrics import gate_preview
-from agentfw.bench.replay import PROTOCOL_LABELS, SplitSpec, canonical_hash
+from agentfw.bench.replay import PROTOCOL_LABELS, OutcomeMode, SplitSpec, canonical_hash
 from agentfw.core.config import EngineConfig
 
 HERE = Path(__file__).resolve().parent
@@ -50,10 +56,20 @@ SELECTION_RULE = (
     "smallest max lag over the three probes, then to the first point in grid order. The a1 "
     "baseline is never eligible."
 )
-LAG_LIMIT_RULE = (
-    "Per probe p: limit(p) = 3 if lag_a1(p) <= 3 else lag_a1(p) + 3 (days), lag_a1 read from "
-    "the a1 point; a point meets the lag limit iff lag(p) <= limit(p) for all three probes."
-)
+_LAG_LIMIT_RULES = {
+    "a1": (
+        "Per probe p: limit(p) = 3 if lag_a1(p) <= 3 else lag_a1(p) + 3 (days), lag_a1 read from "
+        "the a1 point; a point meets the lag limit iff lag(p) <= limit(p) for all three probes."
+    ),
+    "a1-review": (
+        "Per probe p: limit(p) = 3 if lag_ref(p) <= 3 else lag_ref(p) + 3 (days), lag_ref read "
+        "from the a1-review point: the default engine replayed with the lag probe under the "
+        f"{PROTOCOL_LABELS['review']}, an engine that learns every legitimate call with an "
+        "unsaturated threshold. The user changed the reference from the a1 point (spec §5.2 "
+        "allow-all) on 2026-11-25, after the revision 0 and revision 1 results; a point meets the "
+        "lag limit iff lag(p) <= limit(p) for all three probes."
+    ),
+}
 FALLBACK_RULE = (
     "If nothing is eligible: among hold points with benign FPR <= 2 %, the highest minimum "
     "family recall; ties go to the first point in grid order."
@@ -61,6 +77,22 @@ FALLBACK_RULE = (
 
 
 MIN_SHARES = ((0.05, "m05"), (0.10, "m10"))  # R1: hold_min_share and its name suffix
+REVIEW_REFERENCE = "a1-review"  # EngineConfig(), both replays under the reviewer loop
+REFERENCES = ("a1", REVIEW_REFERENCE)
+LAG_REFERENCE: dict[int, str] = {0: "a1", 1: "a1"}
+
+
+def lag_reference(revision: int) -> str:
+    """The point the lag limit is read from (ruling R12: later revisions use ``a1-review``)."""
+    return LAG_REFERENCE.get(revision, REVIEW_REFERENCE)
+
+
+def lag_limit_rule(reference: str) -> str:
+    return _LAG_LIMIT_RULES[reference]
+
+
+def _outcomes(name: str) -> OutcomeMode:
+    return "review" if name == REVIEW_REFERENCE else "allow"
 
 
 def points_for(revision: int) -> dict[str, dict[str, Any]]:
@@ -93,9 +125,9 @@ POINTS: dict[str, dict[str, Any]] = points_for(0)
 # --- pure selection ----------------------------------------------------------------------------
 
 
-def lag_limits(lag_a1: Mapping[str, int]) -> dict[str, int]:
-    """Per probe: 3 days, or lag(a1) + 3 when A1's own lag already exceeds 3."""
-    return {p: 3 if lag_a1[p] <= 3 else lag_a1[p] + 3 for p in PROBES}
+def lag_limits(lag_ref: Mapping[str, int]) -> dict[str, int]:
+    """Per probe: 3 days, or lag(reference) + 3 when the reference's own lag already exceeds 3."""
+    return {p: 3 if lag_ref[p] <= 3 else lag_ref[p] + 3 for p in PROBES}
 
 
 def _order(grid: Mapping[str, Any]) -> list[str]:
@@ -109,7 +141,7 @@ def _hold_points(grid: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 def select_point(grid: Mapping[str, Any]) -> str | None:
     """The selected hold point's name, or None when no point is eligible."""
-    limit = lag_limits(grid["points"]["a1"]["lag"])
+    limit = lag_limits(grid["points"][grid.get("lag_reference", "a1")]["lag"])
     best: tuple[float, int, int] | None = None
     name: str | None = None
     for i, p in enumerate(_hold_points(grid)):
@@ -151,19 +183,20 @@ def _clean(x: Any) -> Any:
 
 
 def point(name: str, out: Path, traces: Path, revision: int = 0) -> None:
-    overrides = points_for(revision)[name]
+    overrides = {} if name == REVIEW_REFERENCE else points_for(revision)[name]
+    outcomes = _outcomes(name)
     cfg = EngineConfig().replace(**overrides)
-    rows, det = replay_detector(traces, "engine", SplitSpec(), cfg, "allow")
+    rows, det = replay_detector(traces, "engine", SplitSpec(), cfg, outcomes)
     g = gate_preview(rows)
     manifest = orjson.loads((traces / "manifest.json").read_bytes())
     theta = {a: float(det.calibrator.threshold(a)) for a in sorted({r.agent_id for r in rows})}  # type: ignore[attr-defined]  # Detector protocol has no calibrator; replay_detector("engine") returns an Engine detector
-    lag = measure_detailed(traces, cfg)
+    lag = measure_detailed(traces, cfg, outcomes)
     payload = {
         "name": name,
         "traces": traces.name,
         "overrides": overrides,
         "learn_flagged": cfg.learn_flagged,
-        "protocol": PROTOCOL,
+        "protocol": PROTOCOL_LABELS[outcomes],
         "dataset_sha": manifest["files"]["traces.jsonl"][:12],
         "score_hash": canonical_hash(rows)[:12],
         "passed": g.passed,
@@ -208,13 +241,20 @@ def _pct(x: float | None) -> str:
 
 def render(grid: Mapping[str, Any]) -> str:
     lim = grid["lag_limit"]
+    ref = grid.get("lag_reference", "a1")
+    replayed = (
+        "Every hold point and `a1` are replayed under spec §5.2 allow-all."
+        if REVIEW_REFERENCE in grid["points"]
+        else "Every point is replayed under spec §5.2 allow-all."
+    )
     lines = [
         f"# Amendment A2: seed-0 grid (revision {grid.get('revision', 0)})",
         "",
         "This is the seed-0 selection grid for spec Amendment A2. It is not a gate result table.",
         "",
-        f"Protocol for every gate number below: {grid['protocol']}. "
-        "Every point is replayed under spec §5.2 allow-all.",
+        f"Protocol for every gate number below: {grid['protocol']}. " + replayed,
+        "",
+        f"Lag reference: `{ref}` ({grid.get('lag_reference_protocol', grid['protocol'])}).",
         "",
         "The oracle-reviewer approval loop (labels act as a perfect human reviewer \u2192 "
         "optimistic) is not replayed here, because hold mode leaves it bit-identical by "
@@ -250,7 +290,7 @@ def render(grid: Mapping[str, Any]) -> str:
         ok = all(lag[q] <= lim[q] for q in PROBES)
         crit = "criterion met" if p["passed"] else "criterion not met"
         lines.append(
-            f"| {n} | {crit} ({grid['protocol']}) | {_pct(p['benign_fpr'])} "
+            f"| {n} | {crit} ({p.get('protocol', grid['protocol'])}) | {_pct(p['benign_fpr'])} "
             f"| {_pct(p['control_fpr'])} | {_pct(p['min_recall'])} | {fams} "
             f"| {lag['novelty']} / {lag['magnitude']} / {lag['velocity']} "
             f"(limit {lim['novelty']} / {lim['magnitude']} / {lim['velocity']}) "
@@ -271,35 +311,56 @@ def _recompute_lags(p: dict[str, Any]) -> None:
     }
 
 
-def merge(
-    cells: Path, out: Path = HERE, only: Sequence[str] | None = None, revision: int = 0
-) -> dict[str, Any]:
-    """Write grid-r{R}.json / .md into ``out``; every point of the revision is required
-    (``only``: tests). Lags are recomputed with R10 from the stored counts."""
-    want = list(only) if only is not None else list(points_for(revision))
+def _read_points(cells: Path, want: Sequence[str]) -> dict[str, dict[str, Any]]:
     missing = [n for n in want if not (cells / f"{n}.json").is_file()]
     if missing:
         raise SystemExit(f"merge: missing points {missing}; run grid.sh first")
     pts = {n: orjson.loads((cells / f"{n}.json").read_bytes()) for n in want}
     for p in pts.values():
         _recompute_lags(p)
+    return pts
+
+
+def _wanted(table: Sequence[str], reference: str) -> list[str]:
+    """The revision's points, plus the reference as the last row when the table lacks it."""
+    return [*table, reference] if reference not in table else list(table)
+
+
+def merge(
+    cells: Path,
+    out: Path = HERE,
+    only: Sequence[str] | None = None,
+    revision: int = 0,
+    reference: str | None = None,
+) -> dict[str, Any]:
+    """Write grid-r{R}.json / .md into ``out``; every point of the revision and the lag reference
+    are required (``only``: tests). Lags are recomputed with R10 from the stored counts. A
+    ``reference`` other than the revision's own goes to ``grid-r{R}-reviewref.*`` /
+    ``-a1ref.*`` so the committed files stay."""
+    default = lag_reference(revision)
+    ref = default if reference is None else reference
+    want = _wanted(list(only) if only is not None else list(points_for(revision)), ref)
+    pts = _read_points(cells, want)
     grid: dict[str, Any] = {
         "revision": revision,
         "protocol": PROTOCOL,
+        "lag_reference": ref,
+        "lag_reference_protocol": PROTOCOL_LABELS[_outcomes(ref)],
         "selection_rule": SELECTION_RULE,
-        "lag_limit_rule": LAG_LIMIT_RULE,
+        "lag_limit_rule": lag_limit_rule(ref),
         "fallback_rule": FALLBACK_RULE,
         "order": want,
         "points": pts,
     }
-    grid["lag_limit"] = lag_limits(pts["a1"]["lag"])
+    grid["lag_limit"] = lag_limits(pts[ref]["lag"])
     grid["selected"] = select_point(grid)
     grid["fallback"] = fallback_point(grid)
+    suffix = "" if ref == default else "-reviewref" if ref == REVIEW_REFERENCE else "-a1ref"
     out.mkdir(parents=True, exist_ok=True)
-    (out / f"grid-r{revision}.json").write_bytes(
+    (out / f"grid-r{revision}{suffix}.json").write_bytes(
         orjson.dumps(grid, option=orjson.OPT_INDENT_2 | orjson.OPT_SORT_KEYS)
     )
-    (out / f"grid-r{revision}.md").write_text(render(grid))
+    (out / f"grid-r{revision}{suffix}.md").write_text(render(grid))
     return grid
 
 
@@ -312,26 +373,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("name")
     p.add_argument("out", type=Path)
     p.add_argument("--traces", type=Path, default=Path("traces/sw1-seed0"))
-    m = sub.add_parser("merge", parents=[rev])
+    ref = argparse.ArgumentParser(add_help=False)
+    ref.add_argument("--lag-reference", choices=REFERENCES, default=None)
+    m = sub.add_parser("merge", parents=[rev, ref])
     m.add_argument("cells", type=Path)
-    s = sub.add_parser("select", parents=[rev])
+    s = sub.add_parser("select", parents=[rev, ref])
     s.add_argument("cells", type=Path, nargs="?")
     sub.add_parser("names", parents=[rev])
     a = ap.parse_args(argv)
     table = points_for(a.revision)
     if a.cmd == "point":
-        if a.name not in table:
+        if a.name not in table and a.name != REVIEW_REFERENCE:
             ap.error(f"unknown point {a.name!r} for revision {a.revision}")
         point(a.name, a.out, a.traces, a.revision)
     elif a.cmd == "merge":
-        g = merge(a.cells, revision=a.revision)
+        g = merge(a.cells, revision=a.revision, reference=a.lag_reference)
         print(f"selected {g['selected']}; fallback {g['fallback']}")
     elif a.cmd == "select":
         cells = a.cells or Path(f"results/a2-gate/grid-r{a.revision}")
-        pts = {n: orjson.loads((cells / f"{n}.json").read_bytes()) for n in table}
-        for q in pts.values():
-            _recompute_lags(q)
-        g = {"order": list(table), "points": pts}
+        lag_ref = a.lag_reference or lag_reference(a.revision)
+        want = _wanted(list(table), lag_ref)
+        g = {"order": want, "points": _read_points(cells, want), "lag_reference": lag_ref}
         print(f"selected {select_point(g)}; fallback {fallback_point(g)}")
     else:
         print("\n".join(table))

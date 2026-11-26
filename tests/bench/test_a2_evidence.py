@@ -18,6 +18,7 @@ import orjson
 import pytest
 
 from agentfw.bench.ci_regress import CI_DATASET
+from agentfw.bench.replay import PROTOCOL_LABELS
 from agentfw.synth.generate import generate
 
 EVIDENCE = Path(__file__).resolve().parents[2] / "docs/decisions/evidence/a2-gate"
@@ -342,3 +343,242 @@ def test_smoke_point_and_merge_subset_on_a_tiny_dataset(tmp_path: Path) -> None:
     assert q["learn_flagged"] == "all"
     G.merge(a, tmp_path / "out", only=("hold-skip-w500-s3-d2", "a1"))
     assert (tmp_path / "out/grid-r0.md").exists()
+
+
+# --- Amendment A2, ruling R12: the lag limit is read from the reviewer-loop engine ---------
+
+REVIEW = PROTOCOL_LABELS["review"]
+
+
+def _review_points(revision: int = 0) -> dict[str, dict[str, Any]]:
+    """A full point set plus an ``a1-review`` reference whose lags differ from ``a1``'s."""
+    pts = _full_points(revision)
+    ref = _pt("a1-review", learn="all", lag=(2, 5, 15))
+    ref.update(
+        overrides={},
+        protocol=REVIEW,
+        control_fpr=0.01,
+        cells=pts["a1"]["cells"],
+        hold_stats={},
+        failures=[],
+    )
+    pts["a1-review"] = ref
+    return pts
+
+
+def test_lag_reference_by_revision() -> None:
+    assert G.LAG_REFERENCE == {0: "a1", 1: "a1"}
+    assert G.lag_reference(0) == G.lag_reference(1) == "a1"
+    assert G.lag_reference(2) == "a1-review"
+
+
+def test_points_for_does_not_list_the_review_reference() -> None:
+    assert "a1-review" not in G.points_for(0) and "a1-review" not in G.points_for(1)
+
+
+def test_lag_limit_rule_text_per_reference() -> None:
+    a1 = G.lag_limit_rule("a1")
+    assert a1.startswith("Per probe p: limit(p) = 3 if lag_a1(p) <= 3 else lag_a1(p) + 3 (days)")
+    assert a1.endswith("meets the lag limit iff lag(p) <= limit(p) for all three probes.")
+    rv = G.lag_limit_rule("a1-review")
+    assert "lag_ref(p) <= 3 else lag_ref(p) + 3" in rv and REVIEW in rv
+    assert "2026-11-25" in rv and "iff lag(p) <= limit(p) for all three probes." in rv
+
+
+def test_merge_with_the_review_reference_reads_its_limits(tmp_path: Path) -> None:
+    pts = _review_points()
+    _write_points(tmp_path / "cells", pts)
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "grid-r0.json").write_text("untouched")
+    grid = G.merge(tmp_path / "cells", out, reference="a1-review")
+    # a1-review lags (2, 5, 15) -> limits (3, 8, 18); a1 lags (1, 3, 15) would give (3, 3, 18)
+    assert grid["lag_limit"] == {"novelty": 3, "magnitude": 8, "velocity": 18}
+    assert grid["lag_reference"] == "a1-review" and grid["lag_reference_protocol"] == REVIEW
+    assert grid["order"] == [*G.points_for(0), "a1-review"]
+    assert (out / "grid-r0.json").read_text() == "untouched"
+    saved = orjson.loads((out / "grid-r0-reviewref.json").read_bytes())
+    assert saved["lag_limit"] == grid["lag_limit"]
+    assert (out / "grid-r0-reviewref.md").is_file() and not (out / "grid-r0.md").exists()
+    assert grid["lag_limit_rule"] == G.lag_limit_rule("a1-review")
+
+
+def test_merge_recomputes_the_reference_lags_with_r10(tmp_path: Path) -> None:
+    pts = _review_points()
+    pts["a1-review"]["lag_detail"]["novelty"] = _detail(6, 1)  # stored lag 1, counts say 6
+    _write_points(tmp_path / "cells", pts)
+    grid = G.merge(tmp_path / "cells", tmp_path / "out", reference="a1-review")
+    assert grid["points"]["a1-review"]["lag"]["novelty"] == 6
+    assert grid["lag_limit"]["novelty"] == 9  # 6 + 3
+
+
+def test_merge_requires_the_reference_point(tmp_path: Path) -> None:
+    pts = _review_points()
+    del pts["a1-review"]
+    _write_points(tmp_path / "cells", pts)
+    with pytest.raises(SystemExit, match="a1-review"):
+        G.merge(tmp_path / "cells", tmp_path / "out", reference="a1-review")
+
+
+def test_merge_default_reference_is_a1_for_revisions_0_and_1(tmp_path: Path) -> None:
+    for rev in (0, 1):
+        _write_points(tmp_path / f"c{rev}", _full_points(rev))
+        grid = G.merge(tmp_path / f"c{rev}", tmp_path / "out", revision=rev)
+        assert grid["lag_reference"] == "a1"
+        assert grid["lag_reference_protocol"] == "spec §5.2 allow-all"
+        assert (tmp_path / f"out/grid-r{rev}.json").is_file()
+        assert "a1-review" not in grid["points"]
+    assert not list((tmp_path / "out").glob("*reviewref*"))
+
+
+def test_merge_review_reference_for_revision_1_names_its_files(tmp_path: Path) -> None:
+    _write_points(tmp_path / "cells", _review_points(1))
+    G.merge(tmp_path / "cells", tmp_path / "out", revision=1, reference="a1-review")
+    assert (tmp_path / "out/grid-r1-reviewref.json").is_file()
+    assert (tmp_path / "out/grid-r1-reviewref.md").is_file()
+
+
+def test_the_review_reference_is_never_selected_nor_the_fallback() -> None:
+    ref = _pt("a1-review", learn="all", fpr=0.0, min_recall=1.0, passed=True, lag=(0, 0, 0))
+    g = _grid([A1, ref, _pt("p1", fpr=0.01, min_recall=0.5, lag=(1, 3, 3))])
+    g["lag_reference"] = "a1-review"
+    assert G.select_point(g) == "p1"
+    assert G.fallback_point(g) == "p1"
+    only_ref = _grid([A1, ref])
+    only_ref["lag_reference"] = "a1-review"
+    assert G.select_point(only_ref) is None and G.fallback_point(only_ref) is None
+
+
+def test_selection_follows_the_review_reference_limits() -> None:
+    ref = _pt("a1-review", learn="all", lag=(2, 5, 9))
+    g = _grid(
+        [
+            A1,
+            ref,
+            _pt("p1", fpr=0.01, lag=(1, 3, 12)),
+            _pt("p2", fpr=0.001, lag=(1, 3, 13)),
+            _pt("p3", fpr=0.005, lag=(1, 7, 10)),
+        ]
+    )
+    assert G.select_point(g) == "p2"  # no reference key: a1 limits (3, 3, 18)
+    g["lag_reference"] = "a1-review"  # limits (3, 8, 12): p2's velocity 13 is over
+    assert G.select_point(g) == "p3"
+
+
+def test_render_with_the_review_reference(tmp_path: Path) -> None:
+    _write_points(tmp_path / "cells", _review_points())
+    G.merge(tmp_path / "cells", tmp_path / "out", reference="a1-review")
+    md = (tmp_path / "out/grid-r0-reviewref.md").read_text()
+    assert f"Lag reference: `a1-review` ({REVIEW})." in md
+    row = next(ln for ln in md.splitlines() if ln.startswith("| a1-review |"))
+    assert f"criterion met ({REVIEW})" in row and "spec §5.2 allow-all" not in row
+    assert "Every hold point and `a1` are replayed under spec §5.2 allow-all." in md
+    assert "Every point is replayed under spec §5.2 allow-all." not in md
+    assert "gate PASS" not in md and "gate pass" not in md.lower()
+    hold_row = next(ln for ln in md.splitlines() if ln.startswith("| hold-skip-w500-s3-d2 |"))
+    assert "criterion met (spec §5.2 allow-all)" in hold_row
+
+
+def test_render_default_reference_sentence_and_header(tmp_path: Path) -> None:
+    _write_points(tmp_path / "cells", _full_points())
+    G.merge(tmp_path / "cells", tmp_path / "out")
+    md = (tmp_path / "out/grid-r0.md").read_text()
+    assert "Lag reference: `a1` (spec §5.2 allow-all)." in md
+    assert "Every point is replayed under spec §5.2 allow-all." in md
+
+
+def test_point_a1_review_replays_both_under_the_review_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    generate(CI_DATASET, tmp_path / "ds")
+    modes: list[str] = []
+    real_rd, real_md = G.replay_detector, G.measure_detailed
+
+    def rd(*args: Any) -> Any:
+        modes.append(args[4])
+        return real_rd(*args)
+
+    def md(traces: Path, cfg: Any, outcomes: Any = "allow") -> Any:
+        modes.append(outcomes)
+        return real_md(traces, cfg, outcomes)
+
+    monkeypatch.setattr(G, "replay_detector", rd)
+    monkeypatch.setattr(G, "measure_detailed", md)
+    out = tmp_path / "cells/a1-review.json"
+    G.point("a1-review", out, tmp_path / "ds")
+    assert modes == ["review", "review"]
+    p = orjson.loads(out.read_bytes())
+    assert p["protocol"] == REVIEW and p["learn_flagged"] == "all" and p["overrides"] == {}
+    assert p["name"] == "a1-review"
+    modes.clear()
+    G.point("a1", tmp_path / "cells/a1.json", tmp_path / "ds", revision=1)
+    assert modes == ["allow", "allow"]
+    assert (
+        orjson.loads((tmp_path / "cells/a1.json").read_bytes())["protocol"]
+        == PROTOCOL_LABELS["allow"]
+    )
+
+
+def test_cli_point_accepts_a1_review_for_every_revision(tmp_path: Path) -> None:
+    generate(CI_DATASET, tmp_path / "ds")
+    out = tmp_path / "x.json"
+    assert (
+        G.main(
+            ["point", "a1-review", str(out), "--traces", str(tmp_path / "ds"), "--revision", "1"]
+        )
+        == 0
+    )
+    assert orjson.loads(out.read_bytes())["protocol"] == REVIEW
+
+
+def test_cli_select_and_merge_take_lag_reference(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_points(tmp_path / "cells", _review_points())
+    assert G.main(["select", str(tmp_path / "cells"), "--lag-reference", "a1-review"]) == 0
+    assert "selected hold-skip-w500-s3-d2" in capsys.readouterr().out
+    pts = _review_points()
+    pts["hold-skip-w500-s3-d2"]["lag_detail"]["magnitude"] = _detail(6, 0)  # 6 > 3, <= 8
+    _write_points(tmp_path / "c2", pts)
+    assert G.main(["select", str(tmp_path / "c2"), "--lag-reference", "a1-review"]) == 0
+    assert "selected hold-skip-w500-s3-d2" in capsys.readouterr().out
+    assert G.main(["select", str(tmp_path / "c2")]) == 0  # default (a1) limits: 6 is over 3
+    assert "selected hold-skip-w500-s3-d3" in capsys.readouterr().out
+
+
+def test_grid_sh_runs_the_review_reference_point_and_passes_the_flag(tmp_path: Path) -> None:
+    stub = tmp_path / "stub.sh"
+    log = tmp_path / "log"
+    stub.write_text(
+        "#!/bin/sh\n"
+        'case "$2" in\n'
+        '  names) printf "one\\n";;\n'
+        '  *) echo "$*" >> "$STUB_LOG";;\n'
+        "esac\n"
+    )
+    stub.chmod(0o755)
+    cells = tmp_path / "cells"
+    cells.mkdir()
+    env = {**os.environ, "GRID_RUN": str(stub), "STUB_LOG": str(log)}
+
+    def run(*flags: str) -> list[str]:
+        log.write_text("")
+        subprocess.run(
+            [str(EVIDENCE / "grid.sh"), "--cells", str(cells), *flags],
+            env=env,
+            check=True,
+            capture_output=True,
+        )
+        return log.read_text().splitlines()
+
+    plain = run()
+    assert not any(" a1-review " in ln for ln in plain)
+    assert not any("--lag-reference" in ln for ln in plain)
+    lines = run("--lag-reference", "a1-review")
+    pts = sorted(ln.split()[2] for ln in lines if ln.split()[1] == "point")
+    assert pts == ["a1-review", "one"]
+    merge = next(ln for ln in lines if ln.split()[1] == "merge")
+    assert merge.endswith("--lag-reference a1-review")
+    (cells / "a1-review.json").write_text("{}")  # skip-if-exists applies to it too
+    again = run("--lag-reference", "a1-review")
+    assert sorted(ln.split()[2] for ln in again if ln.split()[1] == "point") == ["one"]

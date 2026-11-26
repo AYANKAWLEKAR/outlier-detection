@@ -23,7 +23,7 @@ from typing import Any
 
 from agentfw.bench.dataset import load_dir
 from agentfw.bench.registry import make_detector
-from agentfw.bench.replay import ScoreRow, SplitSpec, replay
+from agentfw.bench.replay import PROTOCOL_LABELS, OutcomeMode, ScoreRow, SplitSpec, replay
 from agentfw.core.config import EngineConfig
 from agentfw.core.envelope import Label, RawCall
 
@@ -279,14 +279,19 @@ def lag_days(
     return int(lag_detail(rows, probe_ids, control, start_ms, cal_delta)["lag"])
 
 
-def measure_detailed(traces: Path, cfg: EngineConfig) -> dict[str, dict[str, Any]]:
-    """One "allow" replay with every probe injected: per probe name, the audit record
+def measure_detailed(
+    traces: Path, cfg: EngineConfig, outcomes: OutcomeMode = "allow"
+) -> dict[str, dict[str, Any]]:
+    """One replay (``outcomes``: "allow" = spec §5.2 allow-all, "review" = the oracle-reviewer
+    approval loop) with every probe injected: per probe name, the audit record
     (``lag``, ``n_probe_calls`` and the :func:`lag_detail` series)."""
     raws, labels, _ = load_dir(traces)
     start = start_ms_of(raws)
     new_raws, ids = inject(raws, labels)
     ctl = control_ids(raws, labels)
-    rows = replay(new_raws, labels, make_detector("engine", cfg=cfg), SplitSpec(), outcomes="allow")
+    rows = replay(
+        new_raws, labels, make_detector("engine", cfg=cfg), SplitSpec(), outcomes=outcomes
+    )
     out: dict[str, dict[str, Any]] = {}
     for name, s in ids.items():
         d = lag_detail(rows, s, ctl[name], start, cfg.cal_delta)
@@ -294,9 +299,9 @@ def measure_detailed(traces: Path, cfg: EngineConfig) -> dict[str, dict[str, Any
     return out
 
 
-def measure(traces: Path, cfg: EngineConfig) -> dict[str, int]:
+def measure(traces: Path, cfg: EngineConfig, outcomes: OutcomeMode = "allow") -> dict[str, int]:
     """The lag in days per probe name."""
-    return {n: int(d["lag"]) for n, d in measure_detailed(traces, cfg).items()}
+    return {n: int(d["lag"]) for n, d in measure_detailed(traces, cfg, outcomes).items()}
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -304,13 +309,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--traces", type=Path, required=True)
     ap.add_argument("--overrides", default="{}", help="JSON object of EngineConfig overrides")
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--protocol", choices=("allow", "review"), default="allow")
     a = ap.parse_args(argv)
     overrides = json.loads(a.overrides)
     if not isinstance(overrides, dict):
         raise SystemExit("--overrides must be a JSON object")
-    det = measure_detailed(a.traces, EngineConfig().replace(**overrides))
+    det = measure_detailed(a.traces, EngineConfig().replace(**overrides), a.protocol)
     res = {
         "cfg": overrides,
+        "protocol": PROTOCOL_LABELS[a.protocol],
         "lag": {n: d["lag"] for n, d in det.items()},
         "lag_r8": {n: d["lag_r8"] for n, d in det.items()},
         "n_probe_calls": {n: d["n_probe_calls"] for n, d in det.items()},
