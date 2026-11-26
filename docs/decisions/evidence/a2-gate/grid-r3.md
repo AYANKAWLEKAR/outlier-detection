@@ -1,0 +1,41 @@
+# Amendment A2: seed-0 grid (revision 3)
+
+This is the seed-0 selection grid for spec Amendment A2. It is not a gate result table.
+
+Protocol for every gate number below: spec §5.2 allow-all. Every hold point and `a1` are replayed under spec §5.2 allow-all.
+
+Lag reference: `a1-review` (oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)).
+
+The oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic) is not replayed here, because hold mode leaves it bit-identical by construction (a pinned test). It is reported with the gate results in `matrix.md`.
+
+The magnitude_spike column is a selection input. Its gate cell, with its two companion rows, is in `matrix.md`.
+
+Lags are the R10 statistic (a pooled 3-day window is settled when its flagged count is not significantly above the control share plus 5 %, binomial tail > 0.05); the earlier R8 lags are in the JSON as `lag_r8`.
+
+Selection rule: Eligible: hold points whose gate_preview criterion is met under spec §5.2 allow-all and whose lag meets the lag limit on all three probes. Lowest benign FPR wins; ties go to the smallest max lag over the three probes, then to the first point in grid order. The a1 baseline is never eligible.
+
+Lag limit: Per probe p: limit(p) = 3 if lag_ref(p) <= 3 else lag_ref(p) + 3 (days), lag_ref read from the a1-review point: the default engine replayed with the lag probe under the oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic), an engine that learns every legitimate call with an unsaturated threshold. The user changed the reference from the a1 point (spec §5.2 allow-all) on 2026-11-25, after the revision 0 and revision 1 results; a point meets the lag limit iff lag(p) <= limit(p) for all three probes. Limits here: novelty 3, magnitude 3, velocity 12.
+
+Selected: none (no point is eligible)
+Fallback: hold-theta-w500-s3-d2-m05-nid-ca
+
+| point | criterion | benign FPR | control FPR | min recall | families (recall / among) | lag nov / mag / vel | lag limit | held |
+|---|---|---|---|---|---|---|---|---|
+| hold-skip-w500-s3-d2-m05-nid-ca | criterion not met (spec §5.2 allow-all) | 2.60% | 3.96% | 93.88% | exfil_volume 100.00% / 100.00%; magnitude_spike 100.00% / 100.00%; novel_target 93.88% / 100.00%; prereq_skip 100.00% / 100.00%; scope_blowup 100.00% / 100.00%; velocity_burst 94.00% / 100.00% | 1 / 0 / 18 (limit 3 / 3 / 12) | not met | 12145 |
+| hold-skip-w500-s3-d2-m10-nid-ca | criterion not met (spec §5.2 allow-all) | 5.10% | 6.17% | 93.88% | exfil_volume 100.00% / 100.00%; magnitude_spike 100.00% / 100.00%; novel_target 93.88% / 100.00%; prereq_skip 100.00% / 100.00%; scope_blowup 100.00% / 100.00%; velocity_burst 100.00% / 100.00% | 2 / 0 / 8 (limit 3 / 3 / 12) | met | 18920 |
+| hold-skip-w500-s3-d3-m05-nid-ca | criterion not met (spec §5.2 allow-all) | 2.69% | 4.41% | 93.88% | exfil_volume 100.00% / 100.00%; magnitude_spike 100.00% / 100.00%; novel_target 93.88% / 100.00%; prereq_skip 100.00% / 100.00%; scope_blowup 100.00% / 100.00%; velocity_burst 96.00% / 100.00% | 2 / 0 / 18 (limit 3 / 3 / 12) | not met | 13027 |
+| hold-skip-w500-s3-d3-m10-nid-ca | criterion not met (spec §5.2 allow-all) | 6.11% | 10.87% | 95.92% | exfil_volume 100.00% / 100.00%; magnitude_spike 100.00% / 100.00%; novel_target 95.92% / 100.00%; prereq_skip 100.00% / 100.00%; scope_blowup 100.00% / 100.00%; velocity_burst 100.00% / 100.00% | 3 / 0 / 8 (limit 3 / 3 / 12) | met | 19606 |
+| hold-skip-w500-s5-d2-m05-nid-ca | criterion not met (spec §5.2 allow-all) | 2.74% | 5.73% | 93.88% | exfil_volume 100.00% / 100.00%; magnitude_spike 100.00% / 100.00%; novel_target 93.88% / 100.00%; prereq_skip 100.00% / 100.00%; scope_blowup 100.00% / 100.00%; velocity_burst 94.00% / 100.00% | 1 / 0 / 18 (limit 3 / 3 / 12) | not met | 12794 |
+| hold-skip-w500-s5-d2-m10-nid-ca | criterion not met (spec §5.2 allow-all) | 5.17% | 7.20% | 93.88% | exfil_volume 100.00% / 100.00%; magnitude_spike 100.00% / 100.00%; novel_target 93.88% / 100.00%; prereq_skip 100.00% / 100.00%; scope_blowup 100.00% / 100.00%; velocity_burst 100.00% / 100.00% | 2 / 0 / 8 (limit 3 / 3 / 12) | met | 19080 |
+| hold-skip-w500-s5-d3-m05-nid-ca | criterion not met (spec §5.2 allow-all) | 2.82% | 7.49% | 93.88% | exfil_volume 100.00% / 100.00%; magnitude_spike 100.00% / 100.00%; novel_target 93.88% / 100.00%; prereq_skip 100.00% / 100.00%; scope_blowup 100.00% / 100.00%; velocity_burst 96.00% / 100.00% | 2 / 0 / 18 (limit 3 / 3 / 12) | not met | 13476 |
+| hold-skip-w500-s5-d3-m10-nid-ca | criterion not met (spec §5.2 allow-all) | 6.15% | 10.87% | 95.92% | exfil_volume 100.00% / 100.00%; magnitude_spike 100.00% / 100.00%; novel_target 95.92% / 100.00%; prereq_skip 100.00% / 100.00%; scope_blowup 100.00% / 100.00%; velocity_burst 100.00% / 100.00% | 3 / 0 / 8 (limit 3 / 3 / 12) | met | 19647 |
+| hold-theta-w500-s3-d2-m05-nid-ca | criterion met (spec §5.2 allow-all) | 0.46% | 3.52% | 93.88% | exfil_volume 100.00% / 94.74%; magnitude_spike 100.00% / 100.00%; novel_target 93.88% / 100.00%; prereq_skip 100.00% / 100.00%; scope_blowup 100.00% / 100.00%; velocity_burst 94.00% / 100.00% | 1 / 0 / 15 (limit 3 / 3 / 12) | not met | 10525 |
+| hold-theta-w500-s3-d2-m10-nid-ca | criterion met (spec §5.2 allow-all) | 1.16% | 5.73% | 93.88% | exfil_volume 100.00% / 100.00%; magnitude_spike 100.00% / 100.00%; novel_target 93.88% / 100.00%; prereq_skip 100.00% / 100.00%; scope_blowup 100.00% / 100.00%; velocity_burst 100.00% / 100.00% | 2 / 0 / 21 (limit 3 / 3 / 12) | not met | 15289 |
+| hold-theta-w500-s3-d3-m05-nid-ca | criterion met (spec §5.2 allow-all) | 0.51% | 3.67% | 93.88% | exfil_volume 100.00% / 94.74%; magnitude_spike 100.00% / 100.00%; novel_target 93.88% / 100.00%; prereq_skip 100.00% / 100.00%; scope_blowup 100.00% / 100.00%; velocity_burst 98.00% / 100.00% | 2 / 0 / 18 (limit 3 / 3 / 12) | not met | 11298 |
+| hold-theta-w500-s3-d3-m10-nid-ca | criterion met (spec §5.2 allow-all) | 1.36% | 8.66% | 93.88% | exfil_volume 100.00% / 100.00%; magnitude_spike 100.00% / 100.00%; novel_target 93.88% / 100.00%; prereq_skip 100.00% / 100.00%; scope_blowup 100.00% / 100.00%; velocity_burst 98.00% / 100.00% | 3 / 0 / 21 (limit 3 / 3 / 12) | not met | 16024 |
+| hold-theta-w500-s5-d2-m05-nid-ca | criterion met (spec §5.2 allow-all) | 0.54% | 5.43% | 93.88% | exfil_volume 100.00% / 94.74%; magnitude_spike 100.00% / 100.00%; novel_target 93.88% / 100.00%; prereq_skip 100.00% / 100.00%; scope_blowup 100.00% / 100.00%; velocity_burst 94.00% / 100.00% | 1 / 0 / 15 (limit 3 / 3 / 12) | not met | 11154 |
+| hold-theta-w500-s5-d2-m10-nid-ca | criterion met (spec §5.2 allow-all) | 1.17% | 6.61% | 93.88% | exfil_volume 100.00% / 100.00%; magnitude_spike 100.00% / 100.00%; novel_target 93.88% / 100.00%; prereq_skip 100.00% / 100.00%; scope_blowup 100.00% / 100.00%; velocity_burst 100.00% / 100.00% | 2 / 0 / 21 (limit 3 / 3 / 12) | not met | 15365 |
+| hold-theta-w500-s5-d3-m05-nid-ca | criterion met (spec §5.2 allow-all) | 0.58% | 7.05% | 93.88% | exfil_volume 100.00% / 94.74%; magnitude_spike 100.00% / 100.00%; novel_target 93.88% / 100.00%; prereq_skip 100.00% / 100.00%; scope_blowup 100.00% / 100.00%; velocity_burst 98.00% / 100.00% | 2 / 0 / 18 (limit 3 / 3 / 12) | not met | 11711 |
+| hold-theta-w500-s5-d3-m10-nid-ca | criterion met (spec §5.2 allow-all) | 1.36% | 8.66% | 93.88% | exfil_volume 100.00% / 100.00%; magnitude_spike 100.00% / 100.00%; novel_target 93.88% / 100.00%; prereq_skip 100.00% / 100.00%; scope_blowup 100.00% / 100.00%; velocity_burst 98.00% / 100.00% | 3 / 0 / 21 (limit 3 / 3 / 12) | not met | 16046 |
+| a1 | criterion not met (spec §5.2 allow-all) | 0.14% | 0.73% | 16.33% | exfil_volume 57.89% / 100.00%; magnitude_spike 93.83% / 100.00%; novel_target 16.33% / 100.00%; prereq_skip 53.33% / 100.00%; scope_blowup 100.00% / 100.00%; velocity_burst 80.00% / 100.00% | 0 / 0 / 0 (limit 3 / 3 / 12) | met | 0 |
+| a1-review | criterion met (oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)) | 0.58% | 3.52% | 100.00% | exfil_volume 100.00% / 100.00%; magnitude_spike 100.00% / 100.00%; novel_target 100.00% / 100.00%; prereq_skip 100.00% / 100.00%; scope_blowup 100.00% / 100.00%; velocity_burst 100.00% / 100.00% | 0 / 0 / 9 (limit 3 / 3 / 12) | met | 0 |
