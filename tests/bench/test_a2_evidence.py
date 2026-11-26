@@ -231,7 +231,7 @@ def test_r1_points_are_the_r0_points_times_hold_min_share() -> None:
         assert share == (0.05 if n.endswith("-m05") else 0.10)
         assert o == r0[n.rsplit("-m", 1)[0]]
     with pytest.raises(ValueError):
-        G.points_for(2)
+        G.points_for(3)
 
 
 def test_merge_recomputes_lag_with_r10_from_stored_counts_and_keeps_r8(tmp_path: Path) -> None:
@@ -582,3 +582,99 @@ def test_grid_sh_runs_the_review_reference_point_and_passes_the_flag(tmp_path: P
     (cells / "a1-review.json").write_text("{}")  # skip-if-exists applies to it too
     again = run("--lag-reference", "a1-review")
     assert sorted(ln.split()[2] for ln in again if ln.split()[1] == "point") == ["one"]
+
+
+# --- Amendment A2, ruling R13: revision 2 = revision 1 x hold_nov_count ---------------------
+
+
+def test_r2_points_are_the_r1_hold_points_times_hold_nov_count() -> None:
+    names = list(G.points_for(2))
+    assert len(names) == 66 and len(set(names)) == 66
+    assert names[:4] == [
+        "hold-skip-w500-s3-d2-m05-nid",
+        "hold-skip-w500-s3-d2-m05-nall",
+        "hold-skip-w500-s3-d2-m10-nid",
+        "hold-skip-w500-s3-d2-m10-nall",
+    ]
+    assert names[-2:] == ["a1", "a1-review"]
+    r1, r2 = G.points_for(1), G.points_for(2)
+    for n in names[:-2]:
+        base, _, mode = n.rpartition("-n")
+        assert mode in ("id", "all")
+        assert r2[n] == {**r1[base], "hold_nov_count": mode}
+    assert r2["a1"] == {} and r2["a1-review"] == {}
+    assert len([n for n in names[:-2] if n.endswith("-nid")]) == 32
+
+
+def test_r0_and_r1_tables_are_unchanged() -> None:
+    assert len(G.points_for(0)) == 17 and len(G.points_for(1)) == 33
+    assert "a1-review" not in G.points_for(0) and "a1-review" not in G.points_for(1)
+    assert all("hold_nov_count" not in o for o in G.points_for(1).values())
+    with pytest.raises(ValueError):
+        G.points_for(3)
+
+
+def test_r2_hold_points_build_valid_engine_configs() -> None:
+    from agentfw.core.engine import Engine
+
+    cfg_cls = G.EngineConfig
+    table = G.points_for(2)
+    hold = [n for n in table if n not in ("a1", "a1-review")]
+    for n in (hold[0], hold[-1]):
+        cfg = cfg_cls().replace(**table[n])
+        assert cfg.hold_nov_count == table[n]["hold_nov_count"]
+        Engine(cfg)
+
+
+def test_merge_revision_2_reads_limits_from_the_review_reference(tmp_path: Path) -> None:
+    pts = _review_points(1)
+    hold = "hold-skip-w500-s3-d2-m05-nid"
+    pts[hold] = pts.pop("hold-skip-w500-s3-d2-m05")
+    pts[hold]["name"] = hold
+    _write_points(tmp_path / "cells", {k: pts[k] for k in (hold, "a1", "a1-review")})
+    g = G.merge(tmp_path / "cells", tmp_path / "out", only=(hold, "a1", "a1-review"), revision=2)
+    assert (tmp_path / "out/grid-r2.json").exists() and (tmp_path / "out/grid-r2.md").exists()
+    assert g["lag_reference"] == "a1-review"
+    assert g["order"] == [hold, "a1", "a1-review"]
+    assert g["order"].count("a1-review") == 1
+    assert g["lag_limit"] == G.lag_limits(pts["a1-review"]["lag"])
+
+
+def test_cli_accepts_revision_2_and_rejects_3(capsys: pytest.CaptureFixture[str]) -> None:
+    assert G.main(["names", "--revision", "2"]) == 0
+    out = capsys.readouterr().out.split()
+    assert len(out) == 66 and out[-1] == "a1-review"
+    with pytest.raises(SystemExit):
+        G.main(["names", "--revision", "3"])
+
+
+def test_merge_with_an_unknown_reference_names_the_known_ones(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="a1.*a1-review"):
+        G.merge(tmp_path, tmp_path / "out", only=("a1",), reference="nope")
+
+
+def test_grid_sh_revision_2_runs_the_review_point_exactly_once(tmp_path: Path) -> None:
+    stub = tmp_path / "stub.sh"
+    log = tmp_path / "log"
+    stub.write_text(
+        "#!/bin/sh\n"
+        'case "$2" in\n'
+        '  names) printf "one\\na1\\na1-review\\n";;\n'
+        '  *) echo "$*" >> "$STUB_LOG";;\n'
+        "esac\n"
+    )
+    stub.chmod(0o755)
+    cells = tmp_path / "cells"
+    cells.mkdir()
+    env = {**os.environ, "GRID_RUN": str(stub), "STUB_LOG": str(log)}
+    for flags in ((), ("--lag-reference", "a1-review")):
+        log.write_text("")
+        subprocess.run(
+            [str(EVIDENCE / "grid.sh"), "--cells", str(cells), "--revision", "2", *flags],
+            env=env,
+            check=True,
+            capture_output=True,
+        )
+        lines = log.read_text().splitlines()
+        pts = sorted(ln.split()[2] for ln in lines if ln.split()[1] == "point")
+        assert pts == ["a1", "a1-review", "one"]

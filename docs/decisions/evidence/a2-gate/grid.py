@@ -9,7 +9,10 @@ Revision R0 (default): 16 hold points (``itertools.product`` order of hold_cal x
 hold_min_sessions x hold_min_days, ``learn_flagged="hold"``, ``hold_max_keys=4096``) plus the
 baseline ``a1`` (``EngineConfig()``, ``learn_flagged="all"``), which supplies lag(all) and is never
 selected. Revision R1: the R0 hold points x ``hold_min_share`` in (0.05, 0.10) (share innermost,
-names suffixed ``-m05`` / ``-m10``), plus ``a1``. Outputs live in ``results/a2-gate/grid-r{R}/``
+names suffixed ``-m05`` / ``-m10``), plus ``a1``. Revision R2: the R1 hold points x
+``hold_nov_count`` in (``id``, ``all``) (innermost, names suffixed ``-nid`` / ``-nall``), then ``a1``
+and ``a1-review`` (64 hold points plus the two references); its lag reference is ``a1-review`` by
+the user's decision of 2026-11-25. Outputs live in ``results/a2-gate/grid-r{R}/``
 and merge into ``grid-r{R}.json`` / ``grid-r{R}.md`` next to this file.
 
 Reference points (any revision): ``a1`` (above) and ``a1-review``, the default engine with both of
@@ -77,6 +80,7 @@ FALLBACK_RULE = (
 
 
 MIN_SHARES = ((0.05, "m05"), (0.10, "m10"))  # R1: hold_min_share and its name suffix
+NOV_COUNTS = (("id", "nid"), ("all", "nall"))  # R2: hold_nov_count and its name suffix
 REVIEW_REFERENCE = "a1-review"  # EngineConfig(), both replays under the reviewer loop
 REFERENCES = ("a1", REVIEW_REFERENCE)
 LAG_REFERENCE: dict[int, str] = {0: "a1", 1: "a1"}
@@ -96,8 +100,9 @@ def _outcomes(name: str) -> OutcomeMode:
 
 
 def points_for(revision: int) -> dict[str, dict[str, Any]]:
-    """The point table of a revision (0: grid 1; 1: grid 1 x ``hold_min_share``), ``a1`` last."""
-    if revision not in (0, 1):
+    """The point table of a revision (0: grid 1; 1: grid 1 x ``hold_min_share``; 2: grid 2 x
+    ``hold_nov_count``), the references last (``a1``; revision 2 also ``a1-review``)."""
+    if revision not in (0, 1, 2):
         raise ValueError(f"unknown revision {revision}")
     pts: dict[str, dict[str, Any]] = {}
     for cal, warm, sess, days in itertools.product(("skip", "theta"), (500, 2000), (3, 5), (2, 3)):
@@ -114,8 +119,18 @@ def points_for(revision: int) -> dict[str, dict[str, Any]]:
             pts[name] = base
             continue
         for share, suffix in MIN_SHARES:
-            pts[f"{name}-{suffix}"] = {**base, "hold_min_share": share}
+            if revision == 1:
+                pts[f"{name}-{suffix}"] = {**base, "hold_min_share": share}
+                continue
+            for mode, nsuffix in NOV_COUNTS:
+                pts[f"{name}-{suffix}-{nsuffix}"] = {
+                    **base,
+                    "hold_min_share": share,
+                    "hold_nov_count": mode,
+                }
     pts["a1"] = {}
+    if revision == 2:
+        pts[REVIEW_REFERENCE] = {}
     return pts
 
 
@@ -339,6 +354,8 @@ def merge(
     ``-a1ref.*`` so the committed files stay."""
     default = lag_reference(revision)
     ref = default if reference is None else reference
+    if ref not in REFERENCES:
+        raise ValueError(f"unknown lag reference {ref!r}; known: {', '.join(REFERENCES)}")
     want = _wanted(list(only) if only is not None else list(points_for(revision)), ref)
     pts = _read_points(cells, want)
     grid: dict[str, Any] = {
@@ -367,7 +384,7 @@ def merge(
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="A2 seed-0 grid")
     rev = argparse.ArgumentParser(add_help=False)
-    rev.add_argument("--revision", type=int, default=0, choices=(0, 1))
+    rev.add_argument("--revision", type=int, default=0, choices=(0, 1, 2))
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("point", parents=[rev])
     p.add_argument("name")
