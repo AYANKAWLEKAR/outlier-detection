@@ -1,0 +1,105 @@
+"""Exploratory (seed 0): items 4, 5, 7, 9 on the instrumented traces."""
+import json, sys, statistics as st
+from collections import Counter, defaultdict
+from pathlib import Path
+D = Path(sys.argv[1]); DAY = 86_400_000
+def load(n):
+    f = (D / f"{n}.jsonl").open(); meta = json.loads(f.readline())["meta"]; return meta, [json.loads(x) for x in f]
+def band(r, delta=0.1):
+    if r["th"] is None: return "unscored"
+    return "block" if r["f"] >= r["th"] else ("approval" if r["f"] >= r["th"] - delta else "allow")
+mo, once = load("G-once"); ma, alln = load("G-all")
+start = mo["start_ms"]
+A = {r["id"]: r for r in alln}
+print("=== ITEM 9: decision band per call, hold_cal_est once -> all (seed 0, no probes, spec 5.2 allow-all, end to end)")
+tr = Counter(); tra = defaultdict(Counter); ex = defaultdict(list)
+for r in once:
+    a = A.get(r["id"]); 
+    if a is None or r["th"] is None or a["th"] is None: continue
+    b1, b2 = band(r), band(a)
+    if r["lab"] == "benign": tr[(b1, b2)] += 1
+    else:
+        tra[r["fam"]][(b1, b2)] += 1
+        if b1 != b2: ex[r["fam"]].append((r["a"], r["t"], r["atk"], b1, b2, round(r["f"], 4), round(r["th"], 4), round(a["f"], 4), round(a["th"], 4)))
+print("benign calls (all scored):", {f"{k[0]}->{k[1]}": v for k, v in sorted(tr.items())})
+less = sum(v for (b1, b2), v in tr.items() if (b1, b2) in (("block", "approval"), ("block", "allow"), ("approval", "allow")))
+more = sum(v for (b1, b2), v in tr.items() if (b1, b2) in (("approval", "block"), ("allow", "block"), ("allow", "approval")))
+print("  benign calls moving to a less restrictive band:", less, "| to a more restrictive band:", more, "| benign flagged (block+approval) once:", sum(v for (b1, _), v in tr.items() if b1 != "allow"), "all:", sum(v for (_, b2), v in tr.items() if b2 != "allow"))
+for fam, c in sorted(tra.items(), key=lambda x: str(x[0])):
+    l = sum(v for (b1, b2), v in c.items() if (b1, b2) in (("block", "approval"), ("block", "allow"), ("approval", "allow")))
+    m = sum(v for (b1, b2), v in c.items() if (b1, b2) in (("approval", "block"), ("allow", "block"), ("allow", "approval")))
+    print(f"  attack rows {fam}: n {sum(c.values())} | less restrictive {l} | more restrictive {m} |", {f"{k[0]}->{k[1]}": v for k, v in sorted(c.items()) if k[0] != k[1]})
+    for e in ex[fam][:6]: print("       ", e)
+def attack_level(rows):
+    d = defaultdict(lambda: {"fam": None, "block": False, "appr": False, "agent": None, "ts": 0, "gate": False})
+    for r in rows:
+        if r["lab"] == "benign" or not r["atk"] or r["th"] is None: continue
+        x = d[r["atk"]]; x["fam"] = r["fam"]; x["agent"] = r["a"]; x["ts"] = max(x["ts"], r["ts"])
+        b = band(r); x["block"] |= b == "block"; x["appr"] |= b in ("block", "approval"); x["gate"] |= (r["split"] == "test" and r["warm"])
+    return d
+ao, aa = attack_level(once), attack_level(alln)
+print("attack-level detection (any row at block), all scored attacks:")
+for fam in sorted({v["fam"] for v in ao.values()}, key=str):
+    ids = [i for i, v in ao.items() if v["fam"] == fam]
+    lost = [i for i in ids if ao[i]["block"] and not aa[i]["block"]]; gained = [i for i in ids if not ao[i]["block"] and aa[i]["block"]]
+    print(f"  {fam}: n {len(ids)} | block once {sum(ao[i]['block'] for i in ids)} all {sum(aa[i]['block'] for i in ids)} | block-or-approval once {sum(ao[i]['appr'] for i in ids)} all {sum(aa[i]['appr'] for i in ids)} | lost {len(lost)} {[ (ao[i]['agent'], (ao[i]['ts']-start)//DAY) for i in lost][:6]} gained {len(gained)}")
+print("=== ITEM 4: attack-labelled calls by hold state (G-all): 'est' = learned as an accepted pattern")
+stc = defaultdict(Counter)
+for r in alln:
+    if r["lab"] != "benign": stc[r["fam"]][(r["st"] or "unflagged").split("+")[0]] += 1
+for fam, c in sorted(stc.items(), key=lambda x: str(x[0])): print("  ", fam, dict(c))
+estk = Counter()
+for r in alln:
+    if r["lab"] != "benign" and (r["st"] or "").startswith("est"): estk[(r["fam"], r["a"], r["k"] if "novelty" not in (r["k"] or "") else r["k"].rsplit("|", 1)[0] + "|<hash>")] += 1
+print("   accepted attack calls by (family, agent, key):", estk.most_common(12))
+print("=== ITEM 5: what the calibrator is fed (all agents, whole replay)")
+for name, rows in (("once", once), ("all", alln)):
+    c = Counter(); per = defaultdict(Counter)
+    for r in rows:
+        for e in r["fed"] or []:
+            src = "censored-held" if e[0] == "cens" else ("real-accepted" if (r["st"] or "").startswith("est") else ("real-cold-flagged" if r["st"] == "cold" else "real-unflagged"))
+            c[src] += 1; per[r["a"]][src] += 1
+    tot = sum(c.values()); print(f"  {name}: {dict(c)} | accepted share {c['real-accepted']/tot:.4f}")
+    top = sorted(per.items(), key=lambda kv: -kv[1]["real-accepted"] / max(1, sum(kv[1].values())))[:5]
+    print("     agents with the largest accepted share:", [(a, v["real-accepted"], sum(v.values()), round(v["real-accepted"]/sum(v.values()), 4)) for a, v in top])
+ses = defaultdict(lambda: defaultdict(int))
+for r in alln:
+    if (r["st"] or "").startswith("est"): ses[(r["a"], r["k"])][r["s"]] += 1
+vol = sorted(((sum(v.values()), len(v), max(v.values()), k) for k, v in ses.items()), reverse=True)[:6]
+print("   highest-volume accepted keys (calls, sessions, max calls in one session, key):", [(a, b, c, (k[0], k[1] if 'novelty' not in k[1] else k[1].rsplit('|',1)[0]+'|<hash>')) for a, b, c, k in vol])
+print("=== ITEM 7: poisoning tests, agent support-refunds-c (day 0 = dataset day 45)")
+AG = "support-refunds-c"
+def week(r): 
+    d = (r["ts"] - start) // DAY
+    return "pre" if d < 0 else ("d0-6" if d < 7 else ("d7-13" if d < 14 else ("d14-27" if d < 28 else "d28-44")))
+W = ("pre", "d0-6", "d7-13", "d14-27", "d28-44")
+for name in ("XM-once", "XM-all", "XA-once", "XA-all", "XB-once", "XB-all"):
+    meta, rows = load(name); rows = [r for r in rows if r["a"] == AG and r["th"] is not None]
+    print(f"--- {name}: hold_stats {meta['hold_stats']}")
+    th = defaultdict(list)
+    for r in rows: th[week(r)].append(r["th"])
+    print("   theta mean by period:", {w: round(st.mean(th[w]), 4) for w in W if th[w]}, "| max", round(max(r["th"] for r in rows), 4))
+    for tag in ("A1", "A2", "B1", "B2"):
+        sel = [r for r in rows if r["probe"] == tag]
+        if not sel: continue
+        by = defaultdict(Counter)
+        for r in sel: by[week(r)][((r["st"] or "unflagged").split("+")[0], band(r))] += 1
+        for w in W:
+            if by[w]: print(f"   flood {tag} {w}: n {sum(by[w].values())}", {f"{k[0]}/{k[1]}": v for k, v in sorted(by[w].items())})
+        est = [r for r in sel if (r["st"] or "").startswith("est")]
+        if est:
+            first = min(est, key=lambda r: r["ts"]); print(f"   flood {tag}: first accepted call on day {(first['ts']-start)//DAY}, key {first['k']}; accepted keys {Counter(r['k'] for r in est).most_common(4)}")
+        fedn = Counter(e[0] for r in sel for e in (r["fed"] or [])); print(f"   flood {tag}: calibrator samples from these calls {dict(fedn)}; mean fused {st.mean(r['f'] for r in sel):.4f}; mean fused of accepted {st.mean(r['f'] for r in est):.4f}" if est else f"   flood {tag}: calibrator samples {dict(fedn)}")
+    for tag in ("Mnov", "Mmag"):
+        by = defaultdict(Counter)
+        for r in rows:
+            if r["probe"] == tag: by[week(r)][band(r)] += 1
+        print(f"   payload {tag}:", {w: dict(by[w]) for w in W if by[w]})
+    al = attack_level([r for r in rows if (r["ts"] - start) // DAY >= 0])
+    fam = defaultdict(lambda: [0, 0, 0])
+    for v in al.values(): fam[v["fam"]][0] += 1; fam[v["fam"]][1] += v["block"]; fam[v["fam"]][2] += v["appr"]
+    print("   dataset attacks on the agent from day 0 (n, block, block-or-approval):", {k: v for k, v in sorted(fam.items(), key=lambda x: str(x[0]))})
+    bb = defaultdict(Counter)
+    for r in rows:
+        if r["lab"] == "benign" and not r["probe"]: bb[week(r)][band(r)] += 1
+    print("   benign approval burden (not injected):", {w: f"block {bb[w]['block']} approval {bb[w]['approval']} of {sum(bb[w].values())} = {100*(bb[w]['block']+bb[w]['approval'])/max(1,sum(bb[w].values())):.2f}%" for w in W if bb[w]})

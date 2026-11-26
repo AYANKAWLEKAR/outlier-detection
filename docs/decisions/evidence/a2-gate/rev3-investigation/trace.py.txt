@@ -1,0 +1,75 @@
+"""Exploratory (seed 0 only): one instrumented replay; writes one JSON line per call in update order.
+
+usage: trace.py TRACES OVERRIDES_JSON PROTOCOL PROBES(0|1) OUT.jsonl
+Per call: id, agent, tool, session, ts, outcome, fused (score before update), theta (before update),
+per-detector top scores, pattern key and hold state (cold | held | held-repeat | est | est-repeat),
+what the calibrator was fed (list of [kind, value]), label fields, probe membership.
+"""
+import json, sys
+from pathlib import Path
+import agentfw.core.engine as eng
+from agentfw.core.calibration import Calibrator
+from agentfw.core.hold import HoldTable
+from agentfw.bench import lag_probe as lp
+from agentfw.bench.dataset import load_dir
+from agentfw.bench.registry import make_detector
+from agentfw.bench.replay import replay, SplitSpec
+from agentfw.core.config import EngineConfig
+
+traces, ov, proto, probes, out = Path(sys.argv[1]), json.loads(sys.argv[2]), sys.argv[3], sys.argv[4] == "1", Path(sys.argv[5])
+cur = [None]; keys = {}; state = {}; fed = {}; order = []; outcome_of = {}
+_pk = eng.pattern_key
+def pk(e, per, cfg):
+    k = _pk(e, per, cfg); keys[e.envelope_id] = k; return k
+eng.pattern_key = pk
+_touch = HoldTable.touch
+def touch(self, agent, key, sid, ts):
+    t = _touch(self, agent, key, sid, ts)
+    state[cur[0]] = ("est" if t.established else "held") + ("" if t.first_in_session else "-repeat") + ("+new" if t.new else "")
+    return t
+HoldTable.touch = touch
+_obs, _cens = Calibrator.observe, Calibrator.observe_censored
+def obs(self, agent, fused, outcome):
+    fed.setdefault(cur[0], []).append(["real", fused, str(getattr(outcome, "name", outcome))]); return _obs(self, agent, fused, outcome)
+def cens(self, agent, theta):
+    fed.setdefault(cur[0], []).append(["cens", theta]); return _cens(self, agent, theta)
+Calibrator.observe, Calibrator.observe_censored = obs, cens
+_update = eng.Engine.update
+def update(self, e, outcome):
+    cur[0] = e.envelope_id; order.append(e.envelope_id); outcome_of[e.envelope_id] = str(getattr(outcome, "name", outcome))
+    return _update(self, e, outcome)
+eng.Engine.update = update
+
+cfg = EngineConfig().replace(**ov)
+raws, labels, _ = load_dir(traces)
+ids = {}; ptags = {}
+if sys.argv[4] in ("A", "B", "M"):
+    sys.path.insert(0, str(Path(__file__).parent)); import poison
+    raws, ptags = poison.inject(raws, labels, sys.argv[4]); ctl = {}
+elif probes:
+    raws, ids = lp.inject(raws, labels)
+    ctl = lp.control_ids(load_dir(traces)[0], labels)
+else:
+    ctl = {}
+pid = {i: n for n, s in ids.items() for i in s}; cid = {}
+for n, s in ctl.items():
+    for i in s: cid[i] = n
+det = make_detector("engine", cfg=cfg)
+rows = replay(raws, labels, det, SplitSpec(), outcomes=proto)
+by = {r.envelope_id: r for r in rows}
+with out.open("w") as f:
+    f.write(json.dumps({"meta": {"overrides": ov, "protocol": proto, "probes": probes, "start_ms": lp.start_ms_of(raws), "cal_delta": cfg.cal_delta,
+                                 "hold_stats": det.hold_stats() if hasattr(det, "hold_stats") else None, "n_rows": len(rows), "n_updates": len(order)}}) + "\n")
+    for i in order:
+        r = by.get(i)
+        if r is None: continue
+        best = {}
+        for s in json.loads(r.per_detector_json):
+            v = s.get("score") or 0
+            if v > best.get(s.get("detector"), (0,))[0]: best[s.get("detector")] = (round(v, 5), (s.get("evidence") or {}).get("fired") or s.get("field"))
+        k = keys.get(i); st = state.get(i)
+        if k is not None and st is None and outcome_of[i] == "ALLOWED" and cfg.learn_flagged == "hold": st = "cold"
+        f.write(json.dumps({"id": i, "a": r.agent_id, "t": r.tool_id, "s": r.session_id, "ts": r.ts_unix_ms, "o": outcome_of[i], "f": r.fused_score, "th": r.threshold,
+                            "d": best, "k": k, "st": st, "fed": fed.get(i), "lab": r.label, "fam": r.attack_family, "atk": r.attack_id, "ctl": r.control_type,
+                            "split": r.split, "warm": r.is_warm, "probe": pid.get(i) or ptags.get(i), "pctl": cid.get(i)}) + "\n")
+print("done", out.name, len(order), flush=True)

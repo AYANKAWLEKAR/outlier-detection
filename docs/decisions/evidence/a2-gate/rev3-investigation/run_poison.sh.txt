@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+S="$1"; W="$2"; SN="$S/snap-fd39fe1"
+BASE='"learn_flagged":"hold","hold_cal":"theta","hold_warm_n":500,"hold_min_sessions":3,"hold_min_days":2,"hold_max_keys":4096,"hold_min_share":0.05,"hold_nov_count":"id"'
+run() { "$W/.venv/bin/python" "$S/snaprun.py" "$SN" "$S/rev3/trace.py" traces/sw1-seed0 "{$BASE,\"hold_cal_est\":\"$2\"}" allow "$1" "$S/rev3/X$1-$2.jsonl" > "$S/rev3/X$1-$2.log" 2>&1; }
+cd "$W"
+run A once & run A all & run B once & run B all & run M once & run M all &
+wait; echo ALL DONE
