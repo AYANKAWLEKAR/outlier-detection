@@ -1,6 +1,7 @@
 # Amendment A2 experiment log: every benchmark, every decision, what held and what failed
 
-Status on 2026-11-26: **A2 is opt-in and off by default. No candidate met every gate.** This log is
+Status on 2026-11-27: **A2 is opt-in and off by default. No candidate met every gate.** Both revision-3 failures
+are now pinned by tests (section 8); no mechanism has been added since revision 3. This log is
 the index for debugging; each row names the file that holds the full numbers. Seed 0 is the selection
 seed. Gate numbers are under "spec §5.2 allow-all" unless a row says "oracle-reviewer approval loop
 (labels act as a perfect human reviewer → optimistic)". Nothing here is a gate result table.
@@ -14,7 +15,9 @@ seed. Gate numbers are under "spec §5.2 allow-all" unless a row says "oracle-re
 | revision 3 code | still in the engine as the opt-in switch `hold_cal_est="all"` (commit `8a5ca7b`) |
 | grids | `grid-r0.*`, `grid-r1.*`, `grid-r2.*`, `grid-r3.*`, `grid-r0-reviewref.*`, `grid-r1-reviewref.*` |
 | revision-3 investigation | `rev3-investigation/README.md` with scripts and outputs; raw traces in `results/a2-gate/rev3-investigation/` (git-ignored, 12 files) |
-| test oracle and test plan | `tdd-plan.md` |
+| test oracle and test plan | `tdd-plan.md` (section 6 holds what the tests measured) |
+| regression tests for the two failures | `tests/a2/` (commits `8f64571`, `2b5fc8d`, `65e78e5`) |
+| learning-boundary tests | `tests/core/test_engine_hold_boundaries.py`, `test_engine_hold_routes.py`, `test_engine_hold_scope.py`, helper `hold_world.py` (commits `e1cb463`, `1cbb759`) |
 
 ## 2. Benchmarks on seed 0 (spec §5.2 allow-all)
 
@@ -69,6 +72,10 @@ rows use share 0.05 and 2 days. It is not claimed to be poisoning-safe.
 | D12 | 2026-11-26 | Controller replayed seeds 1-3 with A2 at the revision-3 constants, reading D9 as permission | — | **error**: the user had not authorised it and then forbade it. Results read, not committed, not used. Seeds 1-3 are no longer unseen |
 | D13 | 2026-11-26 | Revision 3 not retained; pre-revision candidate frozen again (`77eab26`) | after the investigation | current state |
 | D14 | 2026-11-26 | User: stop tuning; switch to test-first; no new mechanism without an approved budget; do not run seeds 1-3 | — | in force |
+| D15 | 2026-11-26 | User approved the poisoning and acceptance-scope requirements P1-P4 (`tdd-plan.md`) and the writing of tests | after the revision-3 poisoning results, before any test of the frozen candidate | **in force**; P4 conflicts with the design's cold-start rule and P1 covers attacks inside an accepted pattern (section 6, items 8 and 9): both need a decision |
+| D16 | 2026-11-26 | Adaptation test uses the unchanged protocol and the seed-0 limits 3 / 3 / 12 days; the reference delays 0 / 0 / 9 are pinned by a test | from the user's brief, before the test ran | **held**: reference reproduced; all three candidates red on call rate |
+| D17 | 2026-11-26 | Tests run against three explicit candidates (frozen, revision-2 setting with the old policy, revision 3); a red parameter becomes a strict expected failure only after being seen red | before the tests ran | **held**: 20 expected failures; the 8 unit-level ones were re-run unmarked by two reviewers, and the strict markers make any parameter that stops failing break the run |
+| D18 | 2026-11-27 | No mechanism implemented in the test pass; the proposal in `tdd-plan.md` section 5 stays a proposal | — | in force; its expected effect was overstated (section 5 below) |
 
 Ideas tried on seed 0 and dropped (never product code): releasing held scores to the calibrator on
 acceptance (no lag gain, recall down); marking a held identifier as seen (rejected without a run).
@@ -79,6 +86,18 @@ acceptance (no lag gain, recall down); marking a held identifier as seen (reject
   matched probe calls the scores agree on average, but at the approval-band edge score differences
   explain most of the week-2 excess flags and about half of week 3's.
 - "A1 allow-all adapts instantly" is an artefact of saturated thresholds, not adaptation.
+- "The `once` policy fails the attacker-flood test on one velocity-burst attack, so the frozen
+  candidate is red on that only" (controller, 2026-11-26) was measured at the revision-2 setting,
+  not at the frozen defaults. Measured at the frozen defaults it is red on two families: velocity
+  burst and slow drift.
+- "Attacks fall from block to approval because the threshold saturates" does not cover every loss.
+  The velocity-burst attack's own score falls from 1.0 to about 0.94 under the attacker flood in
+  all three candidates, and the frozen candidate's slow-drift attack falls to the allow band
+  because the call-order detector learned the flooded pattern.
+- "Revision 3 fails the payload assertion in the attacker scenario only" was wrong: under the
+  legitimate flood one ×10 refund is lost too (11 to 10 at block).
+- "The proposed change should turn the flood tests green" (`tdd-plan.md` section 5) was overstated:
+  its calibrator part addresses the saturation failures only, not the two score-driven ones.
 
 ## 6. Open failures of the frozen candidate
 
@@ -89,9 +108,72 @@ acceptance (no lag gain, recall down); marking a held identifier as seen (reject
 4. Acceptance never expires.
 5. No trusted signal separates persistent malicious repetition from legitimate drift under allow-all.
 6. Held-out evidence does not exist for the frozen candidate, and seeds 1-3 are no longer unseen.
+7. Attacker flood (test T1): one slow-drift attack falls from block to the allow band (call-order
+   hits 0.998 to 0.467) and one velocity-burst attack from block to the approval band (fused 1.0 to
+   0.944). Both are score-driven, not threshold-driven.
+8. Requirement P1 covers attacks whose evidence is the same kind of pattern the attacker got
+   accepted. Any design in which acceptance lowers that pattern's score leaves item 7 red. Open
+   decision.
+9. Requirement P4 against the design: before the calibrator is warm, flagged allowed calls are
+   learned on purpose. Open decision.
+10. Requirement P3 unmet on all six tested combinations: a call learned on an accepted call-rate or
+    call-order key teaches the other detectors its new target, new value or out-of-range amount.
+11. Three routes by which a held call affects later scoring are in no governing document: its
+    response item count is learned through the next call (reference and pooled prior, against the
+    design's "not learned"); its identifiers count as seen in the session; the
+    one-sample-per-(session, key) rule remembers only a key's last 16 sessions.
+12. Listed routes with side effects now shown by tests: one held call satisfies later
+    prerequisites, so the rest of its session can be learned; held calls with new keys can evict an
+    accepted key; held-only sessions inflate the daily-share denominator.
 
 ## 7. Verification state
 
 Full test gate green at `f624a78` and `fd39fe1` (1552 and 1553 passed, 1 expected failure). At
 `77eab26`: 1558 passed, one latency test failed while two runs overlapped on battery power; that
-test passes alone (p99 176 µs against 200 µs). A clean full gate on mains power is still owed.
+test passes alone (p99 176 µs against 200 µs).
+
+At `65e78e5` (all tests of section 8 in, no engine change since `77eab26`): full gate clean in one
+run, `1662 passed, 5 skipped, 8 deselected, 21 xfailed`, both latency tests passing. The 21 expected
+failures are the 12 replay-level and 8 unit-level ones of section 8 plus the long-standing
+`test_tier1_exit[allow]`. Because the markers are strict, this run also confirms each of them still
+fails and every unmarked parameter passes. Seeds 1-3 were not read or replayed.
+
+## 8. Test-first pass (2026-11-26 to 2026-11-27; tests only, seed 0 only, no mechanism)
+
+Full tables and the route list: `tdd-plan.md` section 6. Protocol: spec §5.2 allow-all, except the
+adaptation reference, which is the default engine under the oracle-reviewer approval loop (labels
+act as a perfect human reviewer → optimistic).
+
+Attacks at block on agent `support-refunds-c`, single-agent replay, by candidate and scenario
+(no flood / attacker flood / legitimate flood). Bold marks a red assertion.
+
+| candidate | threshold, days 28+ | magnitude (of 38) | novel target (of 6) | velocity burst (of 2) | slow drift | ×10 refunds at block (of 31) |
+|---|---|---|---|---|---|---|
+| frozen | 0.956 / 0.985 / 0.994 | no loss | no loss | **one attack lost under the attacker flood** | **one attack lost under the attacker flood** | 16 / 16 / 16 |
+| revision-2 setting, old policy | 0.972 / 0.993 / 0.997 | 38 / 38 / 38 | 6 / 6 / 6 | 2 / **1** / 2 | no loss | 11 / 11 / 12 |
+| revision 3 | 0.973 / 0.9999 / 0.9999 | 38 / **35** / 38 | 6 / **4** / **4** | 2 / **1** / 2 | no loss | 11 / **5** / **10** |
+
+Adaptation, full seed-0 replay, days until the probe stops being flagged (new value / amount / call
+rate); reference 0 / 0 / 9, limits 3 / 3 / 12:
+
+| candidate | delays | call rate against 12 |
+|---|---|---|
+| frozen | 3 / 0 / not recovered in 21 | **red** |
+| revision-2 setting, old policy | 1 / 0 / 18 | **red** |
+| revision 3 | 1 / 0 / 15 | **red** |
+
+Unit level (frozen defaults unless stated):
+
+| test | result |
+|---|---|
+| one calibrator sample per (session, key) for an accepted key (existing) | green under `once`; **red under `all`** (10 samples for 10 repeats) |
+| score before update; a held call moves no protected record; no replay on acceptance; reviewer loop unchanged (existing) | green |
+| acceptance scope P3, 6 combinations | **red, all 6** |
+| not learned by repetition below the acceptance rule, P4 | green |
+| flagged calls before the calibrator is warm, P4 | **red** (conflict with the design) |
+| routes of a held call | 10 characterized; 3 in no governing document (section 6, item 11) |
+
+What worked: the single-agent replay reproduces the recorded failures exactly in about 4 s per
+replay; strict per-parameter expected failures with a separate error type for fixture checks; keeping
+the calibrator-only diagnostic in its own file. What did not: predicting the frozen candidate's
+status from a neighbouring setting (it was wrong); attributing every lost attack to the threshold.

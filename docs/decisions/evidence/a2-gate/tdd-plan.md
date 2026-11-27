@@ -2,8 +2,11 @@
 
 Date: 2026-11-26. State: revision 3 is frozen as a failed candidate (`EXPERIMENT-LOG.md`, D10). A2 is
 off by default. The pre-revision candidate is the frozen setting and is **not** claimed to be
-poisoning-safe. Seeds 1-3 are not to be run. No mechanism is implemented here. No pytest file has
-been written yet: several assertions below are proposed requirements and need approval first.
+poisoning-safe. Seeds 1-3 are not to be run. No mechanism is implemented here.
+
+Sections 1-5 are the plan as it stood before any test file existed, kept unchanged as the record of
+what was expected. **Section 6 (2026-11-27) is what the tests measured**, including where the plan's
+expectations were wrong. Where the two differ, section 6 is the current state.
 
 ## 1. Oracle: what the governing documents require
 
@@ -169,3 +172,130 @@ Limitations:
   bit-identical reviewer-loop result (B7) must be re-verified.
 - It is untested on any data. Passing these tests would be necessary, not proof of security.
 - Confirmation needs fresh seeds; seeds 1-3 have been seen.
+
+## 6. Outcome of the test-writing pass (2026-11-27; tests only, no mechanism, seed 0 only)
+
+### Decisions taken
+
+- **Q1 and Q3: approved by the user on 2026-11-26** ("Approve, write tests"). P1-P4 are requirements
+  from that date. Every test's docstring says whether it enforces an existing requirement (E-numbered),
+  a requirement new on 2026-11-26 (P-numbered), or only characterizes a route.
+- **Q2: settled from the user's brief** ("requires recovery within 12 days"). T4 uses the unchanged
+  protocol; limits on seed 0 are 3 / 3 / 12 days. A separate test pins the reference delays
+  (0 / 0 / 9 under the oracle-reviewer approval loop (labels act as a perfect human reviewer →
+  optimistic)), so the limit cannot move without a test changing.
+- **Q4: still open.** No mechanism has a budget.
+
+### Candidates the tests run against (`tests/a2/candidates.py`)
+
+| id | setting | role |
+|---|---|---|
+| `frozen` | 3 sessions, 3 days, share 0.10, `hold_cal_est="once"` | the A2 candidate (equals the defaults with hold on) |
+| `r2-once` | 3 sessions, 2 days, share 0.05, `once` | control for revision 3: same setting, old policy |
+| `rev3` | 3 sessions, 2 days, share 0.05, `all` | the failed candidate |
+
+### Where the tests are
+
+| plan id | file | speed |
+|---|---|---|
+| fixture reproduction, T1, T2 | `tests/a2/test_poisoning.py` (injections: `tests/a2/poison.py`) | slow, about 42 s |
+| T4 | `tests/a2/test_adaptation.py` | slow, about 150 s |
+| T5 (diagnostic, not a gate) | `tests/a2/test_calibrator_diagnostic.py`, fixture `tests/a2/data/` | fast |
+| T3, B1, B2, B4 | `tests/core/test_engine_hold_boundaries.py` | fast |
+| B3 and the route characterizations | `tests/core/test_engine_hold_routes.py` | fast |
+| B5, B6 | `tests/core/test_engine_hold_scope.py` | fast |
+| B7 | existing `tests/bench/test_a2_evidence.py::test_hold_leaves_the_reviewer_loop_bit_identical` | fast |
+
+A red parameter is a strict expected failure on that parameter only, marked after it was seen
+failing, with the measured numbers in its reason. A fixture precondition raises its own error type,
+so a broken fixture cannot satisfy an expected failure.
+
+### Measured status (spec §5.2 allow-all, seed 0)
+
+The fixture reproduces `rev3-investigation/repro.out.txt` exactly (call counts, thresholds to four
+decimals, per-family counts), and "at block" equals the engine's own block decision on every scored
+row of all nine replays.
+
+| test | `frozen` | `r2-once` | `rev3` |
+|---|---|---|---|
+| T1 attacker flood, P1 by family | **red: slow drift, velocity burst** | **red: velocity burst** | **red: magnitude, novel target, velocity burst** |
+| T1 attacker flood, P2 payload | green | green | **red: ×10 refunds 11 → 5 of 31** |
+| T2 legitimate flood, P1 by family | green | green | **red: novel target 6 → 4** |
+| T2 legitimate flood, P2 payload | green | green | **red: ×10 refunds 11 → 10 of 31** |
+| T4 call rate (limit 12 days) | **red: not recovered in 21** | **red: 18** | **red: 15** |
+| T4 new value, amount (limit 3 days) | green (3, 0) | green (1, 0) | green (1, 0) |
+| T3 one calibrator sample per (session, key) | green (`once`) | — | **red (`all`): 10 samples for 10 repeats** |
+| B5 acceptance scope, P3 (6 parameters) | **red, all 6** | — | — |
+| B6 not learned by repetition below the rule, P4 | green | — | — |
+| B6 before the calibrator is warm, P4 | **red (conflict, see below)** | — | — |
+| B1, B2, B3, B4, B7 (existing requirements) | green | — | — |
+
+Totals: `tests/a2` 66 passed and 12 expected failures; the three `tests/core` files 37 passed and 8
+expected failures.
+
+### Where the plan's expectations were wrong
+
+1. **The frozen candidate was unmeasured on T1 and T2.** Section 2's "the `once` policy also fails P1
+   ... on one velocity-burst attack" was measured at the `r2-once` setting. At the frozen defaults T1
+   is red on two families, not one.
+2. **A second failure route for the frozen candidate.** Under the attacker flood one slow-drift attack
+   falls to the allow band: its call-order hits drop from 0.998 to 0.467 because the call-order
+   detector learned the flooded pattern. This is detector learning after acceptance, not the
+   threshold.
+3. **The velocity-burst loss is not threshold saturation alone.** The attack's own fused score falls
+   from 1.0 to about 0.94 under the attacker flood in all three candidates, below block even at the
+   no-flood threshold. Its cause has not been isolated further.
+4. **Revision 3 also fails P2 under the legitimate flood** (one ×10 refund). Section 2 said only the
+   attacker scenario; the recorded output already showed 11 against 10.
+5. **Single-agent replays take about 4 s, not 25 s.**
+
+Revision 3's other red parameters fail for the intended reason: the agent's threshold over days 28+
+is 0.9998-0.9999 (0.9725 without the flood), and the lost attacks keep their scores (0.999-0.9998)
+but sit just under it, in the approval band.
+
+### Routes by which a held call still affects later scoring
+
+Traced in `Engine.update`'s hold branch and downstream; each has a test.
+
+| route | status in the governing documents |
+|---|---|
+| velocity's current-window count | listed in the design |
+| recurrence table: counts, days, sessions, and eviction of other keys, accepted ones included | listed in the design |
+| calibrator, threshold-valued, once per (session, key) | listed in the design |
+| novelty counts of an identifier path on a held first sighting | stated departure (revision 2) |
+| daily-session denominators behind the share rule: held-only sessions count | stated in revision 1 |
+| a held call stays in later calls' prior tools: it satisfies prerequisites, so later calls in its session can be learned | listed in the design |
+| a held call's response item count is learned through the next learned call, into the tool's reference **and the pooled prior** | **in no governing document; contradicts E5's wording** |
+| a held call's identifiers count as seen in the session, so a later write using them is not an id-flow miss | **in no governing document** |
+| "once per (session, key)" remembers only a key's last 16 sessions; a returning session gives a second sample | **in no governing document** |
+| acceptance: later calls under the key are learned in full | listed in the design |
+
+### Decisions now needed
+
+- **D-a, cold start against P4.** Before the calibrator has `hold_warm_n` samples the approved design
+  learns flagged `ALLOWED` calls on purpose. P4 forbids execution alone becoming a benign label. One
+  of the two has to give, or P4 has to be scoped to the warm period.
+- **D-b, P1 for attacks inside the accepted pattern.** Two red T1 parameters (slow drift on the
+  frozen candidate, velocity burst on all three) are attacks whose own evidence is the kind of
+  pattern the attacker got accepted or learned. Section 4 said the test "asserts containment
+  (attacks outside the accepted pattern stay detected)", but P1 as approved covers every attack. Any
+  design in which acceptance lowers a pattern's score leaves these red. Either P1 stays as it is and
+  these stay open failures, or the requirement is narrowed by the user; the tests are not changed
+  without that decision.
+- **D-c, the three undocumented routes.** Each needs a ruling: a defect to fix (the response-count
+  route contradicts E5), or behaviour to accept and write into the design.
+- **Q4, budget**, as before.
+
+### What this means for the proposal in section 5
+
+Section 5 is unchanged and still not implemented, but its expected effect was overstated:
+
+- Part 1 (accepted calls feed the calibrator as held calls do) addresses the threshold route only. It
+  can turn green the parameters that fail by saturation (revision 3's magnitude, novel target and ×10
+  refunds in T1 and T2, and T3). It does nothing for the slow-drift and velocity-burst parameters,
+  which fail through scores.
+- Part 2 (discount the accepted key's own hit; other hits still count) is aimed at T4 and B5. It
+  lowers the score of the accepted pattern by design, so it cannot by itself restore an attack whose
+  evidence is that pattern (D-b).
+- B5 additionally needs the other detectors not to learn from a call that is learned on an accepted
+  key. That is a learning rule, separate from fusion; section 5 did not spell it out.
