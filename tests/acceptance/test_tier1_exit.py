@@ -30,7 +30,6 @@ from ``matrix.json`` (spec A1.5 rules 1 and 4).
 from __future__ import annotations
 
 import math
-import os
 from pathlib import Path
 from typing import Any
 
@@ -62,12 +61,11 @@ from agentfw.bench.replay import (
 )
 from agentfw.bench.run import run
 from agentfw.core.normalize import SessionTracker, normalize
-from agentfw.synth.generate import Manifest, generate, sw1_config
+from agentfw.synth.generate import sw1_config
 from tests.perf.test_latency import P99_BUDGET_US
 
 pytestmark = pytest.mark.slow
 
-TRACES_ENV = "AFW_TIER1_TRACES"
 SW1 = sw1_config()
 PROTOCOLS: tuple[OutcomeMode, ...] = ("review", "allow")
 TARGETS = {
@@ -114,24 +112,14 @@ MATRIX = Path(__file__).resolve().parents[2] / "docs/decisions/evidence/a1-gate/
 COMPANIONS = (("sw1", "pre-a1"), ("sens", "a1"))
 
 
-def _sw1_dir(tmp: pytest.TempPathFactory) -> Path:
-    given = os.environ.get(TRACES_ENV)
-    if given:
-        d = Path(given)
-        have = Manifest.model_validate_json((d / "manifest.json").read_bytes()).config
-        if have != SW1:
-            raise ValueError(f"${TRACES_ENV}={d} is not the SW1 dataset: {have!r}")
-        return d
-    d = tmp.mktemp("sw1")
-    generate(SW1, d)
-    return d
-
-
 @pytest.fixture(scope="session")
-def tier1_runs(tmp_path_factory: pytest.TempPathFactory) -> dict[OutcomeMode, tuple[Path, Path]]:
+def tier1_runs(
+    tmp_path_factory: pytest.TempPathFactory, sw1_seed0: Path
+) -> dict[OutcomeMode, tuple[Path, Path]]:
     """Per protocol, (dataset dir, run dir): the default engine on one SW1 dataset, n_boot=0.
-    The oracle-reviewer run carries the ablation table; the allow-all run does not."""
-    traces = _sw1_dir(tmp_path_factory)
+    The oracle-reviewer run carries the ablation table; the allow-all run does not. The dataset
+    is the session's ``sw1_seed0`` fixture (tests/conftest.py)."""
+    traces = sw1_seed0
     out: dict[OutcomeMode, tuple[Path, Path]] = {}
     for mode in PROTOCOLS:
         out[mode] = (
