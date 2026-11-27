@@ -1,4 +1,4 @@
-"""A small synthetic agent for the A2 learning-boundary tests (``test_engine_hold_b*.py``,
+"""A small synthetic agent for the A2 learning-boundary tests (``test_engine_hold_boundaries.py``,
 ``test_engine_hold_routes.py``, ``test_engine_hold_scope.py``).
 
 One agent, three tools, sessions of three calls one minute apart, a session every five minutes

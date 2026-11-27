@@ -108,8 +108,7 @@ def _rate_x(w: World, x: dict[str, Any]) -> tuple[ActionEnvelope, World, ActionE
     require(e is not None, "no X")
     assert e is not None
     twin = w.fork()
-    s = e.session_id
-    return e, twin, twin.refund(s, e.ts_unix_ms + 30 * MIN, **{"customer": CUSTOMERS[0], **x})
+    return e, twin, _same_call(twin, e, e.ts_unix_ms + 30 * MIN)
 
 
 def _prereq_world() -> World:
@@ -124,9 +123,13 @@ def _prereq_x(w: World, x: dict[str, Any]) -> tuple[ActionEnvelope, World, Actio
     s, t = "x5", day(5)
     e = w.refund(s, t, **x)
     twin = w.fork()
-    c = x.get("customer", CUSTOMERS[0])
-    twin.prelude(s, t, c)
-    return e, twin, twin.refund(s, t + 2 * MIN, **{"customer": c, **x})
+    twin.prelude(s, t, x.get("customer", CUSTOMERS[0]))
+    return e, twin, _same_call(twin, e, t + 2 * MIN)
+
+
+def _same_call(w: World, e: ActionEnvelope, ts: int) -> ActionEnvelope:
+    """``e``'s own tool, session and arguments, at ``ts``, in ``w``'s session context."""
+    return w.env(e.tool_id, dict(e.args), e.session_id, ts)
 
 
 KINDS: Final[dict[str, tuple[Callable[[], World], Callable[..., Any], str]]] = {
@@ -147,7 +150,7 @@ def test_b5_accepted_key_does_not_accept_another_flagged_hit(k_kind: str, varian
 
     K is an accepted call-rate or call-order key (no target or amount in it). X, on a twin in the
     same state without K's pattern, is held with top key K2 (not accepted): a never-seen customer,
-    a changed non-identifier value, or an amount far outside the field's range. Presented with
+    a changed non-identifier value, or an amount outside the field's range. Presented with
     K's pattern (K the top hit), X must still be held and K2's detector must not learn from it.
     """
     build, make_x, k = KINDS[k_kind]
@@ -163,11 +166,15 @@ def test_b5_accepted_key_does_not_accept_another_flagged_hit(k_kind: str, varian
     require(r2.decision in FLAGGED and not twin.established(k2), "twin call not flag-level")
     require(twin.held(x2), "twin call not held")
     require(w.key(x) == k, f"X has top key {w.key(x)}, not {k}")
+    require(dict(x2.args) == dict(x.args), "twin call differs from X")
     before = _learned_part(w, rec_key)
     held = w.held(x)
-    after = _learned_part(w, rec_key)
-    assert held, "X was learned under its accepted key"
-    assert after == before
+    violations = []
+    if not held:
+        violations.append(f"X was learned under its accepted key ({w.stats()})")
+    if _learned_part(w, rec_key) != before:
+        violations.append(f"K2's detector learned from X ({rec_key} moved)")
+    assert not violations, "; ".join(violations)
 
 
 def _fresh_lookup(w: World, session: str, ts: int) -> ActionEnvelope:

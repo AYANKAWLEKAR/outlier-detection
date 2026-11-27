@@ -13,9 +13,17 @@ from typing import Any, Final
 
 import pytest
 
+from agentfw.core.detectors.base import signed_log1p
 from agentfw.core.detectors.magnitude import RESP_FIELD, MagnitudeDetector
 from agentfw.core.envelope import ActionEnvelope, Scalar
-from agentfw.core.state import key_flow, key_nov, key_prereq, key_trans
+from agentfw.core.state import (
+    key_flow,
+    key_mag,
+    key_nov,
+    key_prereq,
+    key_prior_mag,
+    key_trans,
+)
 from tests.core.hold_world import (
     AGENT,
     CUSTOMERS,
@@ -171,7 +179,9 @@ def test_route5_held_calls_count_in_the_daily_session_denominator(others: int) -
 # -- route 6: session context carried by the harness's tracker -----------------------------------
 
 
-def test_route6_held_call_satisfies_later_prerequisites_and_transitions() -> None:
+def test_route6_held_call_satisfies_later_prerequisites_and_transitions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Characterizes: route 6, a held call's tool in later calls' prior_tools
 
     Listed in the design ("Session context (prior_tools, prev_response) is carried on the
@@ -179,7 +189,9 @@ def test_route6_held_call_satisfies_later_prerequisites_and_transitions() -> Non
     customer is still the previous tool of the session's next call and a prerequisite present for
     the refund after it: both are scored as ordinary and learned, including the transition from
     the held tool and the prerequisite count it satisfies. Without the held lookup the same two
-    calls are flagged (unseen start transition, missing prerequisite) and held.
+    calls are flagged (unseen start transition, missing prerequisite) and held. The held lookup's
+    response count also reaches its tool's response reference and pooled prior through the next
+    call (route 6b).
     """
     w = warm_world()
     s, t = "s1", day(2)
@@ -189,6 +201,7 @@ def test_route6_held_call_satisfies_later_prerequisites_and_transitions() -> Non
         snapshot(w.eng)[key_prereq(AGENT, REFUND)][1],
     )
     require(w.held(w.lookup(s, t, FRESH)), "lookup not held")
+    resp, priors = _resp_pushes(w, monkeypatch), _resp_priors(w, monkeypatch)
     assert not w.held(w.orders(s, t + MIN))
     assert not w.held(w.refund(s, t + 2 * MIN))
     trans1, prereq1 = (
@@ -197,6 +210,8 @@ def test_route6_held_call_satisfies_later_prerequisites_and_transitions() -> Non
     )
     assert trans1["c1"][LOOKUP][ORDERS] == trans0["c1"][LOOKUP][ORDERS] + 1
     assert prereq1["cnt"][LOOKUP] == prereq0["cnt"][LOOKUP] + 1
+    assert resp == [(LOOKUP, (1,)), (ORDERS, (3,))]
+    assert priors == [(LOOKUP, signed_log1p(1)), (ORDERS, signed_log1p(3))]
     assert twin.held(twin.orders(s, t + MIN))
     assert twin.held(twin.refund(s, t + 2 * MIN))
 
@@ -215,6 +230,20 @@ def _resp_pushes(w: World, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, t
     return pushes
 
 
+def _resp_priors(w: World, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, float]]:
+    """Pooled-prior pushes under the response field: (tool, signed_log1p(item_count))."""
+    pushes: list[tuple[str, float]] = []
+    observe = w.eng.priors.observe_numeric
+
+    def spy(tool: str, path: str, y: float) -> None:
+        if path == RESP_FIELD:
+            pushes.append((tool, y))
+        observe(tool, path, y)
+
+    monkeypatch.setattr(w.eng.priors, "observe_numeric", spy)
+    return pushes
+
+
 def test_route6_held_call_response_count_enters_the_reference_via_its_successor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -222,24 +251,30 @@ def test_route6_held_call_response_count_enters_the_reference_via_its_successor(
 
     Finding: not in any governing document. E5 lists "the response item_count reference" as not
     learned for a held call, and the design calls prev_response session context that is
-    "unaffected". But magnitude scores and learns a response's item_count on the call after it:
-    a held call's own response therefore enters ``__resp__.item_count`` of its tool as soon as the
-    next call of the session is learned.
+    "unaffected". But magnitude scores and learns a response's item_count on the call after it,
+    and the engine feeds the same value to the pooled priors (``Engine._observe_priors``, on under
+    the frozen ``priors_mode="all"`` and ``mag_resp_signal=True``): a held call's own response
+    therefore enters ``__resp__.item_count`` of its tool, and that tool's pooled prior, as soon as
+    the next call of the session is learned.
     """
     w = warm_world()
     s, t = "s1", day(2)
     w.prelude(s, t)
     held = w.orders(s, t + 2 * MIN, items=6, status="closed")
     require(w.held(held), "orders call not held")
-    pushes = _resp_pushes(w, monkeypatch)
+    ref, prior = key_mag(AGENT, ORDERS, RESP_FIELD), key_prior_mag(ORDERS, RESP_FIELD)
+    before = snapshot(w.eng)
+    pushes, priors = _resp_pushes(w, monkeypatch), _resp_priors(w, monkeypatch)
     nxt = w.refund(s, t + 3 * MIN)
     require(not w.held(nxt), "refund held")
+    after = snapshot(w.eng)
     assert pushes == [(ORDERS, (6,))]
+    assert priors == [(ORDERS, signed_log1p(6))]
+    assert after[ref] != before[ref]
+    assert after[prior] != before[prior]
 
 
-def test_route6_held_call_ids_count_as_present_for_a_later_write(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_route6_held_call_ids_count_as_present_for_a_later_write() -> None:
     """Characterizes: route 6, a held call's identifiers in later calls' session_ids_seen
 
     Finding: not in any governing document (the design names prior_tools and prev_response as
@@ -258,7 +293,9 @@ def test_route6_held_call_ids_count_as_present_for_a_later_write(
     assert not w.held(w.refund(s, t + 3 * MIN, CUSTOMERS[1]))
     f1 = snapshot(w.eng)[flow][1]
     assert (f1["present"], f1["total"]) == (f0["present"] + 1, f0["total"] + 1)
-    assert twin.held(twin.refund(s, t + 3 * MIN, CUSTOMERS[1]))
+    miss = twin.refund(s, t + 3 * MIN, CUSTOMERS[1])
+    require(twin.key(miss) == f"{REFUND}|sequence||flow:customer_id", "twin not a flow miss")
+    assert twin.held(miss)
 
 
 # -- route 2: the recurrence table's bound --------------------------------------------------------
@@ -279,3 +316,24 @@ def test_route2_held_calls_of_new_keys_evict_an_accepted_key() -> None:
     e = huge_refund(w, "after", day(5) + 30 * MIN)
     assert w.held(e)
     assert not w.established(MAG_KEY)
+
+
+def test_route2_once_per_session_and_key_is_bounded_by_16_recent_sessions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Characterizes: route 2/3, "once per (session, key)" remembers only the last 16 sessions
+
+    Finding: not in any governing document. The design says the calibrator takes at most one
+    sample per (session, key); ``HoldEntry.recent`` (``agentfw/core/hold.py``) keeps only the last
+    16 sessions of a key. After 16 other sessions touch the key, a call of the first session counts
+    as that session's first touch again and gives the calibrator a second threshold sample.
+    """
+    w = warm_world()
+    fed = cal_spy(w.eng, monkeypatch)
+    sessions = ["s00", *(f"s{j:02d}" for j in range(1, 17)), "s00"]
+    for i, s in enumerate(sessions):
+        e = huge_refund(w, s, day(2) + i * 10 * MIN)
+        require(w.key(e) == MAG_KEY, f"call {i} key {w.key(e)}")
+        require(w.held(e), f"call {i} not held")
+    cens = [v for kind, v in fed if kind == "cens"]
+    assert len(cens) == len(sessions)  # s00 twice: 18 samples for 17 distinct sessions
