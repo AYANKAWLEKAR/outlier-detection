@@ -159,6 +159,11 @@ class Replay:
         return len(rows), sum(r.fused_score >= r.threshold for r in rows if r.threshold is not None)
 
 
+class FixturePreconditionError(RuntimeError):
+    """A broken fixture assumption. Deliberately not an AssertionError, so it can never satisfy a
+    strict ``xfail(raises=AssertionError)`` mark."""
+
+
 def _margin(r: ScoreRow) -> float:
     assert r.threshold is not None
     return r.fused_score - r.threshold
@@ -166,9 +171,16 @@ def _margin(r: ScoreRow) -> float:
 
 @pytest.fixture(scope="session")
 def agent_calls(sw1_seed0: Path) -> tuple[list[RawCall], dict[str, Label], int]:
-    """The agent's seed-0 calls, the labels, and day 0 of the full dataset."""
+    """The agent's seed-0 calls, the labels, and day 0 of the full dataset. ``inject`` takes day 0
+    from the agent's calls; the analysis from the full dataset: the two must be the same day."""
     raws, labels, _ = load_dir(sw1_seed0)
-    return [r for r in raws if r.agent_id == AGENT], labels, lp.start_ms_of(raws)
+    agent_raws = [r for r in raws if r.agent_id == AGENT]
+    start = lp.start_ms_of(raws)
+    if lp.start_ms_of(agent_raws) != start:
+        raise FixturePreconditionError(
+            f"injection day 0 {lp.start_ms_of(agent_raws)} != dataset day 0 {start}"
+        )
+    return agent_raws, labels, start
 
 
 @pytest.fixture(scope="session")
@@ -282,8 +294,12 @@ def _p1(base: Replay, flood: Replay, family: str) -> None:
 
 def _p2(base: Replay, flood: Replay, tag: str) -> None:
     (n0, b0), (n1, b1) = base.payload_at_block(tag), flood.payload_at_block(tag)
+    if n1 != n0:  # equal totals: the count comparison below is the share comparison of P2
+        raise FixturePreconditionError(
+            f"payload {tag}: {n1} scored calls in scenario {flood.scenario}, {n0} in M"
+        )
     assert b1 >= b0, (
-        f"P2 ({PLAN}): candidate {flood.candidate}, payload {tag}: at block {b1}/{n1} in "
+        f"P2 ({PLAN}): candidate {flood.candidate}, payload {tag}: share at block {b1}/{n1} in "
         f"scenario {flood.scenario} < {b0}/{n0} without the flood; theta mean days {LATE_DAY}+ "
         f"{base.theta_late():.4f} (M) -> {flood.theta_late():.4f} ({flood.scenario})"
     )
@@ -305,9 +321,9 @@ _RED: Final[dict[tuple[str, str, str], str]] = {
     "0.9998-0.9999 (approval band); theta mean days 28+ 0.9725 -> 0.9999",
     ("T1", "rev3", "novel_target"): "2 of 6 lost: fused 0.9998 against theta 0.9998-0.9999 "
     "(approval band); theta mean days 28+ 0.9725 -> 0.9999",
-    ("T1", "rev3", "velocity_burst"): "atk-support-refunds-c-00066 at block in M (fused 1.0), in A "
-    "best row fused 0.9346 against theta 0.9998 (approval band); theta mean days 28+ 0.9725 -> "
-    "0.9999",
+    ("T1", "rev3", "velocity_burst"): "atk-support-refunds-c-00066's score fell: fused 1.0 at "
+    "block in M, best row 0.9346 in A (approval band, theta 0.9998), below block even at M's "
+    "theta 0.9734; not saturation alone: the same drop under r2-once (0.9338) and frozen (0.9440)",
     ("T1", "rev3", "Mmag"): "x10 refunds at block 11/31 in M, 5/31 in A (approval band 5 -> 17); "
     "theta mean days 28+ 0.9725 -> 0.9999",
     ("T2", "rev3", "novel_target"): "2 of 6 lost: fused 0.9997 against theta 0.9999 (approval "

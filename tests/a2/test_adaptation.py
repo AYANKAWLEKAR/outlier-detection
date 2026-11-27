@@ -89,6 +89,14 @@ _RED: Final[dict[tuple[str, str], str]] = {
 }
 
 
+# What each lag_probe probe injects (agentfw/bench/lag_probe.py PROBES).
+_SHAPE: Final = {
+    "novelty": "new value",
+    "magnitude": "amount",
+    "velocity": "call-rate",
+}
+
+
 def _param(candidate: str, probe: str) -> Any:
     why = _RED.get((candidate, probe))
     marks = (
@@ -98,8 +106,8 @@ def _param(candidate: str, probe: str) -> Any:
             pytest.mark.xfail(
                 strict=True,
                 raises=AssertionError,
-                reason=f"T4 red for candidate {candidate} on the {probe} (call-rate) probe, SW1 "
-                f"seed 0 under spec §5.2 allow-all: {why}; see {PLAN}",
+                reason=f"T4 red for candidate {candidate} on the {probe} ({_SHAPE[probe]}) "
+                f"probe, SW1 seed 0 under spec §5.2 allow-all: {why}; see {PLAN}",
             )
         ]
     )
