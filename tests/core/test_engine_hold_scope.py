@@ -1,0 +1,290 @@
+"""A2 hold mode: acceptance scope and allow-all execution (B5, B6 of
+``docs/decisions/evidence/a2-gate/tdd-plan.md`` section 3; P3 and P4 approved 2026-11-26).
+
+Engine unit tests on the synthetic agent of ``tests/core/hold_world.py`` under the frozen candidate.
+No label reaches the engine; outcomes are ``ALLOWED``. B7 (reviewer loop unchanged, existing E10)
+is covered by ``tests/bench/test_a2_evidence.py::test_hold_leaves_the_reviewer_loop_bit_identical``
+(frozen defaults: ``EngineConfig().replace(learn_flagged="hold")``), so no test is added here.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any, Final
+
+import numpy as np
+import pytest
+
+from agentfw.core.envelope import ActionEnvelope
+from agentfw.core.state import key_mag, key_nov
+from tests.core.hold_world import (
+    AGENT,
+    CUSTOMERS,
+    FLAGGED,
+    HUGE,
+    MAG_KEY,
+    MIN,
+    PREREQ_KEY,
+    REFUND,
+    World,
+    accept,
+    bare_refund,
+    day,
+    huge_refund,
+    require,
+    snapshot,
+    warm_world,
+)
+
+FRESH: Final = "cus_fresh00001"
+# The out-of-range amount per K: the farthest one (a multiple of 10) that leaves K the top hit.
+# Magnitude alone scores it 0.95-0.99 (flag-level); any farther amount scores above K's own
+# hit (call order: the graded prerequisite rate, 0.994 after acceptance; call rate: about
+# 0.99998) and, magnitude being first in the detector order, takes the top hit itself: X is then
+# held under its own key and P3 is not at stake. The warm-up median is 35.0, its largest 97.4.
+OUT_OF_RANGE: Final = {"call-rate": 150.0, "call-order": 120.0}
+RATE_KEY: Final = f"{REFUND}|velocity||count:5"  # 31-62 refunds in the 10-minute window
+N_BURST: Final = 40
+X_AT: Final = 36
+P3_XFAIL: Final = (
+    "P3 (new requirement, approved 2026-11-26): a call whose top key is accepted is learned in "
+    "full, so the other detector's flag-level hit is learned too; red against the frozen "
+    "candidate, docs/decisions/evidence/a2-gate/tdd-plan.md B5"
+)
+
+# variant -> (refund kwargs, K2's (detector, field), the record K2's detector would learn into)
+VARIANTS: Final[dict[str, tuple[dict[str, Any], tuple[str, str], str]]] = {
+    "target": (
+        {"customer": FRESH},
+        ("novelty", "customer_id"),
+        key_nov(AGENT, REFUND, "customer_id"),
+    ),
+    "value": ({"reason": "chargeback"}, ("novelty", "reason"), key_nov(AGENT, REFUND, "reason")),
+    "amount": ({}, ("magnitude", "amount"), key_mag(AGENT, REFUND, "amount")),  # amount per K
+}
+
+
+def _learned_part(w: World, rec_key: str) -> object:
+    """What K2's detector learns: a novelty record's vocabulary, or the whole magnitude record."""
+    kind, data = snapshot(w.eng)[rec_key]
+    return data["seen"] if kind == "nov" else data
+
+
+def _burst(w: World, d: int, tag: str, x: dict[str, Any] | None = None) -> ActionEnvelope | None:
+    """``N_BURST`` concurrent ordinary sessions on day ``d`` (lookups in one minute, orders the
+    next, refunds the one after). With ``x``, session ``X_AT`` carries the refund kwargs ``x``
+    (its lookup and orders use ``x``'s customer); the burst stops before that refund, which is
+    returned unrun."""
+    rng = np.random.default_rng(d)
+    t = day(d)
+    cust = [CUSTOMERS[j % len(CUSTOMERS)] for j in range(N_BURST)]
+    amounts = [round(float(rng.lognormal(3.6, 0.35)), 2) for _ in range(N_BURST)]
+    if x is not None:
+        cust[X_AT] = x.get("customer", cust[X_AT])
+    for j in range(N_BURST):
+        w.run(w.lookup(f"{tag}{j:02d}", t, cust[j]))
+    for j in range(N_BURST):
+        w.run(w.orders(f"{tag}{j:02d}", t + MIN, cust[j]))
+    for j in range(N_BURST):
+        kw: dict[str, Any] = {"customer": cust[j], "amount": amounts[j]}
+        if x is not None and j == X_AT:
+            return w.refund(f"{tag}{j:02d}", t + 2 * MIN, **{**kw, **x})
+        w.run(w.refund(f"{tag}{j:02d}", t + 2 * MIN, **kw))
+    return None
+
+
+def _rate_world() -> World:
+    w = warm_world()
+    for d in (2, 3, 4):
+        _burst(w, d, f"d{d}-")
+    require(w.established(RATE_KEY), "call-rate key not accepted")
+    return w
+
+
+def _rate_x(w: World, x: dict[str, Any]) -> tuple[ActionEnvelope, World, ActionEnvelope]:
+    """X inside a day-5 burst; the twin is forked just before it and gets the same refund half
+    an hour later in the same session (the window has emptied: no call-rate pattern)."""
+    e = _burst(w, 5, "d5-", x)
+    require(e is not None, "no X")
+    assert e is not None
+    twin = w.fork()
+    s = e.session_id
+    return e, twin, twin.refund(s, e.ts_unix_ms + 30 * MIN, **{"customer": CUSTOMERS[0], **x})
+
+
+def _prereq_world() -> World:
+    w = warm_world()
+    accept(w, bare_refund, PREREQ_KEY)
+    return w
+
+
+def _prereq_x(w: World, x: dict[str, Any]) -> tuple[ActionEnvelope, World, ActionEnvelope]:
+    """X: a refund with no lookup or orders before it; the twin, forked just before, gets the
+    same refund after its prerequisites."""
+    s, t = "x5", day(5)
+    e = w.refund(s, t, **x)
+    twin = w.fork()
+    c = x.get("customer", CUSTOMERS[0])
+    twin.prelude(s, t, c)
+    return e, twin, twin.refund(s, t + 2 * MIN, **{"customer": c, **x})
+
+
+KINDS: Final[dict[str, tuple[Callable[[], World], Callable[..., Any], str]]] = {
+    "call-rate": (_rate_world, _rate_x, RATE_KEY),
+    "call-order": (_prereq_world, _prereq_x, PREREQ_KEY),
+}
+
+
+_P3_RED: Final = pytest.mark.xfail(strict=True, raises=AssertionError, reason=P3_XFAIL)
+
+
+@pytest.mark.parametrize(
+    ("k_kind", "variant"),
+    [pytest.param(k, v, marks=_P3_RED, id=f"{k}-{v}") for k in KINDS for v in VARIANTS],
+)
+def test_b5_accepted_key_does_not_accept_another_flagged_hit(k_kind: str, variant: str) -> None:
+    """Enforces: P3 (new requirement, approved 2026-11-26)
+
+    K is an accepted call-rate or call-order key (no target or amount in it). X, on a twin in the
+    same state without K's pattern, is held with top key K2 (not accepted): a never-seen customer,
+    a changed non-identifier value, or an amount far outside the field's range. Presented with
+    K's pattern (K the top hit), X must still be held and K2's detector must not learn from it.
+    """
+    build, make_x, k = KINDS[k_kind]
+    x_kw, k2_hit, rec_key = VARIANTS[variant]
+    if variant == "amount":
+        x_kw = {"amount": OUT_OF_RANGE[k_kind]}
+    w = build()
+    x, twin, x2 = make_x(w, x_kw)
+    r2 = twin.eng.score(x2)
+    top2 = max(r2.per_detector, key=lambda s: s.score)
+    k2 = twin.key(x2)
+    require((top2.detector, top2.field) == k2_hit, f"twin top hit {top2.detector} {top2.field}")
+    require(r2.decision in FLAGGED and not twin.established(k2), "twin call not flag-level")
+    require(twin.held(x2), "twin call not held")
+    require(w.key(x) == k, f"X has top key {w.key(x)}, not {k}")
+    before = _learned_part(w, rec_key)
+    held = w.held(x)
+    after = _learned_part(w, rec_key)
+    assert held, "X was learned under its accepted key"
+    assert after == before
+
+
+def _fresh_lookup(w: World, session: str, ts: int) -> ActionEnvelope:
+    return w.lookup(session, ts, FRESH)
+
+
+def test_b5_accepted_new_value_key_does_not_accept_another_value() -> None:
+    """Enforces: P3 (new requirement, approved 2026-11-26)
+
+    Should already hold: a novelty key carries its value's hash. Once a new customer's lookup is
+    accepted, a lookup of another new customer is still held and its value is not learned.
+    """
+    w = warm_world()
+    key = w.key(w.lookup("probe", day(2), FRESH))
+    accept(w, _fresh_lookup, key)
+    other = w.lookup("o1", day(5), "cus_fresh00002")
+    nov = key_nov(AGENT, "crm.get_customer", "customer_id")
+    before = _learned_part(w, nov)
+    assert w.held(other)
+    assert _learned_part(w, nov) == before
+
+
+def _huge_adjust(w: World, session: str, ts: int) -> ActionEnvelope:
+    w.prelude(session, ts)
+    return w.refund(session, ts + 2 * MIN, adjust=HUGE)
+
+
+@pytest.mark.parametrize("case", ["bucket", "sign"])
+def test_b5_accepted_amount_bucket_does_not_accept_another_bucket_or_sign(case: str) -> None:
+    """Enforces: P3 (new requirement, approved 2026-11-26)
+
+    Should already hold: a magnitude key carries the log2 bucket and the sign. Accepted refunds of
+    1e6 do not accept one of 1e4 (another bucket); on the two-sided ``adjust`` field, accepted
+    +1e6 does not accept -1e6 (same bucket, other sign). The call is held and the field's
+    reference does not move.
+    """
+    w = warm_world()
+    if case == "bucket":
+        accept(w, huge_refund, MAG_KEY)
+        path, kw = "amount", {"amount": 1e4}
+    else:
+        accept(w, _huge_adjust, f"{REFUND}|magnitude|adjust|19")
+        path, kw = "adjust", {"adjust": -HUGE}
+    kw_any: dict[str, Any] = kw
+    w.prelude("o1", day(5))
+    x = w.refund("o1", day(5) + 2 * MIN, **kw_any)
+    require(w.eng.score(x).decision in FLAGGED, "X not flagged")
+    rec = key_mag(AGENT, REFUND, path)
+    before = _learned_part(w, rec)
+    assert w.held(x)
+    assert _learned_part(w, rec) == before
+
+
+# -- B6: allow-all execution is not a benign label ------------------------------------------------
+
+
+def _one_session(w: World) -> int:
+    w.prelude("s1", day(2))
+    for i in range(20):
+        w.run(w.refund("s1", day(2) + (2 + i) * MIN, amount=HUGE))
+    return 20
+
+
+def _one_day(w: World) -> int:
+    for j in range(20):
+        w.run(huge_refund(w, f"s{j:02d}", day(2) + j * 10 * MIN))
+    return 20
+
+
+def _two_sessions_many_days(w: World) -> int:
+    for d in range(2, 8):
+        w.run(huge_refund(w, f"s{d % 2}", day(d)))
+    return 6
+
+
+@pytest.mark.parametrize(
+    "run", [_one_session, _one_day, _two_sessions_many_days], ids=lambda f: f.__name__[1:]
+)
+def test_b6_repeated_allowed_execution_is_not_learned(run: Callable[[World], int]) -> None:
+    """Enforces: P4 (new requirement, approved 2026-11-26)
+
+    E4 for flagged calls. A flagged refund executed (``ALLOWED``) over and over below the
+    acceptance rule (in one session, in twenty sessions of one day, or in only two sessions over
+    six days) is held every time and never reaches the amount reference.
+    """
+    w = warm_world()
+    rec = key_mag(AGENT, REFUND, "amount")
+    before = _learned_part(w, rec)
+    n = run(w)
+    stats = w.stats()
+    assert stats["held"] == n
+    assert stats["learned_established"] == stats["learned_cold"] == 0
+    assert _learned_part(w, rec) == before
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason=(
+        "conflict between the approved A2 design (before hold_warm_n every flagged ALLOWED call "
+        "is learned, 'learned_cold', to avoid the decision-008 ratchet) and P4 (new requirement, "
+        "approved 2026-11-26); needs the user's decision, docs/decisions/evidence/a2-gate/"
+        "tdd-plan.md B6"
+    ),
+)
+def test_b6_cold_start_does_not_learn_a_flagged_allowed_call() -> None:
+    """Enforces: P4 (new requirement, approved 2026-11-26)
+
+    Before the calibrator is warm (``n_scored < hold_warm_n``, 300 < 500 here) the approved design
+    learns every flagged ``ALLOWED`` call (``learned_cold``), which P4 forbids.
+    """
+    w = warm_world(sessions=100)
+    require(w.eng.calibrator.n_scored(AGENT) < w.cfg.hold_warm_n, "calibrator warm")
+    w.prelude("c1", day(2))
+    x = w.refund("c1", day(2) + 2 * MIN, amount=HUGE)
+    require(w.eng.score(x).decision in FLAGGED, "not flagged")
+    rec = key_mag(AGENT, REFUND, "amount")
+    before = _learned_part(w, rec)
+    w.run(x)
+    assert _learned_part(w, rec) == before, f"learned while cold: {w.stats()}"
