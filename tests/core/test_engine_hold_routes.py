@@ -249,9 +249,10 @@ def test_route6_held_call_response_count_enters_the_reference_via_its_successor(
 ) -> None:
     """Characterizes: route 6, a held call's response item_count learned by the next call
 
-    Finding: not in any governing document. E5 lists "the response item_count reference" as not
-    learned for a held call, and the design calls prev_response session context that is
-    "unaffected". But magnitude scores and learns a response's item_count on the call after it,
+    Accepted departure (user decision, 2026-11-27; design addendum of that date). When found it
+    was in no governing document: E5 lists "the response item_count reference" as not learned for
+    a held call, and the design calls prev_response session context that is "unaffected". But
+    magnitude scores and learns a response's item_count on the call after it,
     and the engine feeds the same value to the pooled priors (``Engine._observe_priors``, on under
     the frozen ``priors_mode="all"`` and ``mag_resp_signal=True``): a held call's own response
     therefore enters ``__resp__.item_count`` of its tool, and that tool's pooled prior, as soon as
@@ -277,8 +278,9 @@ def test_route6_held_call_response_count_enters_the_reference_via_its_successor(
 def test_route6_held_call_ids_count_as_present_for_a_later_write() -> None:
     """Characterizes: route 6, a held call's identifiers in later calls' session_ids_seen
 
-    Finding: not in any governing document (the design names prior_tools and prev_response as
-    session context, not the session's identifier set). A held call's customer id enters the
+    Accepted departure (user decision, 2026-11-27; design addendum of that date). When found it
+    was in no governing document (the design names prior_tools and prev_response as session
+    context, not the session's identifier set). A held call's customer id enters the
     session's identifier set; a later refund of that customer is then not an id-flow miss and is
     learned, counting the id as present. Without the held call the same refund is a flow miss,
     flagged and held.
@@ -323,8 +325,9 @@ def test_route2_once_per_session_and_key_is_bounded_by_16_recent_sessions(
 ) -> None:
     """Characterizes: route 2/3, "once per (session, key)" remembers only the last 16 sessions
 
-    Finding: not in any governing document. The design says the calibrator takes at most one
-    sample per (session, key); ``HoldEntry.recent`` (``agentfw/core/hold.py``) keeps only the last
+    Accepted departure (user decision, 2026-11-27; design addendum of that date). When found it
+    was in no governing document: the design says the calibrator takes at most one sample per
+    (session, key); ``HoldEntry.recent`` (``agentfw/core/hold.py``) keeps only the last
     16 sessions of a key. After 16 other sessions touch the key, a call of the first session counts
     as that session's first touch again and gives the calibrator a second threshold sample.
     """

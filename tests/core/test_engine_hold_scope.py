@@ -1,6 +1,10 @@
 """A2 hold mode: acceptance scope and allow-all execution (B5, B6 of
 ``docs/decisions/evidence/a2-gate/tdd-plan.md`` section 3; P3 and P4 approved 2026-11-26).
 
+P4 is scoped to the warm period (``n_scored(agent) >= hold_warm_n``) by the user's decision of
+2026-11-27, "for now" (``tdd-plan.md`` section 7). Before that the approved design learns every
+call as today; the cold-start test below pins that behaviour and is not a requirement.
+
 Engine unit tests on the synthetic agent of ``tests/core/hold_world.py`` under the frozen candidate.
 No label reaches the engine; outcomes are ``ALLOWED``. B7 (reviewer loop unchanged, existing E10)
 is covered by ``tests/bench/test_a2_evidence.py::test_hold_leaves_the_reviewer_loop_bit_identical``
@@ -254,13 +258,14 @@ def _two_sessions_many_days(w: World) -> int:
     "run", [_one_session, _one_day, _two_sessions_many_days], ids=lambda f: f.__name__[1:]
 )
 def test_b6_repeated_allowed_execution_is_not_learned(run: Callable[[World], int]) -> None:
-    """Enforces: P4 (new requirement, approved 2026-11-26)
+    """Enforces: P4 (new requirement, approved 2026-11-26; scoped to the warm period 2026-11-27)
 
-    E4 for flagged calls. A flagged refund executed (``ALLOWED``) over and over below the
-    acceptance rule (in one session, in twenty sessions of one day, or in only two sessions over
-    six days) is held every time and never reaches the amount reference.
+    E4 for flagged calls. The calibrator is warm. A flagged refund executed (``ALLOWED``) over
+    and over below the acceptance rule (in one session, in twenty sessions of one day, or in only
+    two sessions over six days) is held every time and never reaches the amount reference.
     """
     w = warm_world()
+    require(w.eng.calibrator.n_scored(AGENT) >= w.cfg.hold_warm_n, "calibrator not warm")
     rec = key_mag(AGENT, REFUND, "amount")
     before = _learned_part(w, rec)
     n = run(w)
@@ -270,21 +275,14 @@ def test_b6_repeated_allowed_execution_is_not_learned(run: Callable[[World], int
     assert _learned_part(w, rec) == before
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "conflict between the approved A2 design (before hold_warm_n every flagged ALLOWED call "
-        "is learned, 'learned_cold', to avoid the decision-008 ratchet) and P4 (new requirement, "
-        "approved 2026-11-26); needs the user's decision, docs/decisions/evidence/a2-gate/"
-        "tdd-plan.md B6"
-    ),
-)
-def test_b6_cold_start_does_not_learn_a_flagged_allowed_call() -> None:
-    """Enforces: P4 (new requirement, approved 2026-11-26)
+def test_b6_cold_start_learns_a_flagged_allowed_call_as_the_design_says() -> None:
+    """Characterizes: cold start, outside P4's scope (user decision, 2026-11-27)
 
     Before the calibrator is warm (``n_scored < hold_warm_n``, 300 < 500 here) the approved design
-    learns every flagged ``ALLOWED`` call (``learned_cold``), which P4 forbids.
+    learns every flagged ``ALLOWED`` call as today (``learned_cold``; this is what avoids the
+    decision-008 ratchet). P4 does not apply before warm-up "for now", so allow-all execution does
+    act as a benign label during this period. This test pins that behaviour so that a change to
+    it is visible; it does not require it.
     """
     w = warm_world(sessions=100)
     require(w.eng.calibrator.n_scored(AGENT) < w.cfg.hold_warm_n, "calibrator warm")
@@ -293,5 +291,9 @@ def test_b6_cold_start_does_not_learn_a_flagged_allowed_call() -> None:
     require(w.eng.score(x).decision in FLAGGED, "not flagged")
     rec = key_mag(AGENT, REFUND, "amount")
     before = _learned_part(w, rec)
+    cold = w.stats()["learned_cold"]
     w.run(x)
-    assert _learned_part(w, rec) == before, f"learned while cold: {w.stats()}"
+    stats = w.stats()
+    assert stats["held"] == 0
+    assert stats["learned_cold"] == cold + 1
+    assert _learned_part(w, rec) != before
