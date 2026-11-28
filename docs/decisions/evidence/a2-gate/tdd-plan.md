@@ -6,7 +6,9 @@ poisoning-safe. Seeds 1-3 are not to be run. No mechanism is implemented here.
 
 Sections 1-5 are the plan as it stood before any test file existed, kept unchanged as the record of
 what was expected. **Section 6 (2026-11-27) is what the tests measured**, including where the plan's
-expectations were wrong. Where the two differ, section 6 is the current state.
+expectations were wrong. **Section 7 (2026-11-27) holds the user's decisions on section 6's open
+questions** and what was measured for them. Where sections differ, the later one is the current
+state.
 
 ## 1. Oracle: what the governing documents require
 
@@ -299,3 +301,77 @@ Section 5 is unchanged and still not implemented, but its expected effect was ov
   evidence is that pattern (D-b).
 - B5 additionally needs the other detectors not to learn from a call that is learned on an accepted
   key. That is a learning rule, separate from fusion; section 5 did not spell it out.
+
+## 7. Decisions on section 6's open questions (2026-11-27) and what follows from them
+
+Taken by the user after the results of section 6, so none of them is blind to those results. No
+mechanism was implemented; Q4 (budget) is still open; seeds 1-3 were not read or replayed.
+
+### D-b: attacks inside the accepted pattern stay in scope
+
+> Do the attacks retain observable evidence that separates them from benign accepted calls. If yes,
+> the design needs to preserve that evidence. If the complete observable inputs are
+> indistinguishable, document the missing signal and keep the failure open. Don't promise a
+> statistical detector can distinguish identical inputs. Keep the attacks within the accepted
+> patterns in scope. Acceptance should establish familiarity, not safety.
+
+P1 and test T1 are unchanged. The two parameters concerned stay strict expected failures. The
+factual question was answered by a seed-0 diagnosis, `in-pattern-evidence/README.md` (script and
+full output beside it, with an independent reviewer's checks). Its statements cover 29 enumerated
+features of what the engine is shown, one agent, one attack per family and the flood of scenario A.
+
+| attack | why its score fell | does it keep separating evidence? | consequence |
+|---|---|---|---|
+| slow drift `-00054` (frozen candidate) | flood refunds without the charge lookup were learned once that pattern's key was accepted (day 7, on the attacker's own sessions); the engine then stopped treating the lookup as a prerequisite | **no: indistinguishable feature by feature on the 29 features** (no feature or pair separates it; no single accepted call matches it on everything). Without the flood it was flagged only because 3 of its 15 sessions skipped the lookup, as 4.1 % of ordinary refunds do; its amounts were never scored as unusual, and a trend test did not detect the drift | the failure **stays open**; the missing signal is outside what the engine is shown (whether a call was induced by injected content; which refunds belong together) |
+| velocity burst `-00066` (all three candidates) | the same prerequisite record (put back alone, it restores the block on every row); the call-order record (alone, restores the last six rows); the call-rate history was eroded too, but put back alone it falls 0.0002 short of the threshold | **yes, against this flood only.** Unread: the number of earlier refunds of the same charge in the session is 8-12 on the attack's last five rows against a maximum of 7 over every flood refund. Eroded: the call-rate window count, on three rows, frozen candidate only | a later design has to preserve **how large** an accepted repetition was, not only its kind. Both numbers are generation constants (three flood copies per refund; a drawn burst length of 12) and the margin is one refund: a flood with more copies would cover the attack |
+
+Two things this changes in the record:
+
+- Section 6 said the slow-drift attack is one "whose own evidence is the kind of pattern the
+  attacker got accepted". More exactly: the evidence that blocked it was never the attack's own
+  action. It was an ordinary skipped step that coincided with three of its sessions.
+- Under the frozen candidate the attacker did obtain acceptance by repetition (two days of the
+  10 % stage and one of the 40 % stage qualified the key). The earlier statement that the key was
+  already accepted from ordinary traffic holds for the two revision-2 settings only.
+
+### D-a: P4 applies after warm-up only, for now
+
+> Scope the new quarantine invariant to the warm period for now.
+
+Before the calibrator has `hold_warm_n` samples the design's cold-start rule stands and every call
+is learned as today. `test_b6_cold_start_does_not_learn_a_flagged_allowed_call` (strict expected
+failure) became `test_b6_cold_start_learns_a_flagged_allowed_call_as_the_design_says`, a
+characterization that pins the behaviour without requiring it. The warm-period P4 tests are
+unchanged apart from checking that the calibrator is warm. The cold period is a recorded gap, not
+a property shown to be safe.
+
+### D-c: the three undocumented routes are accepted as they are
+
+> accept undocumented routes but manage that this decison was taken
+
+Read as: accept them and record the decision. The design
+(`docs/superpowers/specs/2026-11-12-allow-all-hold-flagged-design.md`, addendum of 2026-11-27) now
+lists the three routes and amends its "not learned" list for the response-size route. The three
+tests in `tests/core/test_engine_hold_routes.py` keep pinning them; their docstrings name the
+decision. None of the three was measured for how much an attacker could gain from it.
+
+### Status after these decisions
+
+| | section 6 | now |
+|---|---|---|
+| unit-level expected failures (`tests/core`) | 8 | 7: T3 under revision 3's switch, and the six acceptance-scope parameters (P3) |
+| replay-level expected failures (`tests/a2`) | 12 | 12, unchanged |
+| open decisions | D-a, D-b, D-c, Q4 | Q4 (budget for any mechanism) |
+
+### What this means for the proposal in section 5
+
+Still a proposal, still not implemented, and now known to be incomplete in three ways:
+
+- it has no part that keeps the size of an accepted repetition, which is the evidence the
+  velocity-burst attack retains;
+- its fusion discount on an accepted key's own hit would, by construction, lower a call-rate hit
+  whenever the call-rate key is accepted, which is the kind of score the velocity-burst attack
+  still has (not measured: the proposal was never built);
+- nothing in it, and nothing the engine is shown, can restore the slow-drift attack. That failure
+  is expected to stay red under any mechanism that uses the current inputs, and should be reported
+  as open, not designed around.

@@ -18,6 +18,8 @@ seed. Gate numbers are under "spec §5.2 allow-all" unless a row says "oracle-re
 | test oracle and test plan | `tdd-plan.md` (section 6 holds what the tests measured) |
 | regression tests for the two failures | `tests/a2/` (commits `8f64571`, `2b5fc8d`, `65e78e5`) |
 | learning-boundary tests | `tests/core/test_engine_hold_boundaries.py`, `test_engine_hold_routes.py`, `test_engine_hold_scope.py`, helper `hold_world.py` (commits `e1cb463`, `1cbb759`) |
+| evidence kept by the two attacks lost inside an accepted pattern | `in-pattern-evidence/README.md` with the script and its full output (seed 0, diagnosis only) |
+| the user's decisions of 2026-11-27 | `tdd-plan.md` section 7; design addendum in `docs/superpowers/specs/2026-11-12-allow-all-hold-flagged-design.md` |
 
 ## 2. Benchmarks on seed 0 (spec §5.2 allow-all)
 
@@ -72,10 +74,13 @@ rows use share 0.05 and 2 days. It is not claimed to be poisoning-safe.
 | D12 | 2026-11-26 | Controller replayed seeds 1-3 with A2 at the revision-3 constants, reading D9 as permission | — | **error**: the user had not authorised it and then forbade it. Results read, not committed, not used. Seeds 1-3 are no longer unseen |
 | D13 | 2026-11-26 | Revision 3 not retained; pre-revision candidate frozen again (`77eab26`) | after the investigation | current state |
 | D14 | 2026-11-26 | User: stop tuning; switch to test-first; no new mechanism without an approved budget; do not run seeds 1-3 | — | in force |
-| D15 | 2026-11-26 | User approved the poisoning and acceptance-scope requirements P1-P4 (`tdd-plan.md`) and the writing of tests | after the revision-3 poisoning results, before any test of the frozen candidate | **in force**; P4 conflicts with the design's cold-start rule and P1 covers attacks inside an accepted pattern (section 6, items 8 and 9): both need a decision |
+| D15 | 2026-11-26 | User approved the poisoning and acceptance-scope requirements P1-P4 (`tdd-plan.md`) and the writing of tests | after the revision-3 poisoning results, before any test of the frozen candidate | **in force**; P4 conflicts with the design's cold-start rule and P1 covers attacks inside an accepted pattern (section 6, items 8 and 9): both decided on 2026-11-27 (D19, D20) |
 | D16 | 2026-11-26 | Adaptation test uses the unchanged protocol and the seed-0 limits 3 / 3 / 12 days; the reference delays 0 / 0 / 9 are pinned by a test | from the user's brief, before the test ran | **held**: reference reproduced; all three candidates red on call rate |
 | D17 | 2026-11-26 | Tests run against three explicit candidates (frozen, revision-2 setting with the old policy, revision 3); a red parameter becomes a strict expected failure only after being seen red | before the tests ran | **held**: 20 expected failures; the 8 unit-level ones were re-run unmarked by two reviewers, and the strict markers make any parameter that stops failing break the run |
 | D18 | 2026-11-27 | No mechanism implemented in the test pass; the proposal in `tdd-plan.md` section 5 stays a proposal | — | in force; its expected effect was overstated (section 5 below) |
+| D19 | 2026-11-27 | User: attacks inside an accepted pattern stay in scope of P1 ("acceptance should establish familiarity, not safety"); for each, establish whether it keeps observable evidence that separates it from the accepted calls; if it does the design must preserve it, if not the missing signal is documented and the failure stays open | after the test results of section 8 | **in force**; P1 and its tests unchanged; measured in `in-pattern-evidence/` (section 9) |
+| D20 | 2026-11-27 | User: P4 (allow-all execution is not a benign label) is scoped to the warm period "for now" | after the cold-start test was seen red | **in force**; the cold-start test now pins the design's behaviour instead of forbidding it (one expected failure fewer); the cold period is a recorded gap, not shown safe |
+| D21 | 2026-11-27 | User: the three undocumented routes of a held call are accepted as they are, and the decision is recorded | after the route tests | **in force**; design addendum of 2026-11-27 amends the "not learned" list; tests keep pinning the routes; none was measured for attacker gain |
 
 Ideas tried on seed 0 and dropped (never product code): releasing held scores to the calibrator on
 acceptance (no lag gain, recall down); marking a held identifier as seen (rejected without a run).
@@ -110,18 +115,24 @@ acceptance (no lag gain, recall down); marking a held identifier as seen (reject
 6. Held-out evidence does not exist for the frozen candidate, and seeds 1-3 are no longer unseen.
 7. Attacker flood (test T1): one slow-drift attack falls from block to the allow band (call-order
    hits 0.998 to 0.467) and one velocity-burst attack from block to the approval band (fused 1.0 to
-   0.944). Both are score-driven, not threshold-driven.
+   0.944). Both are score-driven, not threshold-driven. Cause traced (section 9): learned flood
+   refunds made the engine drop the charge lookup as a prerequisite of a refund. The slow-drift
+   attack keeps no separating evidence on the features examined and stays open; the velocity-burst
+   attack keeps some, which no detector reads or which the flood eroded.
 8. Requirement P1 covers attacks whose evidence is the same kind of pattern the attacker got
-   accepted. Any design in which acceptance lowers that pattern's score leaves item 7 red. Open
-   decision.
-9. Requirement P4 against the design: before the calibrator is warm, flagged allowed calls are
-   learned on purpose. Open decision.
+   accepted. Decided 2026-11-27 (D19): they stay in scope, so item 7 stays an open failure until
+   a design preserves whatever evidence these attacks keep (section 9).
+9. Before the calibrator is warm, flagged allowed calls are learned on purpose, so during warm-up
+   execution does act as a benign label. Decided 2026-11-27 (D20): P4 applies after warm-up only,
+   "for now". This is a known gap, not a property shown to be safe.
 10. Requirement P3 unmet on all six tested combinations: a call learned on an accepted call-rate or
     call-order key teaches the other detectors its new target, new value or out-of-range amount.
-11. Three routes by which a held call affects later scoring are in no governing document: its
+11. Three routes by which a held call affects later scoring were in no governing document: its
     response item count is learned through the next call (reference and pooled prior, against the
     design's "not learned"); its identifiers count as seen in the session; the
-    one-sample-per-(session, key) rule remembers only a key's last 16 sessions.
+    one-sample-per-(session, key) rule remembers only a key's last 16 sessions. Decided 2026-11-27
+    (D21): accepted as they are and written into the design's addendum. None was measured for how
+    much an attacker could gain from it.
 12. Listed routes with side effects now shown by tests: one held call satisfies later
     prerequisites, so the rest of its session can be learned; held calls with new keys can evict an
     accepted key; held-only sessions inflate the daily-share denominator.
@@ -177,3 +188,47 @@ What worked: the single-agent replay reproduces the recorded failures exactly in
 replay; strict per-parameter expected failures with a separate error type for fixture checks; keeping
 the calibrator-only diagnostic in its own file. What did not: predicting the frozen candidate's
 status from a neighbouring setting (it was wrong); attributing every lost attack to the threshold.
+
+## 9. Decisions of 2026-11-27 and the in-pattern evidence diagnosis (seed 0 only, no mechanism)
+
+The user answered three of section 8's open questions (D19-D21 in section 4; full text in
+`tdd-plan.md` section 7). Budget for a mechanism is still not granted.
+
+What changed in the tests: one strict expected failure became a characterization (the cold-start
+test, D20), and three docstrings now name D21. Nothing under `agentfw/` changed.
+
+Diagnosis for D19 (`in-pattern-evidence/`; spec §5.2 allow-all, agent `support-refunds-c`,
+scenario A against the no-flood baseline; statements limited to 29 enumerated features):
+
+| question | slow drift `-00054`, frozen | velocity burst `-00066`, all three candidates |
+|---|---|---|
+| which state made the score fall | the refund prerequisite record: the charge lookup stopped being a prerequisite once flood refunds without it were learned (rate 0.998 → below 0.90 on day 10) | the same record, plus the call-order record and the call-rate history |
+| test of the cause | putting that one record back restores the block at the flood replay's own threshold (0.9983 against 0.9855); suppressing writes through accepted keys restores the score; suppressing only unflagged writes changes nothing | the prerequisite record alone restores the block on all eleven rows, the call-order record alone on the last six; the call-rate history alone does not (0.9847 against 0.9849) |
+| how the flood got in | frozen: the key was accepted on day 7 after three days qualified on the attacker's sessions; never accepted without the flood | revision-2 settings: the key was already accepted from ordinary traffic on day −41 |
+| separating evidence kept | none, feature by feature, on the 29 features (no single accepted call matches on everything); the block without the flood came from 3 of 15 sessions that skipped the lookup, as 4.1 % of ordinary refunds do | earlier refunds of the same charge in the session: 8-12 on five rows against a maximum of 7 over every flood refund (read by no detector); call-rate window count on three rows, frozen only (eroded) |
+| verdict | indistinguishable feature by feature on the features examined; **stays open**; missing signal is outside what the engine is shown | evidence retained against this flood only, unread or eroded; the margin is one refund and both sides of it are generation constants |
+
+What worked: transplanting one state record at a time between the two replays at the moment a row
+is scored, which isolates the record without touching the engine; classifying what the engine is
+shown into read / unread / derivable from earlier calls / not observable, which stopped
+"indistinguishable" being claimed on the detector features alone. What did not: the first round
+treated session history as unobservable; the earlier audit's "already accepted from benign
+traffic" was carried over to the frozen candidate, where it is false; an attack counted as
+"detected" without the flood for a reason unrelated to the attack; replays with one kind of write
+suppressed, which change which calls write the other records as well, so only the single-record
+tests isolate one variable.
+
+Independent review (one reviewer, read-only, re-ran the script: identical output apart from
+timings; recomputed the comparison sets and repeat counts separately, `review-check.*`): no
+finding against the numbers; three statements were narrowed and are recorded in their narrowed
+form above: "indistinguishable" is feature by feature, not call by call; the call-rate history
+alone does not restore the velocity-burst block; the velocity-burst separation is set by how the
+flood and the attack were generated.
+
+Not established: why the threshold falls in the replay that spares the call-rate history; the
+engine's own daily-session denominator (session counts were computed from the replay rows).
+
+
+Verification after these changes: fast gate clean (ruff, format, mypy; `1585 passed, 4 skipped,
+100 deselected, 7 xfailed`). The slow tests were not re-run: neither they nor anything under
+`agentfw/` changed since the full run at `65e78e5` (section 7).

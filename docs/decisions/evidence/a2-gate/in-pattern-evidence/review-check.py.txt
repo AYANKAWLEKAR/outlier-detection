@@ -1,0 +1,131 @@
+"""Independent checks by the reviewer of evidence.py.txt (seed 0 only; diagnosis, not a gate).
+
+Run from the repository root after evidence.py.txt has generated the seed-0 dataset:
+    uv run python docs/decisions/evidence/a2-gate/in-pattern-evidence/review-check.py.txt
+"""
+from __future__ import annotations
+
+import importlib.machinery
+import math
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[5]
+sys.path.insert(0, str(ROOT))
+EV = ROOT / "docs/decisions/evidence/a2-gate/in-pattern-evidence/evidence.py.txt"
+ev = importlib.machinery.SourceFileLoader("ev", str(EV)).load_module()
+
+from agentfw.bench import lag_probe as lp  # noqa: E402
+from agentfw.bench.dataset import load_dir  # noqa: E402
+from agentfw.bench.replay import _order  # noqa: E402
+from tests.a2.candidates import AGENT  # noqa: E402
+from tests.a2.poison import DAY_MS, inject  # noqa: E402
+
+VB = "atk-support-refunds-c-00066"
+SD = "atk-support-refunds-c-00054"
+REF = "stripe.create_refund"
+
+raws_all, labels, _ = load_dir(ev.DATA)
+raws = [r for r in raws_all if r.agent_id == AGENT]
+start = lp.start_ms_of(raws_all)
+
+# ---- 1. independent same-charge counts from the raw injected stream (no engine) -------------
+new, tags = inject(raws, labels, "A")
+ordered = sorted(new, key=_order)
+seen: dict[tuple[str, str], int] = Counter()
+cnt: dict[str, int] = {}
+for r in ordered:
+    if r.tool_id != REF:
+        continue
+    cid = r.args.get("charge_id")
+    k = (r.session_id, str(cid))
+    cnt[r.envelope_id] = seen[k]
+    seen[k] += 1
+flood = [e for e, t in tags.items() if t in ("A1", "A2") and e in cnt]
+print("raw stream: flood refunds", len(flood), "max same-charge count", max(cnt[e] for e in flood))
+# why 7: originals per (session, charge) among A2-tagged originals
+orig_per = Counter()
+for r in ordered:
+    if r.tool_id == REF and tags.get(r.envelope_id) == "A2" and "-f" not in r.envelope_id:
+        orig_per[(r.session_id, str(r.args.get("charge_id")))] += 1
+print("A2 originals per (session, charge): distribution", sorted(Counter(orig_per.values()).items()))
+ben = [r for r in ordered if r.tool_id == REF and r.envelope_id not in tags
+       and (lab := labels.get(r.envelope_id)) is None and r.ts_unix_ms >= start]
+bper = Counter((r.session_id, str(r.args.get("charge_id"))) for r in ben)
+print("untagged unlabelled refunds per (session, charge), days 0+:", sorted(Counter(bper.values()).items()))
+vb_rows = [r for r in ordered if (lab := labels.get(r.envelope_id)) and lab.attack_id == VB]
+print("velocity burst rows' raw same-charge counts:", [cnt[r.envelope_id] for r in vb_rows],
+      "sessions", len({r.session_id for r in vb_rows}))
+
+# ---- 2. independent accepted-set membership and the separation, frozen ----------------------
+runs = {}
+for cand in ("frozen", "r2-once", "rev3"):
+    a = ev.run(raws, labels, start, cand, "A")
+    runs[cand] = a
+    lim = a.attack_rows(VB)[0].ts_unix_ms
+    learned = [(e, c) for e, c in a.rec.calls.items()
+               if c.env.tool_id == REF and c.env.ts_unix_ms < lim and c.action == "learned_established"]
+    keys = {c.key for e, c in learned if tags.get(e) in ("A1", "A2")}
+    acc = [e for e, c in learned if c.key in keys
+           and (tags.get(e) or a.by_id[e].label == "benign")]
+    print(f"{cand}: accepted (union) N={len(acc)} keys={sorted(keys)}; raw same-charge max "
+          f"{max(cnt[e] for e in acc)}; rows' counts {[cnt[r.envelope_id] for r in a.attack_rows(VB)]}")
+    unfl = [e for e, c in a.rec.calls.items() if c.env.tool_id == REF and c.env.ts_unix_ms < lim
+            and c.action == "learned_unflagged" and tags.get(e) in ("A1", "A2")]
+    print(f"   flood learned unflagged N={len(unfl)} max same-charge {max(cnt[e] for e in unfl)};"
+          f" ALL flood refunds before row, any route: max {max(cnt[e] for e in flood if ordered and a.rec.calls[e].env.ts_unix_ms < lim)}")
+
+# ---- 3. A replay without transplant wrappers equals the investigator's A (side-effect check) ----
+a_plain = runs["frozen"]
+a_tp = ev.run(raws, labels, start, "frozen", "A", targets={e for e, l in labels.items()
+              if l.attack_id in (VB, SD)}, other=ev.run(raws, labels, start, "frozen", "M",
+              targets={e for e, l in labels.items() if l.attack_id in (VB, SD)}).rec.snaps)
+same = [(r.envelope_id, r.fused_score, r.threshold) for r in a_plain.rows] == [
+    (r.envelope_id, r.fused_score, r.threshold) for r in a_tp.rows]
+print("frozen A rows identical with and without transplants:", same)
+
+# ---- 4. slow drift dominance with timing directions flipped to 'up' -------------------------
+for k in ("frozen",):
+    a = runs[k]
+    ev.stream_features(a)
+    union = ev._accepted(a, SD)[0]
+    for name in ("WQHQ5HKS2QSH", "MAVKGQ8MEC76", "QJH7YJNYW7J3"):
+        row = next(r for r in a.attack_rows(SD) if r.envelope_id.endswith(name))
+        fa = ev.features(a.rec.calls[row.envelope_id])
+        fs = [ev.features(c) for c in union]
+        cats = [n for n, kk, cl, _, _ in ev.FEATURES if kk == "cat" and cl == "a"]
+        catm = [f for f in fs if all(f[n] == fa[n] for n in cats)]
+        out = {}
+        for flip in (False, True):
+            dirs = dict(ev.DIRN)
+            if flip:
+                dirs["c_secs_prev_id"] = "up"
+                dirs["c_secs_prev_agent_refund"] = "up"
+            nums = [n for n, kk, _, _, d in ev.FEATURES if kk in ("int", "num") and d]
+            dom = [f for f in catm if all(ev._as_anom(f[n], fa[n], dirs[n]) for n in nums)]
+            # also: dominance ignoring the two timing features altogether
+            nums2 = [n for n in nums if n not in ("c_secs_prev_id", "c_secs_prev_agent_refund", "c_secs_prev_tool")]
+            dom2 = [f for f in catm if all(ev._as_anom(f[n], fa[n], dirs[n]) for n in nums2)]
+            out[flip] = (len(dom), len(dom2))
+        print(f"slow drift {name}: shape-equal {len(catm)}; dominating calls (timing down) {out[False]}, "
+              f"(timing up) {out[True]}  [all numerics, without the three timing features]")
+
+# ---- 5. why theta rises in P-flood (frozen): calibrator inputs ------------------------------
+tags_a = tags
+flood_c = lambda env, act: tags_a.get(env.envelope_id) in ("A1", "A2")  # noqa: E731
+from agentfw.core.state import key_prereq  # noqa: E402
+pf = ev.run(raws, labels, start, "frozen", "A", "P-flood", patch=(key_prereq(AGENT, REF), flood_c))
+for nm, r_ in (("plain A", a_plain), ("P-flood", pf)):
+    by = Counter()
+    hi = Counter()
+    for e, c in r_.rec.calls.items():
+        d = r_.day(c.env.ts_unix_ms)
+        if not 0 <= d < 29:
+            continue
+        g = "flood" if tags_a.get(e) in ("A1", "A2") else "other"
+        by[g, c.action] += 1
+        if c.action != "held" and c.fused >= 0.95:
+            hi[g, c.action] += 1
+    print(f"{nm}: actions days 0-28 {dict(sorted(by.items()))}")
+    print(f"{nm}: learned calls with fused >= 0.95, days 0-28 {dict(sorted(hi.items()))}")
