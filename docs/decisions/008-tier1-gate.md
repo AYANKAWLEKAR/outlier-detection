@@ -11,6 +11,9 @@ perfect human reviewer → optimistic) and fails under spec §5.2 allow-all. Whi
 closes Tier 1 is the user's open decision (D-028). One label-semantics change was made to the
 generator: `exfil_volume` now labels the call that carries the response signal.
 
+Later work on the open failure: `011-a2-hold-flagged.md` records Amendment A2 (hold what the engine
+flags), an opt-in change that left the default engine and every number in this file unchanged.
+
 Evidence: `evidence/gate-seed0-seed1.md`, produced by the scripts in `evidence/008-root-causes/`
 and the `gate` suite of `agentfw.bench.sweeps`. Numbers marked *(manual inspection)* were read off
 a replay's per-detector evidence by hand and are not produced by a committed script.

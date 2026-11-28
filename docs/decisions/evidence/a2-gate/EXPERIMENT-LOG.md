@@ -20,6 +20,7 @@ seed. Gate numbers are under "spec §5.2 allow-all" unless a row says "oracle-re
 | learning-boundary tests | `tests/core/test_engine_hold_boundaries.py`, `test_engine_hold_routes.py`, `test_engine_hold_scope.py`, helper `hold_world.py` (commits `e1cb463`, `1cbb759`) |
 | evidence kept by the two attacks lost inside an accepted pattern | `in-pattern-evidence/README.md` with the script and its full output (seed 0, diagnosis only) |
 | the user's decisions of 2026-11-27 | `tdd-plan.md` section 7; design addendum in `docs/superpowers/specs/2026-11-12-allow-all-hold-flagged-design.md` |
+| the decision record (2026-11-28) | `docs/decisions/011-a2-hold-flagged.md`; its tables and prose numbers are pinned by `tests/bench/test_decision_011.py` |
 
 ## 2. Benchmarks on seed 0 (spec §5.2 allow-all)
 
