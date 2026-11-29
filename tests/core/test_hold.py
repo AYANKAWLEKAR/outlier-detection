@@ -425,6 +425,18 @@ def test_known_limit_011_first_session_after_an_idle_day_qualifies_its_day_alone
     assert not busy.touch("a", "k", "d9s39", DAY0 + 9 * DAY + 39).established
 
 
+def test_known_limit_011_any_of_the_first_ten_sessions_after_an_idle_day_qualifies_alone() -> None:
+    """Known limit (decision 011, reachable in ordinary operation): after an idle day the
+    denominator is the sessions seen so far that day, so at the frozen share one flagged session
+    among the day's first ten qualifies the day alone; from the eleventh on it takes two."""
+    assert FROZEN_RULE.hold_min_share == 0.10
+    for seen, qualifies in ((10, True), (11, False)):
+        t = HoldTable(store := DictStore(), FROZEN_RULE)
+        _busy_day(t, 0)
+        _busy_day(t, 2, n=seen, flagged=1)  # day 1 has no session; the key is in the last one
+        assert (_rec(store).keys["k"].days == [20_002]) is qualifies, seen
+
+
 def test_known_limit_011_forward_dated_calls_accept_a_key_on_a_busy_agent() -> None:
     """Known limit (decision 011, reachable only by a caller that controls ``ts_unix_ms``): the
     rule trusts the envelope's timestamp forward as well as backward. Straight after a 40-session

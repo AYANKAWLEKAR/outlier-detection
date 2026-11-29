@@ -245,8 +245,10 @@ EVIDENCE_DOCS = (
 @pytest.mark.parametrize("name", EVIDENCE_DOCS)
 def test_a2_evidence_docs_follow_the_protocol_wording_rules(name: str) -> None:
     """Spec A1.5 rule 1 and the gate-claim rule, as for 008 and 011, in the A2 evidence documents
-    011 sends its readers to: a paragraph or list item that quotes a measured number names the
-    protocol by its verbatim label only, and no paragraph claims the gate is met unqualified."""
+    011 sends its readers to: a paragraph or list item that quotes a measured share or rate (a
+    decimal such as 0.95, or a percentage: what ``MEASURED`` matches) names the protocol by its
+    verbatim label only, and no paragraph claims the gate is met unqualified. Counts and days
+    ("12 days") are not matched, so those are checked by reading, not by this test."""
     text = (EVIDENCE / name).read_text()
     bad = []
     for unit in prose_units(text):
@@ -480,13 +482,16 @@ def test_011_states_the_day_and_share_rule_limits_and_their_tests() -> None:
     """Open failures 11-14: each limit is stated, every number in it comes from the code, and
     every test it cites exists in the file it names."""
     text = _flat()
-    cap = math.ceil(EngineConfig().hold_min_share * hold._DAY_SESSIONS)
+    share = EngineConfig().hold_min_share
+    cap = math.ceil(share * hold._DAY_SESSIONS)
+    alone = max(d for d in range(1, 100) if max(1, math.ceil(share * d)) == 1)
     assert (
         f"up to the {hold._DAY_SESSIONS} cap, and a day then qualifies only with {cap} flagged "
         "sessions"
     ) in text
     for needle in (
-        "the first session of the day is the whole denominator",
+        "the denominator is the sessions seen so far that day",
+        f"flagged in any one of the day's first {alone} sessions qualifies the day alone",
         "reachable in ordinary operation",
         "trusts the envelope's `ts_unix_ms` and `session_id`",
         "reachable only by a caller that controls the envelope",
@@ -506,5 +511,7 @@ def test_011_states_the_day_and_share_rule_limits_and_their_tests() -> None:
 def test_011_names_the_refreeze_among_the_choices_after_the_held_out_replay() -> None:
     text = _flat()
     log = (EVIDENCE / "EXPERIMENT-LOG.md").read_text()
-    assert "| D13 |" in log and "R15" in log
-    assert "(`EXPERIMENT-LOG.md` D13, ruling R15) at the user's instruction" in text
+    assert "| D13 |" in log
+    assert "(`EXPERIMENT-LOG.md` D13) at the user's instruction" in text
+    # "R15" is a ruling of the working ledger, which is not committed: the record cites D13 only
+    assert "ruling R15" not in text and "ruling R15" not in log

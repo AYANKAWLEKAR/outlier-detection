@@ -282,7 +282,7 @@ enumerated features and this flood (`in-pattern-evidence/README.md`):
   The results were read, are not committed and were not used. Every choice after that point is no
   longer blind to those seeds, and they are no longer unseen: any confirmation needs fresh seeds.
   Among those choices is the subject of this record: revision 3 was dropped and the pre-revision
-  candidate frozen again (`EXPERIMENT-LOG.md` D13, ruling R15) at the user's instruction, after
+  candidate frozen again (`EXPERIMENT-LOG.md` D13) at the user's instruction, after
   the seeds 1-3 results at the revision-3 constants had been read.
 - **A third revision.** The design allowed two. The user allowed a third on 2026-11-26.
 - **Lag statistic and lag reference.** Changed as described in "Adaptation lag".
@@ -322,11 +322,14 @@ enumerated features and this flood (`in-pattern-evidence/README.md`):
    period being allowed does act as a benign label.
 9. No held-out evidence exists, and seeds 1-3 are no longer unseen.
 10. The poisoning evidence is one agent, one seed, one flood of each kind.
-11. The day and share rule after a day with no session: the previous-day total is then 0, so the
-    first session of the day is the whole denominator and a key flagged in it qualifies the day
-    alone. An agent that rests at weekends has such a day every week, so this is reachable in
-    ordinary operation. Recorded by
-    `tests/core/test_hold.py::test_known_limit_011_first_session_after_an_idle_day_qualifies_its_day_alone`.
+11. The day and share rule after a day with no session: the previous-day total is then 0, so
+    the denominator is the sessions seen so far that day. At the frozen share a key flagged in
+    any one of the day's first 10 sessions qualifies the day alone, and a later session still
+    needs less than a full day's share. An agent that rests at weekends has such a day every
+    week, so this is reachable in ordinary operation. Recorded by
+    `tests/core/test_hold.py::test_known_limit_011_first_session_after_an_idle_day_qualifies_its_day_alone`
+    and
+    `tests/core/test_hold.py::test_known_limit_011_any_of_the_first_ten_sessions_after_an_idle_day_qualifies_alone`.
 12. The day and share rule trusts the envelope's `ts_unix_ms` and `session_id`. Calls dated
     forward accept a key on a busy agent: each jump of more than a day opens a day whose
     previous-day total is 0. One call dated far ahead pins the agent's daily session counter on
