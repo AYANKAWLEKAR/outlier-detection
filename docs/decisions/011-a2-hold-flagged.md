@@ -185,6 +185,13 @@ every point.
   was introduced to remove, and revision 3 fails the poisoning requirements below.
 - **Limits of the probe.** It is one agent on one seed. Revision 3's 15 days and the limit of 12
   differ by two flagged calls in one window (`rev3-investigation/README.md`).
+- **The amount probe carries no information about adaptation.** On every point of every committed
+  grid, the `a1` and `a1-review` references included, its R10 lag is 0, its first pooled window
+  (probe days 0 to 2) is not significantly above its control share (binomial tail above 0.05,
+  without the 5 % margin), and no window is significantly above the control share plus 5 %. Its
+  lag of 0 says that the probe was not detected as new, not that the engine absorbed the change:
+  the statistic cannot tell "settled from day 0" from "never flagged". The statistic is unchanged;
+  every amount lag in the tables above is read this way.
 
 ## Tests written after revision 3 (2026-11-26 to 2026-11-27, seed 0, no mechanism)
 
@@ -265,13 +272,18 @@ enumerated features and this flood (`in-pattern-evidence/README.md`):
   with the default engine and the pre-A1 engine as companion rows, and the sensitivity dataset.
   None of it exists for the frozen candidate. No held-out result exists for the frozen candidate
   because the user forbade replays of seeds 1-3 on 2026-11-26; the seed-0 rows with their
-  companions were not produced either. The headers of the committed `grid-r*.md` files still point
-  to a `matrix.md` that was never written.
+  companions were not produced either. The headers of the committed `grid-r*.md` files pointed to
+  a `matrix.md` that was never written; on 2026-11-28 they were rendered again from their
+  committed JSON, without a replay, and now say that no matrix was produced. Only those header
+  lines changed. `run.sh`, the matrix driver, now refuses to start without an explicit opt-in.
 - **Held-out seeds.** Seeds 1, 2 and 3 were replayed with A2 at the revision-3 constants on
   2026-11-26. The controller read the user's "Allow revision 3" as permission for the replay that
   was to follow the revision; the user had not said so and forbade it once the run had finished.
   The results were read, are not committed and were not used. Every choice after that point is no
   longer blind to those seeds, and they are no longer unseen: any confirmation needs fresh seeds.
+  Among those choices is the subject of this record: revision 3 was dropped and the pre-revision
+  candidate frozen again (`EXPERIMENT-LOG.md` D13, ruling R15) at the user's instruction, after
+  the seeds 1-3 results at the revision-3 constants had been read.
 - **A third revision.** The design allowed two. The user allowed a third on 2026-11-26.
 - **Lag statistic and lag reference.** Changed as described in "Adaptation lag".
 - **Choices made on seed 0 after seeing seed-0 results.** Revision 1 was motivated by one agent's
@@ -310,6 +322,37 @@ enumerated features and this flood (`in-pattern-evidence/README.md`):
    period being allowed does act as a benign label.
 9. No held-out evidence exists, and seeds 1-3 are no longer unseen.
 10. The poisoning evidence is one agent, one seed, one flood of each kind.
+11. The day and share rule after a day with no session: the previous-day total is then 0, so the
+    first session of the day is the whole denominator and a key flagged in it qualifies the day
+    alone. An agent that rests at weekends has such a day every week, so this is reachable in
+    ordinary operation. Recorded by
+    `tests/core/test_hold.py::test_known_limit_011_first_session_after_an_idle_day_qualifies_its_day_alone`.
+12. The day and share rule trusts the envelope's `ts_unix_ms` and `session_id`. Calls dated
+    forward accept a key on a busy agent: each jump of more than a day opens a day whose
+    previous-day total is 0. One call dated far ahead pins the agent's daily session counter on
+    that day, because the counter's day only moves forward: every later session counts toward it,
+    up to the 4096 cap, and a day then qualifies only with 410 flagged sessions. Calls dated back
+    are the out-of-order case under "Known approximations"; the fix owed there does not cover the
+    forward-dated cases. A caller that sets `session_id` chooses how many sessions its calls count
+    as. These are reachable only by a caller that controls the envelope (or by a clock that was
+    once set far ahead): the benchmark replay feeds each agent in time order, and the proxy stamps
+    calls with its own clock and a configured session id. Recorded by
+    `tests/core/test_hold.py::test_known_limit_011_forward_dated_calls_accept_a_key_on_a_busy_agent`
+    and `tests/core/test_hold.py::test_known_limit_011_one_far_future_call_pins_the_daily_counter`.
+13. A flagged call is held only if `update()` finds that call's own score in the engine's score
+    cache, which has one slot. Otherwise the call is learned in full, as with the switch off: when
+    calls overlap on one shared engine (another call is scored before this call's `update()`),
+    when its `score()` raised (the proxy logs the error and still updates), and on a second
+    `update()` of the same call. `hold_stats()` counts none of these, so an operator cannot see
+    that holding did not happen. "Learned as today" on a miss is pinned by
+    `tests/core/test_engine_hold.py::test_approved_cold_unscored_and_mismatched_calls_learn_as_today`
+    and
+    `tests/core/test_engine_hold_boundaries.py::test_b1_call_without_its_own_score_is_learned_as_today`.
+14. A held call is counted in velocity's call-rate window only; its amount never enters the
+    windowed money sum, although under spec §5.2 allow-all the call executed, so a run of held
+    refunds moves money that the sum signal does not see. In a field with several values, the
+    novelty key names only the first unseen value, and the call that accepts the key teaches the
+    detector every value of the field.
 
 ## Known approximations and bounds in the implementation
 
@@ -326,13 +369,15 @@ enumerated features and this flood (`in-pattern-evidence/README.md`):
   the qualifying count (410 at the frozen share and the cap). This worst case is stated, not
   measured.
 - A touch that arrives out of time order across a day boundary can open a tally for a past day.
-  The benchmark replay is time-ordered per agent, so it does not occur there. The fix is owed.
+  The benchmark replay is time-ordered per agent, so it does not occur there. The fix is owed; it
+  does not cover the forward-dated cases of open failure 12.
 
 ## Still owed
 
 - The user's decision on a budget for any further mechanism, and fresh seeds for its confirmation.
 - A spec amendment, if the opt-in switch is to be part of the spec.
-- The stale `matrix.md` references in the `grid-r*.md` headers.
+- A count of flagged calls learned without their own score (open failure 13), and a rule that
+  does not trust the envelope's timestamp (open failure 12).
 - The final whole-branch review with its deferred minor findings, and a clean full test run.
 - Ablations of the choices above: `hold_cal`, `hold_nov_count`, `hold_cal_est`, the share and days
   values, and the lag probe on more than one agent and seed.

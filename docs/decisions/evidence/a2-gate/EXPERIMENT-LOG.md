@@ -1,10 +1,11 @@
 # Amendment A2 experiment log: every benchmark, every decision, what held and what failed
 
-Status on 2026-11-27: **A2 is opt-in and off by default. No candidate met every gate.** Both revision-3 failures
-are now pinned by tests (section 8); no mechanism has been added since revision 3. This log is
-the index for debugging; each row names the file that holds the full numbers. Seed 0 is the selection
-seed. Gate numbers are under "spec §5.2 allow-all" unless a row says "oracle-reviewer approval loop
-(labels act as a perfect human reviewer → optimistic)". Nothing here is a gate result table.
+Status on 2026-11-28: **A2 is opt-in and off by default. No candidate met every requirement.**
+Both revision-3 failures are now pinned by tests (section 8); no mechanism has been added since
+revision 3. This log is the index for debugging; each row names the file that holds the full
+numbers. Seed 0 is the selection seed. Gate numbers are under "spec §5.2 allow-all" unless a row
+says "oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)".
+Nothing here is a gate result table.
 
 ## 1. Where things are
 
@@ -33,7 +34,7 @@ benign FPR ≤ 2 %. Lag = days until the probe stops being flagged (statistic R1
 | A1 engine, default (`learn_flagged` all) | not met | 0.14 % | 0.16 (novel_target) | 0 / 0 / 0 (thresholds saturated near 0.9999) | `grid-r0.json`, point `a1` |
 | A1 engine under the oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic): the lag reference | met | 0.58 % | 1.00 | 0 / 0 / 9 | `grid-r2.json`, point `a1-review` |
 | r0 best, `hold-skip-w500-s3-d2` | not met (exfil 15/19) | 1.80 % | 0.79 (exfil_volume) | 1 / 0 / 9 | `grid-r0.json` |
-| r1, warm 500 + share (32 points) | not met (benign FPR 4.85-10.5 %) | 4.85-10.5 % | ≥ 0.94 | 1-3 / 0 / 4-21 | `grid-r1.json` |
+| r1, warm 500 + share (16 of the 32 points) | not met (benign FPR 4.85-10.5 %) | 4.85-10.5 % | ≥ 0.94 | 1-3 / 0 / 6-21 | `grid-r1.json` |
 | r1, warm 2000 + share | not met (exfil 15/19, novel 0.74-0.78) | 0.30-1.36 % | 0.74 | — | `grid-r1.json` |
 | r2 `hold-theta-w500-s3-d2-m05-nid` | met | 0.54 % | 0.939 (novel_target 46/49) | 1 / 0 / 18 | `grid-r2.json` |
 | r2 `hold-theta-w500-s3-d3-m10-nid` (**frozen candidate**) | met | 1.41 % | 0.959 (novel_target 47/49) | 3 / 0 / 21 (not recovered) | `grid-r2.json` |
@@ -54,26 +55,27 @@ the call-rate limit together with the criterion.
 | legitimate flood, `once` | 0.997 | 38 | 6 | 12 |
 | legitimate flood, `all` (revision 3) | 0.9999 | 38 | 4 | 10 |
 
-The frozen candidate was not run through these tests at its own share and days values; the `once`
-rows use share 0.05 and 2 days. It is not claimed to be poisoning-safe.
+The frozen candidate was not run through these exploratory tests at its own share and days values
+here; the `once` rows use share 0.05 and 2 days. See section 8 for the frozen candidate in the
+test pass. It is not claimed to be poisoning-safe.
 
 ## 4. Decisions, in order, and how each turned out
 
 | id | date | decision | made before or after the results it affects | outcome |
 |---|---|---|---|---|
-| D1 | 2026-11-16 | Approach C: hold what the engine flags; learn a pattern only after it recurs across sessions and days; calibrator takes one sample per (session, key) | before | **partly held**: exfil, prerequisite and novel-target recall recover on seed 0; recurring attacks get accepted (D4), adaptation lag unmet |
+| D1 | 2026-11-12 (design approved 2026-11-16) | Approach C: hold what the engine flags; learn a pattern only after it recurs across sessions and days; calibrator takes one sample per (session, key) | before | **partly held**: exfil, prerequisite and novel-target recall recover on seed 0; recurring attacks get accepted (D4), adaptation lag unmet |
 | D2 | 2026-11-16 | Adaptation-lag limit: at most 3 days | before | **never met** by any hold point |
 | D3 | 2026-11-24 | Lag statistic R8 (pooled 3-day window against a matched control; attack sessions excluded; call-rate ids = copies only) | before any A2 result | held: removed day-level noise |
 | D4 | 2026-11-25 | Revision 1: `hold_min_share` (a day counts only if the key is flagged in a share of the agent's sessions) | after grid r0; motivated by one agent's 22 recurring exfil attacks | **partly held**: exfil 19/19; caused benign FPR 5-10 % until D8 |
 | D5 | 2026-11-25 | Lag statistic R10 (binomial test per window) | **after** grid r0 results | held as a noise fix; disclosed; both statistics stored |
-| D6 | 2026-11-25 | Keep seeds 1-3 unreplayed until constants are committed | before | **broken on 2026-11-26** (see D12) |
-| D7 | 2026-11-25 | User: lag reference = default engine under the reviewer loop (limit = its lag + 3 → 12 days for call rate) | **after** grids r0 and r1 | the reference change alone made no point eligible (`grid-r*-reviewref`) |
-| D8 | 2026-11-25 | Revision 2: `hold_nov_count="id"` (a held first sighting of an identifier counts in the field's new-value rate; value not learned) | after grid r1; `id` vs `all` chosen on seed 0 | **held for the criterion**: benign FPR 6.5 % → 0.5 %, criterion met at 8 points; lag still unmet |
+| D6 | 2026-11-25 | Keep seeds 1-3 unreplayed until constants are committed | before | **superseded**: seeds 1-3 were replayed on 2026-11-26 without the user's word (see D12) |
+| D7 | 2026-11-25 | User: lag reference = default engine under the oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic) (limit = its lag + 3 → 12 days for call rate) | **after** grids r0 and r1 | the reference change alone made no point eligible (`grid-r*-reviewref`) |
+| D8 | 2026-11-25 | Revision 2: `hold_nov_count="id"` (a held first sighting of an identifier counts in the field's new-value rate; value not learned) | after grid r1; `id` vs `all` chosen on seed 0 | **held for the criterion**: benign FPR 4.89 % → 0.54 % for the point revision 3 was built on (r1 `hold-theta-w500-s3-d2-m05` → r2 `…-nid`), 7.33 % → 1.41 % at the frozen setting (r1 `hold-theta-w500-s3-d3-m10` → r2 `…-nid`); criterion met at 8 points; lag still unmet |
 | D9 | 2026-11-26 | User: allow a third revision (beyond the two-change budget) | after grid r2 | — |
 | D10 | 2026-11-26 | Revision 3: `hold_cal_est="all"` (every accepted call feeds the threshold) | after grid r2; from seed-0 probe diagnostics | **failed twice**: lag 15 against 12; poisoning tests saturate the threshold at 0.9999 and move attacks out of the block band. It also removes D1's one-sample-per-burst rule, which the design had added "to keep θ off 0.999" |
 | D11 | 2026-11-26 | Grid r3 pruned to 16 points (rule stated before the run) | before the r3 run | no effect on the outcome |
 | D12 | 2026-11-26 | Controller replayed seeds 1-3 with A2 at the revision-3 constants, reading D9 as permission | — | **error**: the user had not authorised it and then forbade it. Results read, not committed, not used. Seeds 1-3 are no longer unseen |
-| D13 | 2026-11-26 | Revision 3 not retained; pre-revision candidate frozen again (`77eab26`) | after the investigation | current state |
+| D13 | 2026-11-26 | Revision 3 not retained; pre-revision candidate frozen again (`77eab26`), at the user's instruction (ruling R15) | after the investigation, and after seeds 1-3 at the revision-3 constants had been read (D12): not blind to them | current state |
 | D14 | 2026-11-26 | User: stop tuning; switch to test-first; no new mechanism without an approved budget; do not run seeds 1-3 | — | in force |
 | D15 | 2026-11-26 | User approved the poisoning and acceptance-scope requirements P1-P4 (`tdd-plan.md`) and the writing of tests | after the revision-3 poisoning results, before any test of the frozen candidate | **in force**; P4 conflicts with the design's cold-start rule and P1 covers attacks inside an accepted pattern (section 6, items 8 and 9): both decided on 2026-11-27 (D19, D20) |
 | D16 | 2026-11-26 | Adaptation test uses the unchanged protocol and the seed-0 limits 3 / 3 / 12 days; the reference delays 0 / 0 / 9 are pinned by a test | from the user's brief, before the test ran | **held**: reference reproduced; all three candidates red on call rate |
@@ -108,11 +110,16 @@ acceptance (no lag gain, recall down); marking a held identifier as seen (reject
 ## 6. Open failures of the frozen candidate
 
 1. Adaptation: the call-rate probe does not recover within 21 days (limit 12).
-2. Poisoning: accepted volume raises the threshold under `once` too (0.992-0.997 in the tests).
+2. Poisoning: accepted volume raises the threshold under `once` too: 0.985 / 0.994 for the frozen
+   candidate under the attacker / legitimate flood (section 8, days 28+); 0.992-0.997 at the
+   revision-2 setting (share 0.05, 2 days) in the exploratory runs (section 3).
 3. Acceptance generalises across targets and amounts for call-rate and call-order keys; a call is
-   learned on its top key alone; 690 attack calls were learned as accepted on seed 0.
+   learned on its top key alone. At the revision-3 setting 690 attack calls were learned as
+   accepted on seed 0 (`rev3-investigation/README.md`, section 4); the count was not measured for
+   the frozen candidate.
 4. Acceptance never expires.
-5. No trusted signal separates persistent malicious repetition from legitimate drift under allow-all.
+5. No trusted signal separates persistent malicious repetition from legitimate drift under spec
+   §5.2 allow-all.
 6. Held-out evidence does not exist for the frozen candidate, and seeds 1-3 are no longer unseen.
 7. Attacker flood (test T1): one slow-drift attack falls from block to the allow band (call-order
    hits 0.998 to 0.467) and one velocity-burst attack from block to the approval band (fused 1.0 to
@@ -137,6 +144,10 @@ acceptance (no lag gain, recall down); marking a held identifier as seen (reject
 12. Listed routes with side effects now shown by tests: one held call satisfies later
     prerequisites, so the rest of its session can be learned; held calls with new keys can evict an
     accepted key; held-only sessions inflate the daily-share denominator.
+13. Further limits recorded in decision 011 ("Open failures of the frozen candidate", items 11 to
+    14): the day and share rule after an idle day and its trust in the envelope's timestamp and
+    session id; a flagged call learned in full when `update()` finds no score of its own; a held
+    call's amount outside velocity's windowed sum; multi-valued fields.
 
 ## 7. Verification state
 

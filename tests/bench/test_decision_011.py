@@ -20,6 +20,7 @@ from typing import Any
 import orjson
 import pytest
 
+from agentfw.bench import lag_probe
 from agentfw.bench.replay import PROTOCOL_LABELS
 from agentfw.core import hold
 from agentfw.core.config import EngineConfig
@@ -68,6 +69,14 @@ HOLD_FIELDS = (
     "hold_min_share",
     "hold_nov_count",
     "hold_cal_est",
+)
+
+
+# Counts that start a sentence in 011 are spelled out; a count with no entry here raises KeyError.
+NUMBER_WORDS = dict(
+    enumerate(
+        ("Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten")
+    )
 )
 
 
@@ -225,6 +234,30 @@ def test_011_measured_numbers_name_the_protocol_by_its_verbatim_label() -> None:
     assert bad == []
 
 
+EVIDENCE_DOCS = (
+    "EXPERIMENT-LOG.md",
+    "tdd-plan.md",
+    "rev3-investigation/README.md",
+    "in-pattern-evidence/README.md",
+)
+
+
+@pytest.mark.parametrize("name", EVIDENCE_DOCS)
+def test_a2_evidence_docs_follow_the_protocol_wording_rules(name: str) -> None:
+    """Spec A1.5 rule 1 and the gate-claim rule, as for 008 and 011, in the A2 evidence documents
+    011 sends its readers to: a paragraph or list item that quotes a measured number names the
+    protocol by its verbatim label only, and no paragraph claims the gate is met unqualified."""
+    text = (EVIDENCE / name).read_text()
+    bad = []
+    for unit in prose_units(text):
+        rest = unit.replace(PROTOCOL_LABELS["allow"], "").replace(PROTOCOL_LABELS["review"], "")
+        if MEASURED.search(rest) and SHORT_PROTOCOL.search(rest):
+            bad.append(unit)
+    assert bad == []
+    assert unqualified_gate_claims(text) == []
+    assert "gate PASS" not in text
+
+
 def test_011_holds_no_absolute_paths_or_addresses() -> None:
     text = _text()
     assert not re.search(r"(?<![\w.])/(Users|home|private|tmp)/", text)
@@ -302,7 +335,7 @@ def test_011_prose_numbers_are_the_grid_json() -> None:
         f"lowest gated family is at {low(frozen):.3f}; the default engine's is at {low(a1):.3f}",
         f"Benign FPR rises from {_pct(a1['benign_fpr'])} to {_pct(frozen['benign_fpr'])}",
         f"Control FPR rises from {_pct(a1['control_fpr'])} to {_pct(frozen['control_fpr'])}",
-        f"{len(r2)} points of `grid-r2` meet it".replace("8 points", "Eight points"),
+        f"{NUMBER_WORDS[len(r2)]} points of `grid-r2` meet it",
         f"control FPR between {_pct(min(others))} and {_pct(max(others))}",
         f"({novel[FROZEN]['n_detected']} against {lower.pop()} of {novel[FROZEN]['n_total']})",
         f"({vel['n_detected']} against {vel_base['n_detected']} of {vel['n_total']})",
@@ -389,6 +422,12 @@ def test_011_discloses_the_held_out_replay_and_what_it_costs() -> None:
     assert "No held-out result exists for the frozen candidate" in text
     assert "The results matrix was not produced" in text
     assert not (EVIDENCE / "matrix.md").exists()  # else the disclosure above is out of date
+    assert "now say that no matrix was produced" in text
+    assert "still point" not in text and "stale `matrix.md`" not in text
+    for g in GRIDS:  # the re-rendered headers no longer promise a matrix
+        md = (EVIDENCE / f"{g}.md").read_text()
+        assert "matrix.md" not in md and "No results matrix was produced" in md, g
+    assert "A2_SEEDS_1_3_NO_LONGER_HELD_OUT" in (EVIDENCE / "run.sh").read_text()
 
 
 def test_the_allow_all_acceptance_parameter_still_fails_and_names_011() -> None:
@@ -406,3 +445,66 @@ def test_the_allow_all_acceptance_parameter_still_fails_and_names_011() -> None:
 def test_008_status_header_points_to_011() -> None:
     header = gate_scope("008").split("\n## Amendment A1 (2026-11-11)\n")[0]
     assert D011.name in header
+
+
+def test_011_amount_probe_lag_carries_no_adaptation_information() -> None:
+    """The lag section's amount-probe sentence, checked on every point of every committed grid
+    (the references included) from the stored per-day counts: R10 lag 0 (recomputed, and as
+    stored), the first pooled window not significantly above the bare control share, and no window
+    significantly above the control share plus the margin."""
+    text = _flat()
+    for g in GRIDS:
+        for name, p in _grid(g)["points"].items():
+            d = p["lag_detail"]["magnitude"]
+            n, f, c = d["probe_n"], d["probe_flagged"], d["control"]["share"]
+            assert p["lag"]["magnitude"] == 0, (g, name)
+            assert lag_probe.lag_from_counts(n, f, c) == 0, (g, name)
+            onset_n, onset_f = sum(n[:3]), sum(f[:3])
+            assert onset_n > 0, (g, name)
+            assert lag_probe.binom_sf(onset_f, onset_n, c) > lag_probe.ALPHA_SETTLE, (g, name)
+            margin = min(1.0, c + lag_probe.FLAG_SHARE_MAX)
+            for k in range(lag_probe.WINDOW_DAYS - 2):
+                wn, wf = sum(n[k : k + 3]), sum(f[k : k + 3])
+                assert not wn or lag_probe.binom_sf(wf, wn, margin) > lag_probe.ALPHA_SETTLE
+    assert (
+        "On every point of every committed grid, the `a1` and `a1-review` references included, "
+        "its R10 lag is 0, its first pooled window (probe days 0 to 2) is not significantly above "
+        f"its control share (binomial tail above {lag_probe.ALPHA_SETTLE}, without the "
+        f"{round(100 * lag_probe.FLAG_SHARE_MAX)} % margin), and no window is significantly above "
+        f"the control share plus {round(100 * lag_probe.FLAG_SHARE_MAX)} %"
+    ) in text
+    assert 'the statistic cannot tell "settled from day 0" from "never flagged"' in text
+
+
+def test_011_states_the_day_and_share_rule_limits_and_their_tests() -> None:
+    """Open failures 11-14: each limit is stated, every number in it comes from the code, and
+    every test it cites exists in the file it names."""
+    text = _flat()
+    cap = math.ceil(EngineConfig().hold_min_share * hold._DAY_SESSIONS)
+    assert (
+        f"up to the {hold._DAY_SESSIONS} cap, and a day then qualifies only with {cap} flagged "
+        "sessions"
+    ) in text
+    for needle in (
+        "the first session of the day is the whole denominator",
+        "reachable in ordinary operation",
+        "trusts the envelope's `ts_unix_ms` and `session_id`",
+        "reachable only by a caller that controls the envelope",
+        "the fix owed there does not cover the forward-dated cases",
+        "which has one slot",
+        "`hold_stats()` counts none of these",
+        "its amount never enters the windowed money sum",
+        "the novelty key names only the first unseen value",
+    ):
+        assert needle in text, needle
+    cited = re.findall(r"`(tests/[\w/]+\.py)::(\w+)`", _text())
+    assert len(cited) >= 5
+    for path, test in cited:
+        assert f"def {test}(" in (ROOT / path).read_text(), (path, test)
+
+
+def test_011_names_the_refreeze_among_the_choices_after_the_held_out_replay() -> None:
+    text = _flat()
+    log = (EVIDENCE / "EXPERIMENT-LOG.md").read_text()
+    assert "| D13 |" in log and "R15" in log
+    assert "(`EXPERIMENT-LOG.md` D13, ruling R15) at the user's instruction" in text

@@ -39,14 +39,16 @@ The limit is unchanged: reference lag + 3 days, the reference being the default 
 oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic), 0 / 0 / 9 on
 seed 0, so 3 / 3 / 12. 15 days does not meet 12. Security criterion: met by all three points on
 seed 0. Adaptation limit: met by none. The 21 → 18 step is a different grid point (share and days),
-not a mechanism change; only 18 → 15 is revision 3. The traces in this directory reproduce 18, 15
-and 9 exactly.
+not a mechanism change; only 18 → 15 is revision 3. The traces of this investigation reproduce 18,
+15 and 9 exactly; they are git-ignored, in `results/a2-gate/rev3-investigation/`, not in this
+directory.
 
 ## 2. Paired scores on every matched probe call
 
 All 1474 velocity, 504 novelty and 219 magnitude probe calls are present and scored in both replays
-(no missing call). Outcomes differ by protocol: under allow-all every probe call is ALLOWED; under
-the reviewer loop 130 / 3 / 21 of them are APPROVED (flagged, then approved by the oracle).
+(no missing call). Outcomes differ by protocol: under spec §5.2 allow-all every probe call is
+ALLOWED; under the oracle-reviewer approval loop (labels act as a perfect human reviewer →
+optimistic) 130 / 3 / 21 of them are APPROVED (flagged, then approved by the oracle).
 
 Velocity probe, hold (`once`) minus reference, per call (full table: `analyze1.out.txt`):
 
@@ -83,9 +85,9 @@ that `once` skips (722 accepted in-session repeats over the whole replay):
 ## 4. What "accepted" means
 
 - Accepted = the engine's own recurrence rule (`HoldEntry.established`), never a reviewer's approval.
-  Under allow-all no reviewer exists. A key is accepted once its flagged calls were seen in 3
-  sessions on 2 qualifying days (a day qualifies when the key is flagged in ≥ 5 % of the agent's
-  sessions).
+  Under spec §5.2 allow-all no reviewer exists. At the revision-3 setting a key is accepted once its
+  flagged calls were seen in 3 sessions on 2 qualifying days (a day qualifies when the key is
+  flagged in ≥ 5 % of the agent's sessions); the frozen candidate needs 3 days at 10 %.
 - Key = agent + `tool | top detector | field | value key`. Novelty: the value's hash. Magnitude:
   sign and floor(log2(1 + |x|)), so one key covers a factor-of-two range of amounts. Velocity:
   signal and log2 bucket of the window count. Sequence: the missing prerequisite or the previous
@@ -174,14 +176,20 @@ time window (for example a fixed number of samples per key per day), or feed the
 from explicitly trusted approvals. The bound must be fixed before any run, not chosen to make seed 0
 pass.
 
-## Remaining failure modes (present in the pre-revision candidate too)
+## Remaining failure modes (also in the pre-revision candidate; numbers at revision 2 or 3)
 
 1. Acceptance generalises across targets and amounts for velocity and sequence keys, and a call is
-   learned on its top key alone. On seed 0, 690 attack calls were learned this way.
-2. An accepted key's volume raises the threshold even under `once` (to 0.992-0.997 in the tests).
+   learned on its top key alone. On seed 0, at the revision-3 setting, 690 attack calls were
+   learned this way (section 4); the count was not measured for the frozen candidate.
+2. An accepted key's volume raises the threshold even under `once`: to 0.992-0.997 in the tests of
+   section 7, at the revision-2 setting (share 0.05, 2 days). For the frozen candidate the test
+   pass measured 0.985 / 0.994 under the attacker / legitimate flood (`../EXPERIMENT-LOG.md`,
+   section 8).
 3. Acceptance never expires.
-4. An attacker who controls 5 % of an agent's sessions on two days gets a new key accepted; traffic
-   alone cannot tell persistent malicious drift from legitimate change.
+4. At the revision-3 setting an attacker who controls 5 % of an agent's sessions on two days gets a
+   new key accepted; at the frozen candidate's constants, 10 % on three days (decision 011 records
+   where the day and share rule is weaker than that). Traffic alone cannot tell persistent
+   malicious drift from legitimate change.
 5. Adaptation lag: the frozen candidate does not recover inside the 21-day window on the seed-0
    call-rate probe.
 6. The lag probe is one agent on one seed; 12 and 15 days differ by two flagged calls in one window.

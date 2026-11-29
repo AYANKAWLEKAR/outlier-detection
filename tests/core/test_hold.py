@@ -381,3 +381,84 @@ def test_session_counter_bounded_and_round_trips(tmp_path: Path) -> None:
     t2 = HoldTable(after, SHARE)
     t2.observe_session("a", "next", DAY0 + DAY)
     assert _rec(after).to_dict() == rec.to_dict()
+
+
+# Known limits of the day and share rule at the frozen constants (decision 011,
+# docs/decisions/011-a2-hold-flagged.md, "Open failures of the frozen candidate"). These tests
+# pass today: they record what the rule does, not what it should do, so that a change to it is
+# seen. FROZEN_RULE is EngineConfig() unchanged (share 0.10, 3 sessions, 3 days).
+FROZEN_RULE = EngineConfig()
+
+
+def _busy_day(t: HoldTable, day: int, n: int = 40, flagged: int = 0) -> None:
+    """``n`` sessions of agent "a" on ``day``; the key "k" is flagged in the last ``flagged`` of
+    them, each counted before it is touched (as the engine does)."""
+    for s in range(n):
+        ts = DAY0 + day * DAY + s
+        t.observe_session("a", f"d{day}s{s}", ts)
+        if s >= n - flagged:
+            t.touch("a", "k", f"d{day}s{s}", ts)
+
+
+def test_known_limit_011_first_session_after_an_idle_day_qualifies_its_day_alone() -> None:
+    """Known limit (decision 011, reachable in ordinary operation): after a day with no session
+    the previous-day total is 0, so the first session of the day is the whole denominator and a
+    key flagged in it qualifies the day alone. An agent that runs 40 sessions a day, idle every
+    other day, gets a key accepted from three lone first-of-day sessions; flagged in one of its
+    40 sessions a day without idle days, the same key is never accepted."""
+    assert (FROZEN_RULE.hold_min_share, FROZEN_RULE.hold_min_sessions) == (0.10, 3)
+    assert FROZEN_RULE.hold_min_days == 3
+    idle = HoldTable(store := DictStore(), FROZEN_RULE)
+    _busy_day(idle, 0)
+    touches = []
+    for day in (2, 4, 6):  # days 1, 3 and 5 have no session
+        ts = DAY0 + day * DAY
+        idle.observe_session("a", f"d{day}first", ts)
+        touches.append(idle.touch("a", "k", f"d{day}first", ts).established)
+        _busy_day(idle, day, n=39)
+    assert touches == [False, False, True]
+    assert _rec(store).keys["k"].days == [20_002, 20_004, 20_006]
+
+    busy = HoldTable(DictStore(), FROZEN_RULE)
+    for day in range(10):
+        _busy_day(busy, day, flagged=1)
+    assert not busy.touch("a", "k", "d9s39", DAY0 + 9 * DAY + 39).established
+
+
+def test_known_limit_011_forward_dated_calls_accept_a_key_on_a_busy_agent() -> None:
+    """Known limit (decision 011, reachable only by a caller that controls ``ts_unix_ms``): the
+    rule trusts the envelope's timestamp forward as well as backward. Straight after a 40-session
+    day, three calls dated two days apart each open a new day after a gap (previous-day total 0,
+    denominator 1), so each qualifies its day alone and the key is accepted."""
+    t = HoldTable(store := DictStore(), FROZEN_RULE)
+    _busy_day(t, 0)
+    touches = []
+    for i, day in enumerate((2, 4, 6)):
+        ts = DAY0 + day * DAY
+        t.observe_session("a", f"x{i}", ts)
+        touches.append(t.touch("a", "k", f"x{i}", ts).established)
+    assert touches == [False, False, True]
+    assert _rec(store).day == 20_006  # the agent's counter now sits on the forward date
+
+
+def test_known_limit_011_one_far_future_call_pins_the_daily_counter() -> None:
+    """Known limit (decision 011, reachable only by a caller that controls ``ts_unix_ms``, or a
+    clock once set far ahead): the counter's day only moves forward, so after one envelope dated
+    far ahead every later session counts toward that one day, up to the 4096 cap, and the
+    denominator never falls back. A key flagged in 8 of an agent's 40 sessions a day, accepted
+    on day 2 without that call, is never accepted with it."""
+    far = 100_000  # days after DAY0
+    plain = HoldTable(DictStore(), FROZEN_RULE)
+    _busy_day(plain, 0, flagged=8)
+    _busy_day(plain, 1, flagged=8)
+    _busy_day(plain, 2, flagged=8)
+    assert plain.touch("a", "k", "d2s39", DAY0 + 2 * DAY + 39).established
+
+    t = HoldTable(store := DictStore(), FROZEN_RULE)
+    t.observe_session("a", "future", DAY0 + far * DAY)
+    for day in range(110):
+        _busy_day(t, day, flagged=8)
+    rec = _rec(store)
+    assert rec.day == 20_000 + far
+    assert len(rec.day_sessions) == 4096  # saturated: the share needs 410 flagged sessions
+    assert not t.touch("a", "k", "d109s39", DAY0 + 109 * DAY + 39).established

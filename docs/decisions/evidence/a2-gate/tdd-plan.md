@@ -49,8 +49,9 @@ reason) and the spec's Tier 3+ "evasion" suite, which is out of scope for Tier 1
 
 - Probe constants: start on dataset day 45, 30 % of sessions, 21-day window, the three probe shapes.
 - The recovery statistic: R8, then R10 (binomial test per pooled 3-day window against a control).
-- The lag reference: the default engine under the reviewer loop, limit = its lag + 3 days. On seed 0
-  that is 12 days for the call-rate probe. Time origin: probe day 0 = dataset day 45 = "first use".
+- The lag reference: the default engine under the oracle-reviewer approval loop (labels act as a
+  perfect human reviewer → optimistic), limit = its lag + 3 days. On seed 0 that is 12 days for the
+  call-rate probe. Time origin: probe day 0 = dataset day 45 = "first use".
 - `hold_min_share` (revision 1), `hold_nov_count` (revision 2), `hold_cal_est` (revision 3).
 - Revision 2 departs from E5: under `hold_nov_count="id"` a held call does move an identifier
   field's novelty counts.
@@ -206,7 +207,7 @@ Limitations:
 | T3, B1, B2, B4 | `tests/core/test_engine_hold_boundaries.py` | fast |
 | B3 and the route characterizations | `tests/core/test_engine_hold_routes.py` | fast |
 | B5, B6 | `tests/core/test_engine_hold_scope.py` | fast |
-| B7 | existing `tests/bench/test_a2_evidence.py::test_hold_leaves_the_reviewer_loop_bit_identical` | fast |
+| B7 | `tests/core/test_engine_hold.py::test_review_protocol_bit_identical_under_hold` (parameter `frozen-warm0`: the frozen fields with `hold_warm_n=0`, added 2026-11-28; the existing `tests/bench/test_a2_evidence.py::test_hold_leaves_the_reviewer_loop_bit_identical` replays at `hold_warm_n=500`, where no agent of its dataset is warm) | fast |
 
 A red parameter is a strict expected failure on that parameter only, marked after it was seen
 failing, with the measured numbers in its reason. A fixture precondition raises its own error type,
@@ -257,20 +258,21 @@ but sit just under it, in the approval band.
 
 ### Routes by which a held call still affects later scoring
 
-Traced in `Engine.update`'s hold branch and downstream; each has a test.
+Traced in `Engine.update`'s hold branch and downstream; each has a test. The numbers in the first
+column are the "route N" that the test docstrings in `tests/core/` cite.
 
-| route | status in the governing documents |
-|---|---|
-| velocity's current-window count | listed in the design |
-| recurrence table: counts, days, sessions, and eviction of other keys, accepted ones included | listed in the design |
-| calibrator, threshold-valued, once per (session, key) | listed in the design |
-| novelty counts of an identifier path on a held first sighting | stated departure (revision 2) |
-| daily-session denominators behind the share rule: held-only sessions count | stated in revision 1 |
-| a held call stays in later calls' prior tools: it satisfies prerequisites, so later calls in its session can be learned | listed in the design |
-| a held call's response item count is learned through the next learned call, into the tool's reference **and the pooled prior** | **in no governing document; contradicts E5's wording** |
-| a held call's identifiers count as seen in the session, so a later write using them is not an id-flow miss | **in no governing document** |
-| "once per (session, key)" remembers only a key's last 16 sessions; a returning session gives a second sample | **in no governing document** |
-| acceptance: later calls under the key are learned in full | listed in the design |
+| # | route | status in the governing documents |
+|---|---|---|
+| 1 | velocity's current-window count | listed in the design |
+| 2 | recurrence table: counts, days, sessions, and eviction of other keys, accepted ones included | listed in the design |
+| 3 | calibrator, threshold-valued, once per (session, key) | listed in the design |
+| 4 | novelty counts of an identifier path on a held first sighting | stated departure (revision 2) |
+| 5 | daily-session denominators behind the share rule: held-only sessions count | stated in revision 1 |
+| 6a | a held call stays in later calls' prior tools: it satisfies prerequisites, so later calls in its session can be learned | listed in the design |
+| 6b | a held call's response item count is learned through the next learned call, into the tool's reference **and the pooled prior** | **in no governing document; contradicts E5's wording** |
+| 6c | a held call's identifiers count as seen in the session, so a later write using them is not an id-flow miss | **in no governing document** |
+| 2/3 | "once per (session, key)" remembers only a key's last 16 sessions; a returning session gives a second sample | **in no governing document** |
+| 7 | acceptance: later calls under the key are learned in full | listed in the design |
 
 ### Decisions now needed
 

@@ -7,8 +7,10 @@ call as today; the cold-start test below pins that behaviour and is not a requir
 
 Engine unit tests on the synthetic agent of ``tests/core/hold_world.py`` under the frozen candidate.
 No label reaches the engine; outcomes are ``ALLOWED``. B7 (reviewer loop unchanged, existing E10)
-is covered by ``tests/bench/test_a2_evidence.py::test_hold_leaves_the_reviewer_loop_bit_identical``
-(frozen defaults: ``EngineConfig().replace(learn_flagged="hold")``), so no test is added here.
+is covered by ``tests/core/test_engine_hold.py::test_review_protocol_bit_identical_under_hold``,
+whose ``frozen-warm0`` parameter replays the CI dataset with the frozen fields and
+``hold_warm_n=0`` (at ``hold_warm_n=500`` no agent of that dataset is warm, so hold could not fire
+there under either protocol), so no test is added here.
 """
 
 from __future__ import annotations
@@ -188,7 +190,8 @@ def _fresh_lookup(w: World, session: str, ts: int) -> ActionEnvelope:
 def test_b5_accepted_new_value_key_does_not_accept_another_value() -> None:
     """Enforces: P3 (new requirement, approved 2026-11-26)
 
-    Should already hold: a novelty key carries its value's hash. Once a new customer's lookup is
+    Should already hold for a single-valued field: a novelty key carries its value's hash (for a
+    multi-valued field, the hash of the first unseen value only). Once a new customer's lookup is
     accepted, a lookup of another new customer is still held and its value is not learned.
     """
     w = warm_world()

@@ -157,7 +157,8 @@ repeated refunds of one charge familiar up to 8 in a session, and the attack goe
 
 **How far this goes.** Both numbers are generation constants, not properties of attackers: the 8
 follows from the flood's rule of three copies per refund (`tests/a2/poison.py`), the 13 from the
-burst length the dataset generator drew for this attack (it draws 10 to 60 copies). The margin is
+burst length the dataset generator drew for this attack: 12 copies (it draws 10 to 60), 13 refunds
+with the original. The margin is
 one refund on the first separated row. A flood with more copies per refund would cover the attack
 on this count as well, and the same analysis would then return "indistinguishable".
 

@@ -1,6 +1,7 @@
 """A2 hold mode: the routes by which a held call reaches later scores (B3 of
 ``docs/decisions/evidence/a2-gate/tdd-plan.md`` section 3, and one test per route 2, 5 and 6 of
-the route table in ``.superpowers/sdd/2026-11-24-a2-hold-flagged/task-12-report.md``).
+the numbered route table in ``tdd-plan.md`` section 6, "Routes by which a held call still affects
+later scoring").
 
 Engine unit tests on the synthetic agent of ``tests/core/hold_world.py`` under the frozen candidate
 unless a test varies one named field. No label reaches the engine; outcomes are ``ALLOWED``.

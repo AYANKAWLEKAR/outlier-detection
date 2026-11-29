@@ -254,3 +254,11 @@ pinned by a characterization test in `tests/core/test_engine_hold_routes.py`:
 
 Accepting these is a statement about scope, not about safety: none of the three was measured for
 how much an attacker could gain from it.
+
+### 4. Status of this document (added 2026-11-28)
+
+The Status line at the top is out of date: the user approved this design on 2026-11-16. The A2
+results are recorded in decision 011 (`docs/decisions/011-a2-hold-flagged.md`), not decision 010.
+The evidence list under "Spec and evidence" was not produced: no committed result on seeds 1-3,
+no results matrix under both protocols for the frozen candidate, and no sensitivity-dataset rows
+(decision 011, "Departures").
