@@ -91,7 +91,8 @@ def _probe_sessions(raws: Sequence[RawCall], labels: dict[str, Label]) -> set[st
 def control_ids(
     raws: Sequence[RawCall], labels: dict[str, Label], probes: Sequence[Probe] = PROBES
 ) -> dict[str, set[str]]:
-    """Per probe: same agent+tool benign calls from day 0 on that are not in probe sessions."""
+    """Per probe: same agent+tool benign calls from the probe start (``start_ms_of``) on that are
+    not in probe sessions."""
     start = start_ms_of(raws)
     sessions = _probe_sessions(raws, labels)
     out: dict[str, set[str]] = {}
@@ -197,7 +198,11 @@ def _tally(
 
 
 def binom_sf(k: int, n: int, p: float) -> float:
-    """``P(X >= k)`` for ``X ~ Binomial(n, p)``, exact (``math.comb``, floats)."""
+    """``P(X >= k)`` for ``X ~ Binomial(n, p)``, exact (``math.comb``, floats).
+
+    Bound: ``math.comb(n, i)`` is converted to a float, so for ``n`` from 1030 on a term with
+    ``i`` near ``n / 2`` raises ``OverflowError`` (it fails loudly, never returns a wrong value).
+    The pooled 3-day windows of the lag probe are far below that bound."""
     if k <= 0:
         return 1.0
     if k > n:
@@ -219,7 +224,12 @@ def lag_from_counts(
 ) -> int:
     """Lag (ruling R10): the smallest ``d`` from which every pooled 3-day window is settled, i.e.
     ``binom_sf(k, n, min(1, C + FLAG_SHARE_MAX)) > ALPHA_SETTLE`` (an empty window is settled);
-    ``WINDOW_DAYS`` if the last window is not settled."""
+    ``WINDOW_DAYS`` if the last window is not settled.
+
+    Only windows that fit in the probe window are tested (start days 0 to ``WINDOW_DAYS - 3``),
+    so the result is one of 0 to ``WINDOW_DAYS - 3`` (0-18) or ``WINDOW_DAYS`` (21): a probe that
+    would settle on day 19 or 20 reports 21. A probe that is never flagged above its control
+    reports 0, the same as one that settled at once; this function cannot tell the two apart."""
     p = min(1.0, control_share + FLAG_SHARE_MAX)
     lag = WINDOW_DAYS
     for d in range(WINDOW_DAYS - 3, -1, -1):

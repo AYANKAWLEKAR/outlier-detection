@@ -24,12 +24,12 @@ the agent's calibrator is warm (``n_scored >= hold_warm_n``, read before anythin
 the agent's recurrence table (``agentfw.core.hold``) under its pattern key. While that key is not
 established the call is **held**: only velocity's refused window counts it (``observe_refused``)
 and, with ``hold_cal="theta"`` (the default; ``"skip"`` is opt-in), the calibrator gets the
-threshold once per (session, key); no detector, prior, type or calibrator sample moves. Once the key
-is established the call is learned as below, except that the calibrator takes its fused score only
-on the first touch of the (session, key). ``APPROVED`` calls, unflagged calls and cold agents are
-learned as below. Under ``"hold"`` every call, whatever its outcome, flag or cache entry, is first
-counted in the agent's daily session counter (``HoldTable.observe_session``; a no-op with
-``hold_min_share=0``).
+threshold once per (session, key); no detector, prior, type or real-score calibrator sample moves.
+Once the key is established the call is learned as below, except that the calibrator takes its
+fused score only on the first touch of the (session, key). ``APPROVED`` calls, unflagged calls
+and cold agents are learned as below. Under ``"hold"`` every call, whatever its outcome, flag or
+cache entry, is first counted in the agent's daily session counter
+(``HoldTable.observe_session``; a no-op with ``hold_min_share=0``).
 
 Revision 2 (``hold_nov_count``, default ``"id"``; ``"off"`` is opt-in and nothing below happens): a
 held call whose top hit (``hold.top_hit``, the hit its pattern key is built from) is a novelty hit
@@ -46,7 +46,8 @@ Revision 3 (``hold_cal_est``, default ``"once"``: the rule above; revision 3 was
 not retained): the opt-in ``"all"`` feeds the calibrator the fused score of every call of an
 established key, as an unflagged allowed call does.
 
-Otherwise, in order:
+A call that is learned (outcome ``ALLOWED`` or ``APPROVED``, and not held under Amendment A2:
+the "as below" of the paragraphs above), in order:
 
 1. the fused score and threshold that decided ``e``: the cached ones when they are ``e``'s, else
    a fresh pure score (and the current threshold) computed *before* anything below mutates state;

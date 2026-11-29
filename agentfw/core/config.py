@@ -132,13 +132,17 @@ class EngineConfig:
     cal_censor: CalCensor = "none"
     # ... applied only once the agent's calibrator holds this many scores (shadow, then censor).
     cal_censor_min_n: int = 0
-    # Amendment A2 (hold what the engine flags), opt-in. "all" (today): every call the engine does
-    # not block is learned from. "hold": a flagged call is held back from the baseline and the
-    # calibrator until it recurs. Frozen from the seed-0 grid: the pre-registered fallback point
-    # of revision 2, hold-theta-w500-s3-d3-m10-nid (docs/decisions/evidence/a2-gate/grid-r2.md).
-    # No point met the adaptation-lag limit. hold_cal_est="all" (revision 3, a later protocol
-    # amendment) was investigated and not retained:
-    # docs/decisions/evidence/a2-gate/rev3-investigation/README.md. See docs/decisions/011.
+    # Amendment A2 (hold what the engine flags), opt-in. "all" (today): every ALLOWED or APPROVED
+    # call is learned from. "hold": a flagged ALLOWED call is held back from the detector
+    # baselines until its pattern recurs; with hold_cal="theta" the calibrator gets the threshold
+    # in place of its score. Frozen from the seed-0 grid: the pre-registered fallback point of
+    # revision 2, hold-theta-w500-s3-d3-m10-nid (docs/decisions/evidence/a2-gate/grid-r2.md).
+    # No point met both the criterion and the adaptation-lag limit on seed 0, so none was
+    # selected; these constants are the fallback rule's point. The freeze was decided after seeds
+    # 1-3 had been replayed once in error (at the revision-3 constants), so it is not blind to
+    # them. hold_cal_est="all" (revision 3, a later protocol amendment) was investigated and not
+    # retained: docs/decisions/evidence/a2-gate/rev3-investigation/README.md. See
+    # docs/decisions/011-a2-hold-flagged.md.
     learn_flagged: LearnFlagged = "all"
     # What the calibrator sees for a held call: "skip" nothing, "theta" the threshold.
     hold_cal: HoldCal = "theta"

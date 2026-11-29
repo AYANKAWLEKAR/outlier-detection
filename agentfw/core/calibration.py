@@ -76,7 +76,8 @@ class Calibrator:
 
     def observe_censored(self, agent: str, theta: float) -> None:
         """Count a call the engine blocked at ``theta`` as tail mass at ``theta`` (its fused score
-        is never learned). Used only with ``cal_censor="winsorize"`` (decision 008)."""
+        is never learned). Used with ``cal_censor="winsorize"`` (decision 008), and under Amendment
+        A2 with ``hold_cal="theta"`` for a held call (the threshold in place of its score)."""
         self._push(agent, theta)
 
     def _push(self, agent: str, fused: float) -> None:

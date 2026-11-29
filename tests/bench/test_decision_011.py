@@ -172,7 +172,35 @@ def constant_row(field: str) -> str:
 
 def test_011_is_the_only_decision_file_the_config_comment_can_mean() -> None:
     assert [p.name for p in DECISIONS.glob("011*.md")] == [D011.name]
-    assert "docs/decisions/011" in (ROOT / "agentfw/core/config.py").read_text()
+    assert f"docs/decisions/{D011.name}" in (ROOT / "agentfw/core/config.py").read_text()
+
+
+def _config_a2_comment() -> str:
+    """The comment block above ``learn_flagged`` in ``config.py``, whitespace collapsed."""
+    src = (ROOT / "agentfw/core/config.py").read_text()
+    block = src[src.index("# Amendment A2 (hold what") : src.index("learn_flagged: LearnFlagged")]
+    return " ".join(ln.strip().lstrip("#").strip() for ln in block.splitlines())
+
+
+def test_config_comment_states_what_grid_r2_shows() -> None:
+    """The comment that says where the frozen constants come from agrees with ``grid-r2.json``:
+    some hold points met the criterion, some the lag limit, none both, so none was selected; it
+    names the outcome, not the engine's decision, as what is learned; and it discloses that the
+    freeze followed the replay of seeds 1-3."""
+    g = _grid("grid-r2")
+    lim: dict[str, int] = g["lag_limit"]
+    hold_pts = [p for n, p in g["points"].items() if n.startswith("hold")]
+    crit = [p for p in hold_pts if p["passed"]]
+    lag_ok = [p for p in hold_pts if all(p["lag"][k] <= lim[k] for k in PROBES)]
+    assert crit and lag_ok and not [p for p in crit if p in lag_ok]
+    assert g["selected"] is None
+    c = _config_a2_comment()
+    assert "No point met the adaptation-lag limit" not in c
+    assert "No point met both the criterion and the adaptation-lag limit on seed 0" in c
+    assert "every ALLOWED or APPROVED call is learned from" in c
+    assert "does not block" not in c
+    assert 'with hold_cal="theta" the calibrator gets the threshold' in c
+    assert "after seeds 1-3 had been replayed once in error" in c
 
 
 def test_011_carries_both_protocol_labels_verbatim() -> None:

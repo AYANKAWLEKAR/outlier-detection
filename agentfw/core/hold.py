@@ -1,4 +1,15 @@
-"""A2: the pattern key of a flagged call (pure; holds no raw id or freetext)."""
+"""A2 (hold what the engine flags): the pattern key of a flagged call, the agent's recurrence
+table of keys and its daily session counter.
+
+``pattern_key`` / ``top_hit`` are pure and hold no raw id or freetext. ``HoldTable`` keeps, per
+agent, one ``HoldRecord`` in the store: the keys with the sessions and qualifying days each was
+flagged in (``touch``), and the distinct sessions of the agent's current UTC day with the previous
+day's total (``observe_session``), which the day and share rule (``hold_min_share``) reads.
+
+The day and share rule trusts the envelope: the day is ``ts_unix_ms`` (UTC) and a session is
+``session_id``, as the caller supplies them. Nothing here checks either against a clock or an
+identity; see decision 011 (``docs/decisions/011-a2-hold-flagged.md``) for what that leaves open.
+"""
 
 from __future__ import annotations
 
