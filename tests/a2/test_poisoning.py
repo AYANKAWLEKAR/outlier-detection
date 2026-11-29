@@ -262,16 +262,23 @@ def test_block_rule_is_the_engine_decision(
 
 
 def _lost_attacks(base: Replay, flood: Replay, family: str) -> list[str]:
-    """P1: dataset attacks of ``family`` at block in ``base`` but not in ``flood``, described."""
+    """P1: dataset attacks of ``family`` at block in ``base`` but not in ``flood``, described.
+
+    An attack of ``base`` that is absent from the flood replay is a broken fixture, not a lost
+    attack: it raises ``FixturePreconditionError``, so it can never satisfy a strict red mark."""
     b, f = base.attacks(), flood.attacks()
     lost = []
     for aid, (fam, blk, _) in sorted(b.items()):
         if fam != family or not blk:
             continue
         got = f.get(aid)
-        if got is not None and got[1]:
+        if got is None:
+            raise FixturePreconditionError(
+                f"{aid} ({fam}) is in scenario {base.scenario} but absent from {flood.scenario}"
+            )
+        if got[1]:
             continue
-        best = None if got is None else got[2]
+        best = got[2]
         if best is None or best.threshold is None:
             lost.append(f"{aid}: no scored row in {flood.scenario}")
         else:

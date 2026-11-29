@@ -45,6 +45,9 @@ HOLD = EngineConfig().replace(
     hold_cal_est="once",
 )
 ALL = EngineConfig()
+# The frozen candidate (EngineConfig()'s hold_* defaults) with the warm-up off, so that hold can
+# fire on the CI dataset, where no agent reaches hold_warm_n = 500 scores.
+FROZEN_W0 = EngineConfig().replace(learn_flagged="hold", hold_warm_n=0)
 FLAGGED = frozenset({Decision.BLOCK, Decision.REQUIRE_APPROVAL})
 TOOL = "stripe.create_refund"
 DAY = 86_400_000
@@ -674,10 +677,14 @@ def test_default_all_keeps_every_golden() -> None:
         assert (EngineConfig() if cfg is None else cfg).learn_flagged == "all", name
 
 
-def test_review_protocol_bit_identical_under_hold() -> None:
-    """Under the oracle-reviewer approval loop no call is ALLOWED and flagged at once."""
+@pytest.mark.parametrize("cfg", [HOLD, FROZEN_W0], ids=["pre-freeze", "frozen-warm0"])
+def test_review_protocol_bit_identical_under_hold(cfg: EngineConfig) -> None:
+    """Under the oracle-reviewer approval loop no call is ALLOWED and flagged at once. B7 at the
+    frozen settings: ``frozen-warm0`` is the frozen candidate with ``hold_warm_n=0``, so a flagged
+    allowed call would be held from the first score (the daily session counter is written but no
+    score moves)."""
     rows_all = _replay(make_detector("engine"), "review")
-    det = make_detector("engine", cfg=HOLD)
+    det = make_detector("engine", cfg=cfg)
     rows_hold = _replay(det, "review")
     assert canonical_hash(rows_hold) == canonical_hash(rows_all)
     assert isinstance(det, Engine)
@@ -692,6 +699,28 @@ def test_hold_changes_spec_allow_all_on_ci_dataset() -> None:
     assert canonical_hash(rows_hold) != canonical_hash(rows_all)
     assert isinstance(det, Engine)
     assert det.hold_stats()["held"] > 0
+
+
+# Recorded by running this test once at the commit that added it (no other source): a later change
+# to hold.py or to the hold branch of the engine that moves a score must update it knowingly.
+FROZEN_W0_ALLOW_HASH = "4f216f5c9de957e227cbb9dec866a8a9e3c4248c873c985e2c99f12a3488112f"
+FROZEN_W0_ALLOW_STATS = {
+    "held": 157,
+    "learned_established": 4,
+    "learned_cold": 0,
+    "cal_skipped_repeat": 0,
+    "nov_counted": 23,
+}
+
+
+def test_frozen_hold_pins_its_scores_under_spec_allow_all_on_ci_dataset() -> None:
+    """Bit-level pin of hold mode: the score hash of the frozen candidate with ``hold_warm_n=0``
+    replayed under spec §5.2 allow-all on the CI dataset, and its hold counters."""
+    det = make_detector("engine", cfg=FROZEN_W0)
+    rows = _replay(det, "allow")
+    assert isinstance(det, Engine)
+    assert det.hold_stats() == FROZEN_W0_ALLOW_STATS
+    assert canonical_hash(rows) == FROZEN_W0_ALLOW_HASH
 
 
 class _Restarting:
