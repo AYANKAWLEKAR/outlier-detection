@@ -4,6 +4,7 @@
     uv run python docs/decisions/evidence/a2-gate/grid.py merge CELLS_DIR [--revision R] [--lag-reference REF]
     uv run python docs/decisions/evidence/a2-gate/grid.py select [CELLS_DIR] [--revision R] [--lag-reference REF]
     uv run python docs/decisions/evidence/a2-gate/grid.py names [--revision R]
+    uv run python docs/decisions/evidence/a2-gate/grid.py render GRID.json
 
 Revision R0 (default): 16 hold points (``itertools.product`` order of hold_cal x hold_warm_n x
 hold_min_sessions x hold_min_days, ``learn_flagged="hold"``, ``hold_max_keys=4096``) plus the
@@ -31,7 +32,8 @@ lag-probe replay (``agentfw.bench.lag_probe.measure_detailed``). ``merge`` needs
 revision; it recomputes each lag with ``lag_from_counts`` (ruling R10) from the stored per-day
 counts and keeps the stored R8 number as ``lag_r8``. Selection rule and lag limit are fixed
 before the grid runs (see ``SELECTION_RULE`` / ``lag_limit_rule``); ``select_point`` and
-``fallback_point`` are pure functions of the merged grid.
+``fallback_point`` are pure functions of the merged grid. ``render``: rewrite ``GRID.md`` next to a
+committed ``GRID.json`` from the JSON alone (no point, no replay; the JSON is not rewritten).
 """
 
 from __future__ import annotations
@@ -300,16 +302,16 @@ def render(grid: Mapping[str, Any]) -> str:
         "",
         "This is the seed-0 selection grid for spec Amendment A2. It is not a gate result table.",
         "",
-        f"Protocol for every gate number below: {grid['protocol']}. " + replayed,
+        f"Protocol for every number below: {grid['protocol']}. " + replayed,
         "",
         f"Lag reference: `{ref}` ({grid.get('lag_reference_protocol', grid['protocol'])}).",
         "",
         "The oracle-reviewer approval loop (labels act as a perfect human reviewer \u2192 "
         "optimistic) is not replayed here, because hold mode leaves it bit-identical by "
-        "construction (a pinned test). It is reported with the gate results in `matrix.md`.",
+        "construction (a pinned test). No results matrix was produced; see "
+        "`docs/decisions/011-a2-hold-flagged.md`, Departures.",
         "",
-        "The magnitude_spike column is a selection input. Its gate cell, with its two companion "
-        "rows, is in `matrix.md`.",
+        "The magnitude_spike column is a selection input and has no gate cell.",
         "",
         "Lags are the R10 statistic (a pooled 3-day window is settled when its flagged count is not "
         "significantly above the control share plus 5 %, binomial tail > 0.05); the earlier R8 "
@@ -430,7 +432,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     s = sub.add_parser("select", parents=[rev, ref])
     s.add_argument("cells", type=Path, nargs="?")
     sub.add_parser("names", parents=[rev])
+    r = sub.add_parser("render")
+    r.add_argument("grid", type=Path)
     a = ap.parse_args(argv)
+    if a.cmd == "render":
+        a.grid.with_suffix(".md").write_text(render(orjson.loads(a.grid.read_bytes())))
+        return 0
     table = points_for(a.revision)
     if a.cmd == "point":
         if a.name not in table and a.name != REVIEW_REFERENCE:

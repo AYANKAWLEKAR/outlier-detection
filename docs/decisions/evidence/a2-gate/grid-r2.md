@@ -2,13 +2,13 @@
 
 This is the seed-0 selection grid for spec Amendment A2. It is not a gate result table.
 
-Protocol for every gate number below: spec §5.2 allow-all. Every hold point and `a1` are replayed under spec §5.2 allow-all.
+Protocol for every number below: spec §5.2 allow-all. Every hold point and `a1` are replayed under spec §5.2 allow-all.
 
 Lag reference: `a1-review` (oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)).
 
-The oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic) is not replayed here, because hold mode leaves it bit-identical by construction (a pinned test). It is reported with the gate results in `matrix.md`.
+The oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic) is not replayed here, because hold mode leaves it bit-identical by construction (a pinned test). No results matrix was produced; see `docs/decisions/011-a2-hold-flagged.md`, Departures.
 
-The magnitude_spike column is a selection input. Its gate cell, with its two companion rows, is in `matrix.md`.
+The magnitude_spike column is a selection input and has no gate cell.
 
 Lags are the R10 statistic (a pooled 3-day window is settled when its flagged count is not significantly above the control share plus 5 %, binomial tail > 0.05); the earlier R8 lags are in the JSON as `lag_r8`.
 

@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
-# Amendment A2: the held-out evidence matrix (SW1 seeds 0-3 + the sensitivity dataset).
+# Amendment A2: the evidence matrix (SW1 seeds 0-3 + the sensitivity dataset).
 #
-#   docs/decisions/evidence/a2-gate/run.sh [--force] [--cells DIR]
+#   A2_SEEDS_1_3_NO_LONGER_HELD_OUT=1 docs/decisions/evidence/a2-gate/run.sh [--force] [--cells DIR]
+#
+# The matrix was not produced (docs/decisions/011-a2-hold-flagged.md, Departures). Seeds 1-3 were
+# replayed once in error with A2 at the revision-3 constants on 2026-11-26 and are no longer held
+# out; the user forbade further replays of them. The script therefore refuses to start unless
+# A2_SEEDS_1_3_NO_LONGER_HELD_OUT=1 is set, which states that whoever runs it knows this.
 #
 # Generates the datasets that are missing under traces/ (seed 3 is new: sw1_config(3); the
 # sensitivity dataset is sw1_config(0) with magnitude_far_mult = 1.0), then runs every cell four at
@@ -11,6 +16,15 @@
 # Then merges into matrix.json / matrix.md / lag.json next to this script. MATRIX_RUN overrides the
 # "uv run python" prefix (tests use a stub).
 set -euo pipefail
+if [[ "${A2_SEEDS_1_3_NO_LONGER_HELD_OUT:-}" != 1 ]]; then
+    cat >&2 <<'MSG'
+run.sh: refusing to start. Seeds 1-3 are no longer held out: they were replayed once in error
+with A2 at the revision-3 constants on 2026-11-26, and the user forbade further replays of them.
+No results matrix was produced; see docs/decisions/011-a2-hold-flagged.md, Departures. Set
+A2_SEEDS_1_3_NO_LONGER_HELD_OUT=1 only with the user's explicit permission.
+MSG
+    exit 3
+fi
 cd "$(dirname "$0")/../../../.."
 
 export M=docs/decisions/evidence/a2-gate/measure.py

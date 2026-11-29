@@ -272,16 +272,47 @@ def test_grid_md_header_states_what_the_grid_is_and_is_not(tmp_path: Path) -> No
         "This is the seed-0 selection grid for spec Amendment A2. It is not a gate result table."
     ) in md
     assert "Every point is replayed under spec §5.2 allow-all." in md
+    assert "Protocol for every number below: spec §5.2 allow-all." in md
     assert (
         "The oracle-reviewer approval loop (labels act as a perfect human reviewer "
         "\u2192 optimistic) is not replayed here, because hold mode leaves it bit-identical "
-        "by construction (a pinned test). It is reported with the gate results in `matrix.md`."
+        "by construction (a pinned test). No results matrix was produced; see "
+        "`docs/decisions/011-a2-hold-flagged.md`, Departures."
     ) in md
-    assert (
-        "The magnitude_spike column is a selection input. Its gate cell, with its two companion "
-        "rows, is in `matrix.md`."
-    ) in md
+    assert "The magnitude_spike column is a selection input and has no gate cell." in md
+    assert "matrix.md" not in md
+    assert "gate number" not in md
     assert "gate PASS" not in md
+
+
+@pytest.mark.parametrize("name", sorted(p.stem for p in EVIDENCE.glob("grid-r*.json")))
+def test_committed_grid_md_is_the_rendering_of_its_json(name: str) -> None:
+    """Each committed ``grid-r*.md`` is ``grid.py render`` of its committed JSON, so the header
+    stays what ``render`` prints and no table row drifts from the data."""
+    grid = orjson.loads((EVIDENCE / f"{name}.json").read_bytes())
+    assert G.render(grid) == (EVIDENCE / f"{name}.md").read_text()
+
+
+def test_grid_render_subcommand_rewrites_the_md_from_a_json_without_replaying(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``grid.py render GRID.json`` writes GRID.md next to the JSON from the JSON alone: no point
+    and no replay runs, and the JSON is not rewritten."""
+    _write_points(tmp_path / "cells", _full_points())
+    G.merge(tmp_path / "cells", tmp_path / "out")
+    js, md = tmp_path / "out/grid-r0.json", tmp_path / "out/grid-r0.md"
+    before = js.read_bytes()
+    md.write_text("stale")
+
+    def no_replay(*args: object, **kwargs: object) -> None:
+        raise AssertionError("render replayed something")
+
+    monkeypatch.setattr(G, "point", no_replay)
+    monkeypatch.setattr(G, "replay_detector", no_replay)
+    monkeypatch.setattr(G, "measure_detailed", no_replay)
+    assert G.main(["render", str(js)]) == 0
+    assert md.read_text() == G.render(orjson.loads(before))
+    assert js.read_bytes() == before
 
 
 def test_fallback_skips_a_null_benign_fpr() -> None:
@@ -791,8 +822,12 @@ def test_matrix_covers_seeds_0_to_3_and_the_sensitivity_dataset() -> None:
         ("sens", 0): "sw1-sens-seed0",
     } == M.DATASETS
     assert M.ROLE[0] == "selection seed"
-    held = "held out (replayed with A2 only after the constants were committed)"
+    held = (
+        "no longer held out (replayed once in error with A2 at the revision-3 constants on "
+        "2026-11-26; no longer unseen)"
+    )
     assert [M.ROLE[s] for s in (1, 2, 3)] == [held] * 3
+    assert "only after the constants were committed" not in (EVIDENCE / "measure.py").read_text()
     assert set(M.LAG_PROBES) == {"a2", "a1", "a1-review"} and M.LAG_REFERENCE == "a1-review"
     assert M.LAG_PROBES["a1-review"] == ("a1", "review")
 
@@ -1042,8 +1077,15 @@ def test_md_shows_both_seeds_in_every_four_seed_table(
     md = M.render(m)
     assert "## SW1 seed 0: selection seed" in md
     assert (
-        "## SW1 seed 1: held out (replayed with A2 only after the constants were committed)" in md
-    )
+        "## SW1 seed 1: no longer held out (replayed once in error with A2 at the revision-3 "
+        "constants on 2026-11-26; no longer unseen)"
+    ) in md
+    assert (
+        "Seeds 1, 2 and 3 are no longer held out: they were replayed once in error with A2 at the "
+        "revision-3 constants on 2026-11-26, before the current constants were frozen, so those "
+        "constants are not blind to them (`docs/decisions/011-a2-hold-flagged.md`, Departures)."
+    ) in md
+    assert "only after the constants were committed" not in md
     assert [_cols(ln)[0] for ln in _section(md, "Adaptation lag")[2:]] == ["0", "1"]
     assert {_cols(ln)[0] for ln in _section(md, "Every cell")[2:]} >= {
         "sw1 seed 0",
@@ -1130,7 +1172,12 @@ exit 0
 """
 
 
-def _run_sh(tmp_path: Path, *flags: str, have: tuple[str, ...] = ()) -> list[str]:
+OPT_IN = "A2_SEEDS_1_3_NO_LONGER_HELD_OUT"
+
+
+def _run_sh(
+    tmp_path: Path, *flags: str, have: tuple[str, ...] = (), opt_in: bool = True
+) -> list[str]:
     here = tmp_path / "docs/decisions/evidence/a2-gate"
     here.mkdir(parents=True, exist_ok=True)
     shutil.copy(EVIDENCE / "run.sh", here / "run.sh")
@@ -1142,8 +1189,25 @@ def _run_sh(tmp_path: Path, *flags: str, have: tuple[str, ...] = ()) -> list[str
     log = tmp_path / "log"
     log.write_text("")
     env = {**os.environ, "MATRIX_RUN": str(stub), "STUB_LOG": str(log)}
+    env.pop(OPT_IN, None)
+    if opt_in:
+        env[OPT_IN] = "1"
     subprocess.run(["bash", str(here / "run.sh"), *flags], env=env, check=True, capture_output=True)
     return log.read_text().splitlines()
+
+
+def test_run_sh_refuses_without_the_opt_in_and_says_why(tmp_path: Path) -> None:
+    """Seeds 1-3 are no longer held out (decision 011): without the explicit opt-in run.sh
+    generates nothing, replays nothing and creates no directory, and says why."""
+    with pytest.raises(subprocess.CalledProcessError) as err:
+        _run_sh(tmp_path, opt_in=False)
+    assert err.value.returncode == 3
+    assert (tmp_path / "log").read_text() == ""  # the stub never ran
+    assert not (tmp_path / "traces").exists() and not (tmp_path / "results").exists()
+    msg = err.value.stderr.decode()
+    assert OPT_IN in msg and "011-a2-hold-flagged.md" in msg and "no longer held out" in msg
+    header = (EVIDENCE / "run.sh").read_text().split("set -euo pipefail")[0]
+    assert "The matrix was not produced" in header and OPT_IN in header
 
 
 ALL_DATASETS = ("sw1-seed0", "sw1-seed1", "sw1-seed2", "sw1-seed3", "sw1-sens-seed0")

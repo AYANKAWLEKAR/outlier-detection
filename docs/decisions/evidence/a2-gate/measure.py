@@ -1,4 +1,7 @@
-"""Amendment A2's held-out evidence matrix: SW1 seeds 0-3 and the sensitivity dataset (run.sh).
+"""Amendment A2's evidence matrix: SW1 seeds 0-3 and the sensitivity dataset (run.sh).
+
+The matrix was not produced, and seeds 1-3 are no longer held out (``run.sh`` refuses to start
+without an explicit opt-in; see ``docs/decisions/011-a2-hold-flagged.md``, Departures).
 
     uv run python docs/decisions/evidence/a2-gate/measure.py gen SEED OUT_DIR [FAR_MULT]
     uv run python docs/decisions/evidence/a2-gate/measure.py cell TRACES_DIR ENGINE PROTOCOL OUT.json
@@ -100,12 +103,11 @@ PROBES: tuple[str, ...] = tuple(GRID.PROBES)
 SEEDS = (0, 1, 2, 3)
 DATASETS = {("sw1", s): f"sw1-seed{s}" for s in SEEDS}
 DATASETS[("sens", 0)] = "sw1-sens-seed0"
-ROLE = {
-    0: "selection seed",
-    1: "held out (replayed with A2 only after the constants were committed)",
-    2: "held out (replayed with A2 only after the constants were committed)",
-    3: "held out (replayed with A2 only after the constants were committed)",
-}
+_NO_LONGER_HELD_OUT = (
+    "no longer held out (replayed once in error with A2 at the revision-3 constants on "
+    "2026-11-26; no longer unseen)"
+)
+ROLE = {0: "selection seed", 1: _NO_LONGER_HELD_OUT, 2: _NO_LONGER_HELD_OUT, 3: _NO_LONGER_HELD_OUT}
 LAG_REFERENCE_NOTE = (
     "The lag reference was changed by the user on 2026-11-25 from the allow-all `a1` engine to "
     "the reviewer-loop engine (`a1-review`), after the revision 0 and 1 grid results."
@@ -568,7 +570,9 @@ def render(m: dict[str, Any]) -> str:
         "# Amendment A2 evidence matrix: SW1 seeds 0-3 under both protocols",
         "",
         "Seed 0 is the selection seed (the A2 constants were chosen on it). Seeds 1, 2 and 3 are "
-        "held out (replayed with A2 only after the constants were committed). The sensitivity "
+        "no longer held out: they were replayed once in error with A2 at the revision-3 constants "
+        "on 2026-11-26, before the current constants were frozen, so those constants are not "
+        "blind to them (`docs/decisions/011-a2-hold-flagged.md`, Departures). The sensitivity "
         "dataset is `sw1_config(0)` with `magnitude_far_mult = 1.0` and is shown only as the "
         "companion of the magnitude cell.",
         "",
