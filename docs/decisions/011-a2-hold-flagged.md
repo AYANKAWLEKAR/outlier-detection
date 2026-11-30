@@ -7,6 +7,10 @@ default-off, without claiming the fallback is poisoning-safe". All measurements 
 the selection seed. No held-out result exists for the frozen candidate, and seeds 1-3 are no longer
 unseen (see "Departures"). Nothing in this file is a gate result table.
 
+Amended 2026-11-30, after the final whole-branch review of 2026-11-28: two changes to the opt-in
+hold code that the review had asked for were made at the user's instruction (see "Departures").
+The outcome above is unchanged.
+
 Protocol labels are used verbatim: "spec §5.2 allow-all" and "oracle-reviewer approval loop (labels
 act as a perfect human reviewer → optimistic)". "The controller" is the coordinating agent that ran
 this work and wrote this record. Detail and raw numbers: `evidence/a2-gate/EXPERIMENT-LOG.md` (the
@@ -284,6 +288,14 @@ enumerated features and this flood (`in-pattern-evidence/README.md`):
   Among those choices is the subject of this record: revision 3 was dropped and the pre-revision
   candidate frozen again (`EXPERIMENT-LOG.md` D13) at the user's instruction, after
   the seeds 1-3 results at the revision-3 constants had been read.
+- **The hold code changed after the freeze and the final review.** On 2026-11-30, at the user's
+  instruction (`EXPERIMENT-LOG.md` D22), two changes were made to the opt-in path: a touch dated
+  before the agent's current day counts toward the current day, and `hold_stats()` gained the
+  counter `learned_unscored`. Neither was chosen from a result, and no constant changed. The
+  frozen point was then replayed once on seed 0 with the changed code: every field of its
+  `grid-r2.json` entry is reproduced exactly, and `learned_unscored` reads 0 there
+  (`evidence/a2-gate/post-fix-check/`). The grids were not run again: every other point was
+  measured with the earlier code.
 - **A third revision.** The design allowed two. The user allowed a third on 2026-11-26.
 - **Lag statistic and lag reference.** Changed as described in "Adaptation lag".
 - **Choices made on seed 0 after seeing seed-0 results.** Revision 1 was motivated by one agent's
@@ -335,8 +347,8 @@ enumerated features and this flood (`in-pattern-evidence/README.md`):
     previous-day total is 0. One call dated far ahead pins the agent's daily session counter on
     that day, because the counter's day only moves forward: every later session counts toward it,
     up to the 4096 cap, and a day then qualifies only with 410 flagged sessions. Calls dated back
-    are the out-of-order case under "Known approximations"; the fix owed there does not cover the
-    forward-dated cases. A caller that sets `session_id` chooses how many sessions its calls count
+    count toward the agent's current day (see "Known approximations"); that guard does not cover
+    the forward-dated cases. A caller that sets `session_id` chooses how many sessions its calls count
     as. These are reachable only by a caller that controls the envelope (or by a clock that was
     once set far ahead): the benchmark replay feeds each agent in time order, and the proxy stamps
     calls with its own clock and a configured session id. Recorded by
@@ -346,8 +358,13 @@ enumerated features and this flood (`in-pattern-evidence/README.md`):
     cache, which has one slot. Otherwise the call is learned in full, as with the switch off: when
     calls overlap on one shared engine (another call is scored before this call's `update()`),
     when its `score()` raised (the proxy logs the error and still updates), and on a second
-    `update()` of the same call. `hold_stats()` counts none of these, so an operator cannot see
-    that holding did not happen. "Learned as today" on a miss is pinned by
+    `update()` of the same call. Since 2026-11-30 `hold_stats()` counts as `learned_unscored`
+    those of them that a fresh score flags at `update()`, so an operator can see that no hold
+    decision was made. The calls are still learned in full. The count is an upper bound on missed
+    holds: it includes calls that would have been learned anyway (cold calibrator, accepted key),
+    and the fresh score can differ from the one that decided the call. Recorded by
+    `tests/core/test_engine_hold.py::test_second_update_of_a_held_call_is_counted_as_learned_unscored`.
+    "Learned as today" on a miss is pinned by
     `tests/core/test_engine_hold.py::test_approved_cold_unscored_and_mismatched_calls_learn_as_today`
     and
     `tests/core/test_engine_hold_boundaries.py::test_b1_call_without_its_own_score_is_learned_as_today`.
@@ -371,16 +388,19 @@ enumerated features and this flood (`in-pattern-evidence/README.md`):
 - State per agent: up to `hold_max_keys` keys, each with the current day's flagged sessions up to
   the qualifying count (410 at the frozen share and the cap). This worst case is stated, not
   measured.
-- A touch that arrives out of time order across a day boundary can open a tally for a past day.
-  The benchmark replay is time-ordered per agent, so it does not occur there. The fix is owed; it
-  does not cover the forward-dated cases of open failure 12.
+- A touch dated before the agent's current day counts toward the current day, as its session does
+  in the daily counter, and opens no tally for a past day (added 2026-11-30;
+  `tests/core/test_hold.py::test_back_dated_touches_open_no_tally_for_a_past_day`). Before that
+  change such touches could each qualify a past day. The benchmark replay is time-ordered per
+  agent, so the guard never acts there. It does not cover the forward-dated cases of open failure
+  12. With the share at 0 there is no daily counter, and a touch's day is taken from the envelope
+  as supplied.
 
 ## Still owed
 
 - The user's decision on a budget for any further mechanism, and fresh seeds for its confirmation.
 - A spec amendment, if the opt-in switch is to be part of the spec.
-- A count of flagged calls learned without their own score (open failure 13), and a rule that
-  does not trust the envelope's timestamp (open failure 12).
-- The final whole-branch review with its deferred minor findings, and a clean full test run.
+- A rule that does not trust the envelope's timestamp (open failure 12), and holding, not only
+  counting, a flagged call that reaches `update()` without its own score (open failure 13).
 - Ablations of the choices above: `hold_cal`, `hold_nov_count`, `hold_cal_est`, the share and days
   values, and the lag probe on more than one agent and seed.

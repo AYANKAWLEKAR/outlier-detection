@@ -22,7 +22,7 @@ import pytest
 
 from agentfw.bench import lag_probe
 from agentfw.bench.replay import PROTOCOL_LABELS
-from agentfw.core import hold
+from agentfw.core import engine, hold
 from agentfw.core.config import EngineConfig
 from tests.acceptance import test_tier1_exit as tier1
 from tests.bench.test_docs_numbers import (
@@ -495,9 +495,10 @@ def test_011_states_the_day_and_share_rule_limits_and_their_tests() -> None:
         "reachable in ordinary operation",
         "trusts the envelope's `ts_unix_ms` and `session_id`",
         "reachable only by a caller that controls the envelope",
-        "the fix owed there does not cover the forward-dated cases",
+        "that guard does not cover the forward-dated cases",
         "which has one slot",
-        "`hold_stats()` counts none of these",
+        "`hold_stats()` counts as `learned_unscored` those of them that a fresh score flags",
+        "The calls are still learned in full",
         "its amount never enters the windowed money sum",
         "the novelty key names only the first unseen value",
     ):
@@ -506,6 +507,50 @@ def test_011_states_the_day_and_share_rule_limits_and_their_tests() -> None:
     assert len(cited) >= 5
     for path, test in cited:
         assert f"def {test}(" in (ROOT / path).read_text(), (path, test)
+
+
+def test_011_records_the_two_code_changes_made_after_the_final_review() -> None:
+    """The day guard and the ``learned_unscored`` counter (2026-11-30) are disclosed as a change
+    of the hold code after the freeze, are no longer listed as owed, and what they leave open is
+    still stated."""
+    text = _flat()
+    log = (EVIDENCE / "EXPERIMENT-LOG.md").read_text()
+    assert "learned_unscored" in engine._HOLD_STATS
+    assert "| D22 | 2026-11-30 |" in log
+    for needle in (
+        "Amended 2026-11-30",
+        "**The hold code changed after the freeze and the final review.**",
+        "(`EXPERIMENT-LOG.md` D22)",
+        "A touch dated before the agent's current day counts toward the current day",
+        "With the share at 0 there is no daily counter, and a touch's day is taken from the "
+        "envelope as supplied",
+        "The grids were not run again: every other point was measured with the earlier code",
+        "A rule that does not trust the envelope's timestamp (open failure 12)",
+    ):
+        assert needle in text, needle
+    for gone in (
+        "The fix is owed",
+        "A count of flagged calls learned without their own score",
+        "counts none of these",
+        "cannot see that holding did not happen",
+    ):
+        assert gone not in text, gone
+
+
+def test_frozen_point_replayed_with_the_changed_code_is_its_grid_r2_entry() -> None:
+    """The one replay made after the two code changes (seed 0, the frozen point, same script):
+    every field equals the committed grid-r2 entry, the new counter apart, which reads 0."""
+    after = orjson.loads((EVIDENCE / "post-fix-check" / f"{FROZEN}.json").read_bytes())
+    before = _pt("grid-r2", FROZEN)
+    assert set(after) == set(before)
+    for field in sorted(set(after) - {"hold_stats"}):
+        assert after[field] == before[field], field
+    assert after["hold_stats"] == {**before["hold_stats"], "learned_unscored": 0}
+    assert "learned_unscored" not in before["hold_stats"]
+    text = _flat()
+    assert "every field of its `grid-r2.json` entry is reproduced exactly" in text
+    assert "`learned_unscored` reads 0 there" in text
+    assert "`evidence/a2-gate/post-fix-check/`" in text
 
 
 def test_011_names_the_refreeze_among_the_choices_after_the_held_out_replay() -> None:
