@@ -292,6 +292,25 @@ def test_established_key_learns_detectors_and_one_cal_sample_per_session() -> No
     }
 
 
+def test_back_dated_flagged_calls_count_toward_the_agents_current_day() -> None:
+    """Through the engine (the session is counted before the touch): nine flagged sessions on one
+    day, their calls dated back across three earlier days, are one qualifying day. All nine are
+    held and the key is not accepted."""
+    eng = warmed(FROZEN_W0, ALL_DETECTORS - {"velocity"})  # 25 sessions on day 0
+    first = call(36.6, D0 + DAY, "n0")  # opens day 1 in order: the previous-day total is 25
+    assert eng.score(first).decision is Decision.ALLOW
+    eng.update(first, Outcome.ALLOWED)
+    rec = eng.store.get(key_hold("a1"))
+    assert isinstance(rec, HoldRecord) and (rec.day, rec.prev_total) == (20_001, 25)
+    for i in range(9):  # 3 sessions (the share of 25) dated on each of days -3, -2 and -1
+        e = spike(D0 + (i // 3 - 3) * DAY + i * MIN, f"b{i}")
+        assert eng.score(e).decision in FLAGGED
+        eng.update(e, Outcome.ALLOWED)
+    assert eng.hold_stats() == {**STATS, "held": 9}
+    assert [list(v.days) for v in rec.keys.values()] == [[20_001]]
+    assert rec.day == 20_001
+
+
 def _cal_spy(eng: Engine, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, float]]:
     fed: list[tuple[str, float]] = []
     observe, censored = eng.calibrator.observe, eng.calibrator.observe_censored
@@ -665,6 +684,24 @@ def test_second_update_of_a_held_call_is_counted_as_learned_unscored() -> None:
     eng.update(SPIKE, Outcome.ALLOWED)
     assert eng.hold_stats() == {**STATS, "held": 1, "learned_unscored": 1}
     assert _mag_n(eng) == mag0 + 1
+
+
+def test_known_limit_011_learned_unscored_misses_a_call_whose_fresh_score_is_not_flagged() -> None:
+    """Known limit (decision 011, open failure 13): the count asks the fresh score at ``update``.
+    A call its own score flagged, then left without that score while 400 overlapping calls of
+    the same size were approved and learned, is no longer flagged when its ``update`` arrives:
+    it is learned in full and not counted. The count is not a bound on missed holds."""
+    eng = warmed(HOLD)
+    a = call(300.0, D0 + 10 * 60 * MIN, "x1")
+    assert eng.score(a).decision in FLAGGED
+    for i in range(400):
+        b = call(300.0 + (i % 7) * 0.5, a.ts_unix_ms + i * MIN, f"o{i // 10}")
+        eng.score(b)  # the one-slot cache now holds b's score, not a's
+        eng.update(b, Outcome.APPROVED)
+    mag0 = _mag_n(eng)
+    eng.update(a, Outcome.ALLOWED)
+    assert _mag_n(eng) == mag0 + 1  # learned in full
+    assert eng.hold_stats() == STATS  # neither held nor counted
 
 
 def test_learned_unscored_counts_a_cold_agents_call_too() -> None:

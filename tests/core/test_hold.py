@@ -517,3 +517,23 @@ def test_known_limit_011_one_far_future_call_pins_the_daily_counter() -> None:
     assert rec.day == 20_000 + far
     assert len(rec.day_sessions) == 4096  # saturated: the share needs 410 flagged sessions
     assert not t.touch("a", "k", "d109s39", DAY0 + 109 * DAY + 39).established
+    assert rec.keys["k"].days == [20_000 + far]  # every touch counted toward the pinned day
+
+
+def test_known_limit_011_after_a_far_future_call_only_the_pinned_day_can_qualify() -> None:
+    """Known limit (decision 011; same reach as the test above; it fails closed): since the guard
+    for back-dated touches, every real-time touch after a far-future envelope is dated before
+    the agent's current day and counts toward the pinned day. That one day can qualify; no other
+    can until the clock reaches it. A key flagged in 500 of 4200 sessions a day, well above the
+    saturated share, for five days is not accepted; without the far-future call it is accepted
+    on day 2."""
+    far = 100_000
+    for pinned in (False, True):
+        t = HoldTable(store := DictStore(), FROZEN_RULE)
+        if pinned:
+            t.observe_session("a", "future", DAY0 + far * DAY)
+        for day in range(5):
+            _busy_day(t, day, n=4200, flagged=500)
+        entry = _rec(store).keys["k"]
+        assert entry.established is not pinned
+        assert entry.days == ([20_000 + far] if pinned else [20_000, 20_001, 20_002])

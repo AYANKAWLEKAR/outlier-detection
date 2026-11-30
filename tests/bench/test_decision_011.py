@@ -495,10 +495,13 @@ def test_011_states_the_day_and_share_rule_limits_and_their_tests() -> None:
         "reachable in ordinary operation",
         "trusts the envelope's `ts_unix_ms` and `session_id`",
         "reachable only by a caller that controls the envelope",
-        "that guard does not cover the forward-dated cases",
+        "That guard does not remove the forward-dated cases, and it makes the second one stricter",
+        "until the clock reaches that day at most that one day can qualify for any key",
+        "This fails closed",
         "which has one slot",
         "`hold_stats()` counts as `learned_unscored` those of them that a fresh score flags",
         "The calls are still learned in full",
+        "The count is not a bound on missed holds",
         "its amount never enters the windowed money sum",
         "the novelty key names only the first unseen value",
     ):
@@ -526,12 +529,16 @@ def test_011_records_the_two_code_changes_made_after_the_final_review() -> None:
         "envelope as supplied",
         "The grids were not run again: every other point was measured with the earlier code",
         "A rule that does not trust the envelope's timestamp (open failure 12)",
+        "The guard changes one documented case, the far-future timestamp of open failure 12",
+        "its table of counters does not list the new one",
+        "The minor findings of the final whole-branch review that were parked, not fixed",
     ):
         assert needle in text, needle
     for gone in (
         "The fix is owed",
         "A count of flagged calls learned without their own score",
         "counts none of these",
+        "upper bound on missed holds",
         "cannot see that holding did not happen",
     ):
         assert gone not in text, gone

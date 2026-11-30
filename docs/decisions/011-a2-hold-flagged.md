@@ -295,7 +295,10 @@ enumerated features and this flood (`in-pattern-evidence/README.md`):
   frozen point was then replayed once on seed 0 with the changed code: every field of its
   `grid-r2.json` entry is reproduced exactly, and `learned_unscored` reads 0 there
   (`evidence/a2-gate/post-fix-check/`). The grids were not run again: every other point was
-  measured with the earlier code.
+  measured with the earlier code. The guard changes one documented case, the far-future
+  timestamp of open failure 12, which is restated there. `measure.py`, the matrix script, is kept
+  as the record of how the evidence was produced: its table of counters does not list the new
+  one.
 - **A third revision.** The design allowed two. The user allowed a third on 2026-11-26.
 - **Lag statistic and lag reference.** Changed as described in "Adaptation lag".
 - **Choices made on seed 0 after seeing seed-0 results.** Revision 1 was motivated by one agent's
@@ -347,23 +350,32 @@ enumerated features and this flood (`in-pattern-evidence/README.md`):
     previous-day total is 0. One call dated far ahead pins the agent's daily session counter on
     that day, because the counter's day only moves forward: every later session counts toward it,
     up to the 4096 cap, and a day then qualifies only with 410 flagged sessions. Calls dated back
-    count toward the agent's current day (see "Known approximations"); that guard does not cover
-    the forward-dated cases. A caller that sets `session_id` chooses how many sessions its calls count
+    count toward the agent's current day (see "Known approximations"). That guard does not remove
+    the forward-dated cases, and it makes the second one stricter: after a call dated far ahead,
+    every real-time call is dated before the pinned day and counts toward it, so until the clock
+    reaches that day at most that one day can qualify for any key, and a key that still needs
+    more than one day is never accepted, however often it is flagged. This fails closed (the
+    patterns stay held), but one clock set far ahead once stops the agent's adaptation. A caller that sets `session_id` chooses how many sessions its calls count
     as. These are reachable only by a caller that controls the envelope (or by a clock that was
     once set far ahead): the benchmark replay feeds each agent in time order, and the proxy stamps
     calls with its own clock and a configured session id. Recorded by
     `tests/core/test_hold.py::test_known_limit_011_forward_dated_calls_accept_a_key_on_a_busy_agent`
-    and `tests/core/test_hold.py::test_known_limit_011_one_far_future_call_pins_the_daily_counter`.
+    and `tests/core/test_hold.py::test_known_limit_011_one_far_future_call_pins_the_daily_counter`
+    and
+    `tests/core/test_hold.py::test_known_limit_011_after_a_far_future_call_only_the_pinned_day_can_qualify`.
 13. A flagged call is held only if `update()` finds that call's own score in the engine's score
     cache, which has one slot. Otherwise the call is learned in full, as with the switch off: when
     calls overlap on one shared engine (another call is scored before this call's `update()`),
     when its `score()` raised (the proxy logs the error and still updates), and on a second
     `update()` of the same call. Since 2026-11-30 `hold_stats()` counts as `learned_unscored`
     those of them that a fresh score flags at `update()`, so an operator can see that no hold
-    decision was made. The calls are still learned in full. The count is an upper bound on missed
+    decision was made. The calls are still learned in full. The count is not a bound on missed
     holds: it includes calls that would have been learned anyway (cold calibrator, accepted key),
-    and the fresh score can differ from the one that decided the call. Recorded by
-    `tests/core/test_engine_hold.py::test_second_update_of_a_held_call_is_counted_as_learned_unscored`.
+    and it misses calls that their own score flagged but the fresh score at `update()` does not.
+    Recorded by
+    `tests/core/test_engine_hold.py::test_second_update_of_a_held_call_is_counted_as_learned_unscored`
+    and
+    `tests/core/test_engine_hold.py::test_known_limit_011_learned_unscored_misses_a_call_whose_fresh_score_is_not_flagged`.
     "Learned as today" on a miss is pinned by
     `tests/core/test_engine_hold.py::test_approved_cold_unscored_and_mismatched_calls_learn_as_today`
     and
@@ -392,8 +404,9 @@ enumerated features and this flood (`in-pattern-evidence/README.md`):
   in the daily counter, and opens no tally for a past day (added 2026-11-30;
   `tests/core/test_hold.py::test_back_dated_touches_open_no_tally_for_a_past_day`). Before that
   change such touches could each qualify a past day. The benchmark replay is time-ordered per
-  agent, so the guard never acts there. It does not cover the forward-dated cases of open failure
-  12. With the share at 0 there is no daily counter, and a touch's day is taken from the envelope
+  agent, so the guard never acts there. It does not remove the forward-dated cases of open
+  failure 12, and after a timestamp far ahead it counts every later touch toward that day. With
+  the share at 0 there is no daily counter, and a touch's day is taken from the envelope
   as supplied.
 
 ## Still owed
@@ -402,5 +415,6 @@ enumerated features and this flood (`in-pattern-evidence/README.md`):
 - A spec amendment, if the opt-in switch is to be part of the spec.
 - A rule that does not trust the envelope's timestamp (open failure 12), and holding, not only
   counting, a flagged call that reaches `update()` without its own score (open failure 13).
+- The minor findings of the final whole-branch review that were parked, not fixed.
 - Ablations of the choices above: `hold_cal`, `hold_nov_count`, `hold_cal_est`, the share and days
   values, and the lag probe on more than one agent and seed.
