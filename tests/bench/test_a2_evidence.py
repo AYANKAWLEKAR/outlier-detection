@@ -783,6 +783,7 @@ HOLD_STATS_KEYS = {
     "held",
     "learned_established",
     "learned_cold",
+    "learned_unscored",
     "cal_skipped_repeat",
     "nov_counted",
 }

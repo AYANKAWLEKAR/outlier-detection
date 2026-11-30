@@ -200,7 +200,8 @@ def test_b1_call_without_its_own_score_is_learned_as_today(
     how(w, x)
     how(twin, x)
     assert touches == []
-    assert w.stats() == twin.stats()
+    assert twin.stats()["learned_unscored"] == 0  # the switch is off: nothing to count
+    assert w.stats() == {**twin.stats(), "learned_unscored": 1}
     no_hold = pick(snapshot(w.eng), lambda k, kind: kind != "hold")
     assert no_hold == pick(snapshot(twin.eng), lambda k, kind: kind != "hold")
 

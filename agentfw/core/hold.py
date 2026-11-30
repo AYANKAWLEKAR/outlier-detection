@@ -8,7 +8,9 @@ day's total (``observe_session``), which the day and share rule (``hold_min_shar
 
 The day and share rule trusts the envelope: the day is ``ts_unix_ms`` (UTC) and a session is
 ``session_id``, as the caller supplies them. Nothing here checks either against a clock or an
-identity; see decision 011 (``docs/decisions/011-a2-hold-flagged.md``) for what that leaves open.
+identity; the one guard is that a call dated before the agent's current day counts toward the
+current day (its session and its touch alike). See decision 011
+(``docs/decisions/011-a2-hold-flagged.md``) for what that leaves open.
 """
 
 from __future__ import annotations
@@ -233,8 +235,11 @@ class HoldTable:
     def _tally(self, rec: HoldRecord, e: HoldEntry, session_id: str, day: int) -> None:
         """The day qualifies once the key was flagged in max(1, ceil(share * D)) distinct
         sessions, D = max(rec.prev_total, len(rec.day_sessions)) read at this touch (the engine
-        counts the call's session first). A touch dated before the tally's day counts toward
-        the tally's day, as in observe_session."""
+        counts the call's session first). A touch dated before the agent's current day
+        (``rec.day``) counts toward the current day, as its session does in observe_session, so
+        it opens no tally for a past day; with no session counted yet its own day stands."""
+        if rec.day is not None:
+            day = max(day, rec.day)
         if e.tally_day is None or day > e.tally_day:
             e.tally_day, e.tally = day, []
         if e.tally_day in e.days:  # already qualified: stays so

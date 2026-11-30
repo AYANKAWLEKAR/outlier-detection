@@ -1247,6 +1247,7 @@ def test_engine_accepts_hold_mode() -> None:
         "held": 0,
         "learned_established": 0,
         "learned_cold": 0,
+        "learned_unscored": 0,
         "cal_skipped_repeat": 0,
         "nov_counted": 0,
     }

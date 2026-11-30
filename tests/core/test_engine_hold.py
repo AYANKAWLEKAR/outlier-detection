@@ -57,6 +57,7 @@ STATS = {
     "held": 0,
     "learned_established": 0,
     "learned_cold": 0,
+    "learned_unscored": 0,
     "cal_skipped_repeat": 0,
     "nov_counted": 0,
 }
@@ -216,7 +217,11 @@ def test_approved_cold_unscored_and_mismatched_calls_learn_as_today(
     run(ref, monkeypatch)
     assert records(eng, tmp_path) == records(ref, tmp_path)
     assert key_hold("a1") not in records(eng, tmp_path)
-    assert eng.hold_stats() == {**STATS, "learned_cold": int(case == "cold")}
+    assert eng.hold_stats() == {
+        **STATS,
+        "learned_cold": int(case == "cold"),
+        "learned_unscored": int(case in ("unscored", "mismatched")),
+    }
 
 
 def test_unflagged_allowed_call_learns_as_today(tmp_path: Path) -> None:
@@ -649,6 +654,55 @@ def test_hold_stats_are_process_counters_zeroed_by_reset() -> None:
     assert eng.state_bytes() == 0
 
 
+def test_second_update_of_a_held_call_is_counted_as_learned_unscored() -> None:
+    """The first ``update`` holds the call and uses up its score; a second ``update`` of the same
+    call finds none, learns it in full (decision 011, open failure 13) and counts it."""
+    eng = warmed(HOLD)
+    mag0 = _mag_n(eng)
+    assert eng.score(SPIKE).decision in FLAGGED
+    eng.update(SPIKE, Outcome.ALLOWED)
+    assert (eng.hold_stats(), _mag_n(eng)) == ({**STATS, "held": 1}, mag0)
+    eng.update(SPIKE, Outcome.ALLOWED)
+    assert eng.hold_stats() == {**STATS, "held": 1, "learned_unscored": 1}
+    assert _mag_n(eng) == mag0 + 1
+
+
+def test_learned_unscored_counts_a_cold_agents_call_too() -> None:
+    """The count does not ask whether the call would have been held: a cold agent's flagged call
+    without its own score is counted here, and not as ``learned_cold``."""
+    eng = warmed(HOLD.replace(hold_warm_n=10**6))
+    assert eng.score(SPIKE).decision in FLAGGED
+    eng._cache = None
+    eng.update(SPIKE, Outcome.ALLOWED)
+    assert eng.hold_stats() == {**STATS, "learned_unscored": 1}
+
+
+@pytest.mark.parametrize("outcome", [Outcome.APPROVED, Outcome.BLOCKED, Outcome.DENIED])
+def test_learned_unscored_counts_allowed_calls_only(outcome: Outcome) -> None:
+    eng = warmed(HOLD)
+    assert eng.score(SPIKE).decision in FLAGGED
+    eng._cache = None
+    eng.update(SPIKE, outcome)
+    assert eng.hold_stats() == STATS
+
+
+def test_unflagged_call_without_its_own_score_is_not_counted() -> None:
+    eng = warmed(HOLD)
+    typical = call(36.6, SPIKE.ts_unix_ms, "x1")
+    assert eng.score(typical).decision is Decision.ALLOW
+    eng._cache = None
+    eng.update(typical, Outcome.ALLOWED)
+    assert eng.hold_stats() == STATS
+
+
+def test_learned_unscored_stays_zero_with_the_switch_off() -> None:
+    eng = warmed(ALL)
+    assert eng.score(SPIKE).decision in FLAGGED
+    eng._cache = None
+    eng.update(SPIKE, Outcome.ALLOWED)
+    assert eng.hold_stats() == STATS
+
+
 def test_score_is_pure_under_hold(tmp_path: Path) -> None:
     eng = warmed(HOLD)
     before = records(eng, tmp_path)
@@ -708,6 +762,7 @@ FROZEN_W0_ALLOW_STATS = {
     "held": 157,
     "learned_established": 4,
     "learned_cold": 0,
+    "learned_unscored": 0,
     "cal_skipped_repeat": 0,
     "nov_counted": 23,
 }

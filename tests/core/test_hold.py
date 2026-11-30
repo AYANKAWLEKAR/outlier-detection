@@ -294,6 +294,49 @@ def test_day_rollover_gap_and_out_of_order_calls() -> None:
     assert (rec.day, rec.prev_total, sorted(rec.day_sessions)) == (20_003, 0, ["s"])
 
 
+def _back_dated(t: HoldTable, name: str, day: int, i: int) -> bool:
+    """One flagged session of agent "a" whose call is dated on ``day``, counted before it is
+    touched (as the engine does); True if the key "k" is established after it."""
+    ts = DAY0 + day * DAY + i
+    t.observe_session("a", name, ts)
+    return t.touch("a", "k", name, ts).established
+
+
+def test_back_dated_touches_open_no_tally_for_a_past_day() -> None:
+    """A touch dated before the agent's current day counts toward the current day, as its
+    session does in ``observe_session``. Twelve flagged sessions on one day, dated back across
+    three earlier days, are one qualifying day and do not accept the key."""
+    t = HoldTable(store := DictStore(), FROZEN_RULE)
+    _busy_day(t, 8)  # 40 sessions: on day 9 a day of the key takes 4 flagged sessions
+    _busy_day(t, 9, n=1)
+    assert (_rec(store).day, _rec(store).prev_total) == (20_009, 40)
+    touches = [_back_dated(t, f"b{i}", 3 + i // 4, i) for i in range(12)]  # days 3, 4 and 5
+    assert not any(touches)
+    assert _rec(store).keys["k"].days == [20_009]
+    assert _rec(store).day == 20_009
+
+
+def test_back_dated_and_in_order_touches_share_the_current_days_tally() -> None:
+    """Two flagged sessions dated back and two in order, all on the agent's day 9, are that
+    day's four: the day qualifies. Order of arrival does not matter."""
+    for order in ((3, 3, 9, 9), (9, 3, 9, 3), (9, 9, 3, 3)):
+        t = HoldTable(store := DictStore(), FROZEN_RULE)
+        _busy_day(t, 8)
+        _busy_day(t, 9, n=1)
+        for i, day in enumerate(order):
+            _back_dated(t, f"b{i}", day, i)
+        assert _rec(store).keys["k"].days == [20_009], order
+
+
+def test_touch_without_a_counted_session_keeps_its_own_day() -> None:
+    """With no session counted for the agent (the table used without ``observe_session``), there
+    is no current day to count toward: the touch's own day stands."""
+    t = HoldTable(store := DictStore(), FROZEN_RULE)
+    t.touch("a", "k", "s1", DAY0 + 5 * DAY)
+    assert _rec(store).day is None
+    assert _rec(store).keys["k"].days == [20_005]
+
+
 def test_threshold_is_at_least_one_session() -> None:
     # tiny share: ceil(share * D) rounds up to one flagged session, never zero
     t = HoldTable(DictStore(), EngineConfig().replace(hold_min_share=1e-9, hold_min_days=2))

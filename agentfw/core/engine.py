@@ -19,7 +19,9 @@ moves a baseline distribution).
 Amendment A2 (opt-in ``learn_flagged="hold"``; default ``"all"`` = the rule below unchanged;
 the other ``hold_*`` values are the frozen revision-2 fallback point, e.g. ``hold_min_days=3`` and
 ``hold_min_share=0.10``, see ``EngineConfig``): an
-``ALLOWED`` call that ``score()`` just flagged (its cache entry, so never an unscored call), once
+``ALLOWED`` call that ``score()`` just flagged (its cache entry, so never an unscored call: one
+that a fresh score flags is learned as below and counted in
+``hold_stats()["learned_unscored"]``), once
 the agent's calibrator is warm (``n_scored >= hold_warm_n``, read before anything moves), touches
 the agent's recurrence table (``agentfw.core.hold``) under its pattern key. While that key is not
 established the call is **held**: only velocity's refused window counts it (``observe_refused``)
@@ -117,6 +119,7 @@ _HOLD_STATS = (
     "held",
     "learned_established",
     "learned_cold",
+    "learned_unscored",
     "cal_skipped_repeat",
     "nov_counted",
 )
@@ -238,7 +241,10 @@ class Engine:
     def hold_stats(self) -> dict[str, int]:
         """A2 counters since construction or ``reset()``: ``held`` (not learned),
         ``learned_established`` / ``learned_cold`` (flagged ``ALLOWED`` calls learned because their
-        key is established / the calibrator was not warm yet), ``cal_skipped_repeat`` (an
+        key is established / the calibrator was not warm yet), ``learned_unscored`` (``ALLOWED``
+        calls learned in full because ``update`` found no score of their own, and which a fresh
+        score at that moment flags: no hold decision was made for them, whatever it would have
+        been), ``cal_skipped_repeat`` (an
         established call, under ``hold_cal_est="once"``, whose calibrator sample was skipped as a
         repeat of its (session, key))
         and ``nov_counted`` (held calls counted in a novelty record, revision 2)."""
@@ -318,6 +324,12 @@ class Engine:
         if fused is None:
             fused = self._fuse(e, view)[1].fused  # pure: before any state below moves
             theta = self.calibrator.threshold(e.agent_id)
+            if (
+                self._hold is not None
+                and outcome is Outcome.ALLOWED
+                and self.calibrator.decide(e.agent_id, fused) in _FLAGGED
+            ):  # flagged now, but never offered to the hold table: counted, learned as today
+                self._hold_stats["learned_unscored"] += 1
         for d in self._detectors:
             d.update(e, view)
         self._observe_priors(e, view)
