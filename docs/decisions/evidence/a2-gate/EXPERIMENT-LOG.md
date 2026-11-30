@@ -163,6 +163,12 @@ failures are the 12 replay-level and 8 unit-level ones of section 8 plus the lon
 `test_tier1_exit[allow]`. Because the markers are strict, this run also confirms each of them still
 fails and every unmarked parameter passes. Seeds 1-3 were not read or replayed.
 
+At `a580d3f` (after the final whole-branch review of 2026-11-28 and its corrections, which changed
+comments, documents and tests only): full gate clean in one run, `1720 passed, 5 skipped,
+8 deselected, 20 xfailed`. At `c7000f8` (after the two hold changes of D22 and their review): full
+gate clean in one run, `1735 passed, 5 skipped, 8 deselected, 20 xfailed`, both latency tests
+passing. Seeds 1-3 were not read or replayed.
+
 ## 8. Test-first pass (2026-11-26 to 2026-11-27; tests only, seed 0 only, no mechanism)
 
 Full tables and the route list: `tdd-plan.md` section 6. Protocol: spec §5.2 allow-all, except the
