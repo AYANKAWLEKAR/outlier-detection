@@ -122,7 +122,8 @@ def test_a2_quotes_the_bounds_and_names_the_code_has() -> None:
     text = _flat()
     share = EngineConfig().hold_min_share
     for needle in (
-        f"remembers the last {hold._RECENT} sessions of each key",
+        f"keeps the {hold._RECENT} sessions that most recently recorded the key for the first time",
+        f"once {hold._RECENT} other sessions have first recorded the key after its own first",
         f"capped at {hold._DAY_SESSIONS}",
         f"`{key_hold('{agent}')}`",
         "`max(1, ceil(hold_min_share × D))`",
@@ -134,6 +135,54 @@ def test_a2_quotes_the_bounds_and_names_the_code_has() -> None:
     assert hold._DAY_MS == 86_400_000 and "86 400 000" in text
     for counter in engine._HOLD_STATS:
         assert f"`{counter}`" in text, counter
+
+
+def test_a2_states_the_conditions_the_code_has() -> None:
+    """Sentences a review found missing a condition of the code; each names it now."""
+    text = _flat()
+    assert engine.DETECTOR_ORDER == ("magnitude", "novelty", "velocity", "sequence")
+    for needle in (
+        "only when the velocity detector is enabled, `vel_count_attempts` is on (the default) and "
+        "the count record of the (agent, tool) already exists",
+        "the first wins ties, in the detector order magnitude, novelty, velocity, sequence",
+        "`tool|none||`",
+        "If the key is still not accepted after this call's own record, the call is held",
+        "the threshold θ that decided the call, read at `score`",
+        "when the call that immediately follows it in the session is learned",
+        "nothing in this section applies except the range checks of A2.6",
+        "the daily session counter is still written",
+        "The count is never undone",
+    ):
+        assert needle in text, needle
+
+
+def test_a2_route_list_is_the_route_table_of_record() -> None:
+    """A2.4 numbers its routes as the table in tdd-plan.md section 6 does (1 to 7)."""
+    plan = (ROOT / "docs/decisions/evidence/a2-gate/tdd-plan.md").read_text()
+    table = plan.split("### Routes by which a held call still affects later scoring")[1]
+    rows = re.findall(r"^\| (\d)[abc]? \|", table, flags=re.M)
+    assert sorted(set(rows)) == [str(n) for n in range(1, 8)]
+    a24 = _a2().split("### A2.4 ")[1].split("\n### ")[0]
+    assert re.findall(r"^(\d)\. ", a24, flags=re.M) == [str(n) for n in range(1, 8)]
+
+
+def test_a2_summary_of_open_failures_names_how_many_011_lists() -> None:
+    """A2.9 is a summary: it quotes the number of open failures decision 011 lists, so a new one
+    there fails here, and it carries the failures a review found dropped or softened."""
+    d011 = D011.read_text()
+    section = d011.split("## Open failures of the frozen candidate\n")[1].split("\n## ")[0]
+    n = len(re.findall(r"^\d+\. ", section, flags=re.M))
+    assert n == 14
+    a29 = " ".join(_a2().split("### A2.9 ")[1].split("\n### ")[0].split())
+    for needle in (
+        f"Decision 011 lists {n} open failures",
+        "reachable in ordinary operation",
+        "is never accepted and the agent's adaptation stops",
+        "One held call satisfies later prerequisites, so the rest of its session can be learned",
+        "its amount never enters the windowed money sum",
+        "the novelty key names only the first unseen value",
+    ):
+        assert needle in a29, needle
 
 
 def test_a2_cites_tests_that_exist() -> None:
