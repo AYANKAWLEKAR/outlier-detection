@@ -150,7 +150,10 @@ def test_a2_states_the_conditions_the_code_has() -> None:
         "the threshold θ that decided the call, read at `score`",
         "when the call that immediately follows it in the session is learned",
         "nothing in this section applies except the range checks of A2.6",
-        "the daily session counter is still written",
+        "with `hold_min_share` above 0 (the default) the daily session counter is still written",
+        "once the key is accepted, and for as long as it stays in the table",
+        "routes 2 and 5 change the hold record only",
+        "`tests/core/test_velocity.py::test_refused_attempts_ignored_when_switch_off_or_key_cold`",
         "The count is never undone",
     ):
         assert needle in text, needle
