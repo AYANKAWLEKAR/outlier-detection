@@ -741,3 +741,143 @@ This amendment takes a default on each point below. Each is the user's decision;
 5. **×10 on the widest SW1 field scores 0.575.** Default: accepted (A1.2, A1.12 item 13).
 6. **A1.3 lowers an existing score.** After `[0, 1]·40` a `2` scored 1.0 by novelty (FR2 N1) and now scores 0.048; a `5` scores 0.335. A negative number in an `up` BOOL-typed field (e.g. `qty = -5`) and a fraction between 0 and 1 in any BOOL-typed field now score about 0.01 by magnitude (novelty's fallback is silent once magnitude has a reference) where the pre-A1 engine scored 1.0; keeping novelty's score for those values is a behaviour change (A1.12 item 14). Default: accepted (`mag_bool_numeric = True`).
 7. **The new defaults leave each agent's calibrator holding old-formula scores after an upgrade (A1.8).** Default: the calibrator records are kept and the thresholds adapt over time; they are not reset.
+
+## Amendment A2 (2026-12-01): hold what the engine flags (optional, default unchanged)
+
+Status: **optional and experimental. The default engine is unchanged.** `learn_flagged` defaults to `"all"`; with that value nothing in this section applies, and no score, threshold or state record differs from the engine of Amendment A1. The section is appended at the user's request so that the switch the engine carries has its description of record in the spec. The text of §1–§10 and of Amendment A1 above is left as written.
+
+This section records no gate result. The Tier-1 gate result is the one reported under A1.5 for the default engine, and A2 did not change it. With the switch on, no candidate met every requirement that was set before the runs, so the switch is not the default. It is not claimed to be poisoning-safe, and it is not recommended for use. The outcome, every measurement and the list of open failures are in `docs/decisions/011-a2-hold-flagged.md`; this section repeats none of its numbers.
+
+Sources: decision 011; the design `docs/superpowers/specs/2026-11-12-allow-all-hold-flagged-design.md` with its addendum of 2026-11-27 (the user's decisions on scope); `docs/decisions/evidence/a2-gate/EXPERIMENT-LOG.md` (every run and decision in order). Where the design and this section differ on what the code does, this section is the description of record.
+
+### A2.0 Motivation and scope
+
+A1.0 names cause (a): under §5.2 every call is allowed, so each agent's threshold and the detector state learn the attack rows. The oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic) removes most of that by reading labels, which a deployment does not have. A2 is an attempt at the same cause without labels, for the protocol spec §5.2 allow-all: the engine holds back from learning the allowed calls it flagged itself, and learns a flagged pattern only after it has recurred across sessions and days.
+
+The idea rests on one assumption, which the user's decision of 2026-11-27 states as a limit: recurrence establishes that a pattern is familiar for the agent, not that a call of that pattern is safe. An attacker who repeats a pattern across sessions and days gets it accepted. No statistical rule separates two calls whose observable inputs are identical, and none is claimed here.
+
+This amendment amends §6.8 (which allowed calls are learned from, and what the calibrator takes for a held call), and with it the `update` step of §5.1 and §5.2 step 4 for every detector, and adds one record to §7. It amends nothing else (A2.8).
+
+### A2.1 Amends §6.8 and the `update` step: the hold rule
+
+**Original rule (§6.8, §5.2 step 4):** every allowed call updates every detector, and its fused score is pushed into the agent's benign estimator.
+
+With `learn_flagged = "hold"`, `update(e, outcome)` does the following, in this order.
+
+1. **Session count.** Every call, whatever its outcome, flag or score, is first counted in the agent's daily session counter (A2.3). With `hold_min_share = 0` this step does nothing.
+2. **Candidates.** The rule looks only at a call whose outcome is `ALLOWED` and whose own `score(e)` decided block or require_approval (§6.8 bands: `fused ≥ θ − δ`). The engine keeps the result of the latest `score` call only, by envelope id. A call that reaches `update` without that result is not a candidate (A2.5).
+3. **Warm-up.** If the agent's calibrator holds fewer than `hold_warm_n` scores (`n_scored`, read before anything moves), the call is learned as under `"all"`.
+4. **Recurrence.** Otherwise the call's pattern key (A2.2) is recorded in the agent's recurrence table for this session and day (A2.3).
+5. **Held.** While the key is not accepted, the call is held:
+   - No detector's `update` runs for it, the pooled priors (§6.10) and type inference (§6.2) do not see it, and its fused score is not pushed into the calibrator (`tests/core/test_engine_hold.py::test_held_call_moves_no_baseline`).
+   - Velocity counts it as an attempt in the short call-count window, in the list a refused call goes to under `vel_count_attempts` (default on). Its amount is not added to the windowed money sum (`tests/core/test_engine_hold.py::test_held_call_counts_in_velocity_window`).
+   - With `hold_cal = "theta"` the calibrator takes the current threshold θ in place of the call's score, for the first held call of each (session, key). With `"skip"` it takes nothing.
+   - With `hold_nov_count = "id"`: if the key had no entry in the table before this call (never recorded, or evicted since), and the call's top hit is a novelty hit that is not a BOOL type violation, on a path typed ID, the path's novelty record counts one new singleton (`n_total`, `n_singletons` and `n_distinct` each plus one). The value itself is not learned and stays unseen. `"all"` does the same on paths typed ID or CATEGORICAL; `"off"` never counts. Without this count, holding every first sighting froze an identifier field's new-value rate and every new identifier was flagged (decision 011, revision 2).
+6. **Accepted.** Once the key is accepted, the call is learned in full as under `"all"`, with one difference: with `hold_cal_est = "once"` the calibrator takes its fused score only for the first call of each (session, key); with `"all"` it takes the score of every such call (`tests/core/test_engine_hold.py::test_established_key_learns_detectors_and_one_cal_sample_per_session`).
+
+"The first call of each (session, key)" is decided from a list the table keeps per key: it remembers the last 16 sessions of each key, so a session that returns to a key after 16 other sessions have recorded it counts as first again.
+
+`score` is unchanged: it moves no state record, and the score is computed before the update (`tests/core/test_engine_hold.py::test_score_is_pure_under_hold`).
+
+### A2.2 Pattern key
+
+The key is `tool | detector | field | value key`, built from the call's top detector hit: the per-detector score that is highest (the first wins ties; NaN counts as 0). If no detector scores above 0 the key is `tool | none`. The value key depends on the detector:
+
+- **novelty:** the hash of the unseen value that the hit carries. No raw value enters the key.
+- **magnitude:** `floor(log2(1 + |x|))` of the observed value, with `-` in front for a negative value, `inf` for a non-finite value, `nan` for a value that is not a number, and `bool:` in front when the hit is a BOOL type violation.
+- **velocity:** the signal name (`count` when the hit names none) and the same bucket of the window count.
+- **sequence:** which check fired, and for a missing prerequisite the prerequisite tool, for a transition the previous tool, for an identifier-flow miss the path of the identifier.
+
+The separator is replaced inside each part. The key holds no raw identifier and no free text.
+
+A call is recorded under its top hit's key alone. A key for a call-rate or call-order hit carries no target and no amount, so accepting it accepts every call that shares the key (decision 011, open failures 3 and 5).
+
+### A2.3 Recurrence table and acceptance
+
+Per agent the store holds one record, `hold:{agent}`, with up to `hold_max_keys` keys in least-recently-recorded order; when the table is full the oldest key is dropped, and a dropped key starts over if it is recorded again.
+
+A key is **accepted** once it has been recorded in at least `hold_min_sessions` distinct sessions and on at least `hold_min_days` distinct qualifying days. Acceptance does not expire while the key is in the table.
+
+A session is the envelope's `session_id`. A day is the UTC day of the envelope's `ts_unix_ms`, that is `ts_unix_ms` divided by 86 400 000 and rounded down. Neither is checked against a clock or an identity.
+
+Which days qualify depends on `hold_min_share`:
+
+- **Share 0:** every day on which the key is recorded qualifies.
+- **Share above 0:** a day qualifies once the key has been recorded that day in at least `max(1, ceil(hold_min_share × D))` distinct sessions, where D is the larger of the agent's distinct sessions on the previous calendar day and its distinct sessions so far today, each capped at 4096 (410 at the default share and the cap). The previous-day count is 0 when the agent had no session on that day. D is read when the call is recorded, after the call's own session has been counted.
+
+The agent's current day only moves forward. A call dated before the current day counts toward the current day, for the session count and for the key alike, and opens no count for a past day (`tests/core/test_hold.py::test_back_dated_touches_open_no_tally_for_a_past_day`). With the share at 0 there is no session counter, and the key's day is taken from the envelope as supplied.
+
+### A2.4 What a held call still affects
+
+"Held" means the call's own update is withheld from the detector baselines. It does not mean the call leaves no trace. A held call affects later scoring by these routes, and by no other route that the tests found (`tests/core/test_engine_hold_routes.py::test_b3_held_calls_reach_protected_state_only_by_the_listed_routes`):
+
+1. velocity's short call-count window (A2.1);
+2. the recurrence table itself: the key's sessions and days, and a held call of a new key can push an accepted key out of a full table;
+3. the calibrator, with `hold_cal = "theta"`: one sample at the threshold per (session, key), where "per session" is bounded by the 16 remembered sessions (A2.1);
+4. an identifier field's new-value counts, with `hold_nov_count` on;
+5. the daily session counter: a session with only held calls counts in D;
+6. the session context, which is not detector state and is not withheld: a held call satisfies later prerequisites and transitions of its session, its identifiers count as seen for a later write, and its response's item count is learned by the next learned call of the session, in the field's reference and in the pooled prior.
+
+The numbers are those of the route table in `docs/decisions/evidence/a2-gate/tdd-plan.md` section 6. Three of these were in no governing document before the tests found them: the response item count and the identifiers of route 6, and the 16-session bound of route 3. The user accepted them as they are on 2026-11-27, as a statement of scope and not of safety. No route was measured for how much an attacker could gain from it.
+
+### A2.5 What is learned as before
+
+With the switch on, these calls are learned exactly as under `"all"` (`tests/core/test_engine_hold.py::test_approved_cold_unscored_and_mismatched_calls_learn_as_today`):
+
+- **`APPROVED` calls.** An approval is a reviewer's label; §6.8 already pushes approved calls into the benign estimator. `BLOCKED` and `DENIED` calls are never learned, as before.
+- **Unflagged `ALLOWED` calls.** A fused score that is NaN decides allow and is never held.
+- **Calls of a cold agent** (step 3). During warm-up an executed flagged call does enter the baselines. The user scoped the rule to the warm period on 2026-11-27 "for now"; the cold period is a known gap and was not shown to be safe.
+- **Calls without their own score** (step 2): when calls overlap on one shared engine, when `score` raised, or on a second `update` of the same call. They are learned in full. `hold_stats()` counts those of them that a fresh score at `update` flags, as `learned_unscored`; that count is not a bound on missed holds.
+
+Under the oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic) no call is both flagged and allowed, so the switch changes no score there (`tests/core/test_engine_hold.py::test_review_protocol_bit_identical_under_hold`).
+
+`learn_flagged = "hold"` requires `cal_censor = "none"`: the engine refuses to start otherwise, because both rules replace a score by the threshold in the calibrator.
+
+### A2.6 Configuration summary
+
+All fields are in `EngineConfig`.
+
+| field | default | other values | meaning |
+|---|---|---|---|
+| `learn_flagged` | `"all"` | `"hold"` | the switch (A2.1) |
+| `hold_cal` | `"theta"` | `"skip"` | what the calibrator takes for a held call (A2.1 step 5) |
+| `hold_warm_n` | `500` | any integer ≥ 0 | calibrator scores before the rule applies (A2.1 step 3) |
+| `hold_min_sessions` | `3` | any integer ≥ 2 | distinct sessions for acceptance (A2.3) |
+| `hold_min_days` | `3` | any integer ≥ 1 | distinct qualifying days for acceptance (A2.3) |
+| `hold_max_keys` | `4096` | any integer ≥ 1 | keys per agent (A2.3) |
+| `hold_min_share` | `0.1` | 0 to 1; 0 turns the share rule off | share of the agent's sessions that makes a day qualify (A2.3) |
+| `hold_nov_count` | `"id"` | `"off"`, `"all"` | new-value count of a held first sighting (A2.1 step 5) |
+| `hold_cal_est` | `"once"` | `"all"` | calibrator samples of an accepted key (A2.1 step 6) |
+
+The `hold_*` defaults are the frozen candidate of decision 011. It was not selected by the rule written before the runs: it is the fallback point of a selection grid on the selection seed in which no point was eligible. The values are read only when `learn_flagged = "hold"`; their ranges are checked whatever the switch says.
+
+### A2.7 Notes on §7 and §8
+
+- **§7 State.** One new record per agent, `hold:{agent}`: the keys with, for each, its sessions (up to `hold_min_sessions`), its qualifying days (up to `hold_min_days`), the accepted flag, the last 16 sessions, and the current day's count of sessions toward qualifying; and the agent's current day, that day's distinct sessions (up to 4096) and the previous day's total. The record is written by `state_dump` and restored by `state_load` like every other. Its worst-case size is stated in decision 011 and was not measured. State files written without the switch load unchanged, and the hold records stay in the store when the switch is turned off.
+- **Counters.** `Engine.hold_stats()` returns process counters, not store state: `held`, `learned_established`, `learned_cold`, `learned_unscored`, `cal_skipped_repeat`, `nov_counted`. They start at zero on construction and on `reset()`.
+- **§8 Goldens.** No golden changes: every pinned hash is for an engine with the switch off (`tests/core/test_engine_hold.py::test_default_all_keeps_every_golden`). One further hash pins the frozen candidate, with the warm-up off, on the CI dataset under spec §5.2 allow-all (`tests/core/test_engine_hold.py::test_frozen_hold_pins_its_scores_under_spec_allow_all_on_ci_dataset`).
+- **§6.11 Latency.** The budget is unchanged and is measured for the default engine. No latency figure is pinned for the engine with the switch on.
+
+### A2.8 Unchanged
+
+Every default of the engine, the generator and the harness; all of Amendment A1, including the gate criterion (A1.7), the dual-protocol reporting rule and its fixed labels (A1.5) and the attribution rule (A1.6); the benchmark's default protocol; §5.3 splits; every detector's scoring rule (§6.3–§6.6), fusion (§6.7), the threshold formula and decision bands of §6.8, blast radius (§6.9) and the priors (§6.10); "score before update" and "blocked calls never move a baseline"; the engine reads no labels. The acceptance test asserts what it asserted before: its spec §5.2 allow-all parameter is still a strict expected failure.
+
+### A2.9 What is not met
+
+Decision 011 lists the open failures of the frozen candidate under "Open failures of the frozen candidate", with the tests that record them. In summary, and without its numbers:
+
+1. **No candidate met every requirement.** The selection rule found no eligible point on the selection seed, and the adaptation-lag limit is unmet for the call-rate probe.
+2. **No held-out evidence exists.** The held-out seeds were replayed once in error at another setting, so they are no longer unseen; any confirmation needs fresh seeds.
+3. **It is not poisoning-safe.** Under a flood of the attacker's own sessions, attacks inside an accepted pattern fall out of the block band; a call learned on an accepted call-rate or call-order key teaches the other detectors its target, value or amount; accepted volume raises the threshold.
+4. **The cold period is not covered** (A2.5).
+5. **The day and share rule has known limits.** After a day without sessions, one flagged session early in the day qualifies the day alone. The rule trusts the envelope's timestamp and session id: forward-dated calls get a key accepted on a busy agent, and after one timestamp far ahead only that day can qualify until the clock reaches it.
+6. **Calls without their own score are learned** (A2.5).
+7. **The evidence is narrow:** one selection seed, and for the poisoning tests one agent and one flood of each kind.
+
+### A2.10 Decisions left to the user
+
+1. **Whether the switch stays in the engine.** Default: it stays, off, as an experimental option (decision 011).
+2. **A budget for any further mechanism.** The budget of revisions set by the design is used up. Default: no further mechanism is built until the user approves one.
+3. **Fresh seeds for any confirmation.** Default: none generated until a candidate is frozen for confirmation.
+4. **The cold period** (A2.5, "for now"). Default: left as it is.
+5. **A rule that does not trust the envelope's timestamp, and holding a call that has no score of its own.** Default: both left open and recorded (A2.9 items 5 and 6).

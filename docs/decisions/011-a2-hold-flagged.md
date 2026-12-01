@@ -9,7 +9,8 @@ unseen (see "Departures"). Nothing in this file is a gate result table.
 
 Amended 2026-11-30, after the final whole-branch review of 2026-11-28: two changes to the opt-in
 hold code that the review had asked for were made at the user's instruction (see "Departures").
-The outcome above is unchanged.
+Amended 2026-12-01: the spec now carries Amendment A2 (see "Decision", item 7). The outcome above
+is unchanged.
 
 Protocol labels are used verbatim: "spec §5.2 allow-all" and "oracle-reviewer approval loop (labels
 act as a perfect human reviewer → optimistic)". "The controller" is the coordinating agent that ran
@@ -265,8 +266,11 @@ enumerated features and this flood (`in-pattern-evidence/README.md`):
 5. **No results matrix is published.** See the first item of "Departures".
 6. **README, writeup and leaderboard are unchanged.** Every number they publish is the default
    engine's, and the default did not change.
-7. **`docs/spec.md` is not amended.** Code comments already say "Amendment A2"; until the spec
-   carries that section, the mechanism's description of record is the design with its addendum.
+7. **`docs/spec.md` carries Amendment A2 since 2026-12-01.** It was appended at the user's
+   request, after this record. It describes the opt-in switch as the code has it, changes no
+   default and records no gate result; the spec text before it is unchanged. From that date the
+   mechanism's description of record is that section; before it, it was the design with its
+   addendum.
 8. **No further mechanism is approved.** The original budget of two revisions and the one extra
    are spent. A new mechanism needs a budget approved by the user and fresh seeds to confirm it.
 
@@ -412,7 +416,6 @@ enumerated features and this flood (`in-pattern-evidence/README.md`):
 ## Still owed
 
 - The user's decision on a budget for any further mechanism, and fresh seeds for its confirmation.
-- A spec amendment, if the opt-in switch is to be part of the spec.
 - A rule that does not trust the envelope's timestamp (open failure 12), and holding, not only
   counting, a flagged call that reaches `update()` without its own score (open failure 13).
 - The minor findings of the final whole-branch review that were parked, not fixed.
