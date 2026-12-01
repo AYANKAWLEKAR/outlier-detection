@@ -170,6 +170,13 @@ comments, documents and tests only): full gate clean in one run, `1720 passed, 5
 gate clean in one run, `1735 passed, 5 skipped, 8 deselected, 20 xfailed`, both latency tests
 passing. Seeds 1-3 were not read or replayed.
 
+At `8c8d09c` (after the spec amendment of D23: documents and tests only, nothing under `agentfw/`
+changed since `c7000f8`): one full run, on battery power with other applications running,
+`1755 passed, 1 failed, 5 skipped, 8 deselected, 20 xfailed`. The failure is the latency test
+`tests/perf/test_latency.py::test_score_p99_under_budget` (p99 289 µs against 200 µs, p50 154 µs
+against about 102 µs in the clean run at `c7000f8`). Run alone on the same battery it passed 3
+times in 7. The gate has not been run clean at this commit; it is to be run again on mains power.
+
 ## 8. Test-first pass (2026-11-26 to 2026-11-27; tests only, seed 0 only, no mechanism)
 
 Full tables and the route list: `tdd-plan.md` section 6. Protocol: spec §5.2 allow-all, except the
