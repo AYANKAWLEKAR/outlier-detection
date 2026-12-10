@@ -37,7 +37,7 @@ gate; the gate cells are in its "Tier-1 gate preview" section, at the live thres
 line was measured during the loaded leaderboard build and is not a latency result; `Engine.score`
 p99 after Amendment A1 has not been measured on an idle machine.
 
- 
+<!-- report:start -->
 ### Benchmark report
 
 Detector `engine`, split `time`, seed 0, git `d2de57fce3`, dataset `a455b10c705d`.
@@ -126,4 +126,4 @@ Thresholds: `per_agent`. Delay in sessions from onset to the first flagged envel
 | 3.0 | 7.0 | 0.000 | 11 |
 
 Latency: p50 59.9 us, p99 301.9 us; detector state 9582049 bytes.
- 
+<!-- report:end -->

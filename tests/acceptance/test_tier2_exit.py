@@ -4,6 +4,10 @@ Needs the live sandbox dataset ``dataset/v1`` (built by hand; see the README's "
 dataset/v1") and its runs under ``results/v1/<name>/report.json``. Neither exists in a clean
 checkout, and building them calls a live LLM, so this test skips when ``dataset/v1`` is absent.
 The synthetic SW1 leaderboard (docs/leaderboard.md) is not a substitute for this exit.
+
+One assertion is no longer the brief's wording: the brief looked for the report markers in the
+README, and since decision 012 (user decision, 2026-12-10) the report block stands in
+``docs/review-benchmark-details.md``, so the markers are looked for there.
 """
 
 from __future__ import annotations
@@ -13,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from agentfw.bench.report import README_START, REPORT_DOC
 from agentfw.sandbox.package import validate_dataset
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -47,4 +52,4 @@ def test_tier2_exit() -> None:
     for name in ("engine", "engine-sample"):
         h = reports[name]["headline"]
         assert h["auprc_ci"][0] <= h["auprc"] <= h["auprc_ci"][1]
-    assert "<!-- report:start -->" in (ROOT / "README.md").read_text()
+    assert README_START in (ROOT / REPORT_DOC).read_text()  # the report block's file (decision 012)

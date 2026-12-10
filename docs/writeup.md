@@ -279,7 +279,8 @@ attacks, best-row scores, thresholds, top-detector counts) were read from
 those files and the script that read them are not committed, as decision 008 marks such numbers.
 The other numbers are published elsewhere: gate cells, benign and control FPRs and top-1 shares
 are cells of `docs/decisions/evidence/a1-gate/matrix.json`, the per-agent FPR@95 is
-`docs/leaderboard.md`'s, and the `slow_drift` envelope recall is the README report block's.
+`docs/leaderboard.md`'s, and the `slow_drift` envelope recall is the report block's in
+`docs/review-benchmark-details.md`.
 
 - **Under spec §5.2 allow-all, saturated thresholds hide near-certain anomalies.** The median
   live threshold is ≥ 0.999 on 18 of 20 agents (2 of 20 under the oracle-reviewer approval loop

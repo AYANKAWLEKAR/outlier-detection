@@ -33,7 +33,14 @@ from agentfw.bench.replay import (
     replay,
     write_score_table,
 )
-from agentfw.bench.report import RunMeta, build_report, git_sha, render_markdown, update_readme
+from agentfw.bench.report import (
+    REPORT_DOC,
+    RunMeta,
+    build_report,
+    git_sha,
+    render_markdown,
+    update_readme,
+)
 from agentfw.bench.sampling import sample_counts, stratified_sample
 from agentfw.core.config import EngineConfig
 from agentfw.sandbox.llm import OpenAICompatClient
@@ -194,7 +201,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="replay protocol: review = oracle-reviewer approval loop (default; labels act as a "
         "perfect human reviewer, optimistic); allow = spec §5.2 allow-all",
     )
-    p.add_argument("--update-readme", action="store_true")
+    p.add_argument(
+        "--update-readme",
+        action="store_true",
+        help=f"rewrite the report block of {REPORT_DOC} (the block left the README, decision 012)",
+    )
     p.add_argument(
         "--ablations",
         type=lambda s: [v for v in s.split(",") if v],
@@ -217,7 +228,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         **kw,
     )
     if a.update_readme:
-        update_readme(Path("README.md"), (out / "report.md").read_text())
+        update_readme(REPORT_DOC, (out / "report.md").read_text())
     print(out)
 
 

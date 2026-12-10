@@ -9,7 +9,13 @@ import pytest
 
 from agentfw.bench.metrics import GATE_FAMILIES, GateCell, GatePreview, compute_all
 from agentfw.bench.replay import PROTOCOL_LABELS, ScoreRow, SplitSpec
-from agentfw.bench.report import RunMeta, build_report, render_markdown, update_readme
+from agentfw.bench.report import (
+    REPORT_DOC,
+    RunMeta,
+    build_report,
+    render_markdown,
+    update_readme,
+)
 from agentfw.bench.run import run
 
 TOP_KEYS = {
@@ -139,16 +145,21 @@ def test_cli_end_to_end_update_readme(
 ) -> None:
     from agentfw.bench.run import main
 
-    (tmp_path / "README.md").write_text("hi\n<!-- report:start -->\nOLDMARK\n<!-- report:end -->\n")
+    # Decision 012: the report block stands in the details file, and the README is not rewritten.
+    doc = tmp_path / REPORT_DOC
+    doc.parent.mkdir(parents=True)
+    doc.write_text("hi\n<!-- report:start -->\nOLDMARK\n<!-- report:end -->\n")
+    (tmp_path / "README.md").write_text("status only, no markers\n")
     monkeypatch.chdir(tmp_path)
     args = ["--traces", str(tiny_dataset), "--detector", "random", "--out", "o", "--n-boot", "5"]
     main([*args, "--update-readme"])
-    first = (tmp_path / "README.md").read_text()
+    first = doc.read_text()
     assert "FPR@95" in first and "OLDMARK" not in first
     main([*args, "--update-readme"])
     # wall-clock latency is measured per run, so mask it before comparing the two renderings
     mask = re.compile(r"p50 [\d.]+ us, p99 [\d.]+ us")
-    assert mask.sub("", (tmp_path / "README.md").read_text()) == mask.sub("", first)
+    assert mask.sub("", doc.read_text()) == mask.sub("", first)
+    assert (tmp_path / "README.md").read_text() == "status only, no markers\n"
     assert (tmp_path / "o" / "report.json").is_file()
 
 

@@ -29,6 +29,7 @@ from agentfw.bench.replay import SplitSpec, protocol_label
 __all__ = [
     "README_END",
     "README_START",
+    "REPORT_DOC",
     "RunMeta",
     "build_report",
     "render_markdown",
@@ -37,6 +38,8 @@ __all__ = [
 
 README_START = "<!-- report:start -->"
 README_END = "<!-- report:end -->"
+# The file that holds the report block. It was the README until decision 012 (2026-12-10).
+REPORT_DOC = Path("docs/review-benchmark-details.md")
 
 AGENT_SPLIT_NOTE = (
     "Split is by agent: per-agent thresholds fall back to the pooled train ECDF for held-out "
