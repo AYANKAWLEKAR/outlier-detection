@@ -89,6 +89,20 @@ A1_DEFAULTS: dict[str, object] = {
     "mag_bool_numeric": True,
 }
 
+# Amendment A2: opt-in (learn_flagged stays "all"); the hold_* values are frozen from the seed-0
+# grid (the revision-2 fallback point hold-theta-w500-s3-d3-m10-nid; revision 3 not retained).
+A2_DEFAULTS: dict[str, object] = {
+    "learn_flagged": "all",
+    "hold_cal": "theta",
+    "hold_warm_n": 500,
+    "hold_min_sessions": 3,
+    "hold_min_days": 3,
+    "hold_max_keys": 4096,
+    "hold_min_share": 0.10,
+    "hold_nov_count": "id",
+    "hold_cal_est": "once",
+}
+
 
 def test_engine_config_defaults_match_global_constraints() -> None:
     expected = (
@@ -98,6 +112,7 @@ def test_engine_config_defaults_match_global_constraints() -> None:
         | DECISION_OVERRIDES
         | USER_DECISION_DEFAULTS
         | A1_DEFAULTS
+        | A2_DEFAULTS
     )
     assert dataclasses.asdict(EngineConfig()) == expected
 
@@ -149,3 +164,18 @@ def test_tool_hint_defaults_and_immutability() -> None:
         h2.kind = "read"  # type: ignore[misc]
     with pytest.raises(TypeError):
         h2.field_hints["x"] = "count"  # type: ignore[index]
+
+
+def test_hold_fields_default_to_the_frozen_grid_point() -> None:
+    cfg = EngineConfig()
+    assert cfg.learn_flagged == "all"
+    assert (
+        cfg.hold_cal,
+        cfg.hold_warm_n,
+        cfg.hold_min_sessions,
+        cfg.hold_min_days,
+        cfg.hold_max_keys,
+        cfg.hold_min_share,
+        cfg.hold_nov_count,
+        cfg.hold_cal_est,
+    ) == ("theta", 500, 3, 3, 4096, 0.10, "id", "once")

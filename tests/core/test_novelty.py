@@ -117,6 +117,31 @@ def test_singleton_decrements_on_second_sighting(nov: NoveltyDetector) -> None:
     assert (rec.n_total, rec.n_singletons, rec.n_distinct) == (201, 1, 3)
 
 
+def _counts(det: NoveltyDetector, path: str) -> tuple[int, int, int]:
+    rec = det._store.get(key_nov(AGENT, TOOL, path))
+    assert isinstance(rec, NoveltyRecord)
+    return rec.n_total, rec.n_singletons, rec.n_distinct
+
+
+def test_count_unseen_creates_the_record(nov: NoveltyDetector) -> None:
+    assert nov._store.get(key_nov(AGENT, TOOL, "cid")) is None
+    nov.count_unseen(AGENT, TOOL, "cid")
+    assert _counts(nov, "cid") == (1, 1, 1)
+    rec = nov._store.get(key_nov(AGENT, TOOL, "cid"))
+    assert isinstance(rec, NoveltyRecord) and not rec.seen and rec.evicted is None
+
+
+def test_count_unseen_bumps_counts_and_leaves_the_value_unseen(nov: NoveltyDetector) -> None:
+    feed(nov, "currency", ["usd", "eur"] * 25)  # n=50, no singletons: an unseen value scores 1
+    assert score(nov, "currency", "jpy") == pytest.approx(1.0)
+    nov.count_unseen(AGENT, TOOL, "currency")
+    assert _counts(nov, "currency") == (51, 1, 3)
+    nov.count_unseen(AGENT, TOOL, "currency")
+    assert _counts(nov, "currency") == (52, 2, 4)
+    assert score(nov, "currency", "jpy") == pytest.approx(1 - 2 / 52)  # still unseen
+    assert score(nov, "currency", "usd") == 0.0
+
+
 def test_new_address_known_domain_vs_new_domain(nov: NoveltyDetector) -> None:
     for i in range(300):  # 300 distinct addresses, one domain
         nov.update(env({"to": [f"user{i}@acme.example"]}), CAT)

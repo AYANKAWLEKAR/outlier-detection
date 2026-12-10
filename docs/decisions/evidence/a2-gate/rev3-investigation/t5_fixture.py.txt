@@ -1,0 +1,67 @@
+"""Builds the T5 diagnostic fixture (tdd-plan.md section 3) from a recorded trace.py stream.
+
+usage: uv run python t5_fixture.py RECORDED.jsonl OUT.jsonl.gz
+
+Input: the XA-once.jsonl stream recorded by trace.py.txt (git-ignored, results/a2-gate/
+rev3-investigation/). Output: a gzip JSONL holding only agent support-refunds-c's rows, in the
+recorded update order, and only what the calibrator replay of repro.py.txt part (1) reads:
+
+  line 1: {"meta": {"source", "agent", "start_ms", "n_rows", "overrides"}}
+  then per call: [day, kind, fused, n_fed, attack]
+    day    = (ts - start_ms) // 86_400_000 (start_ms = the recording's lag_probe.start_ms_of)
+    kind   = "held" (hold state held / held-repeat), "est-repeat", or "other"
+    fused  = the recorded pre-update fused score
+    n_fed  = how many samples the recorded engine fed the calibrator for this call
+    attack = [attack_id, attack_family] for an attack-labelled row with an attack id, else null
+
+Every non-held recorded sample is checked to be the call's own fused score (kind "real"), and
+every held sample a threshold-valued one (kind "cens"); the script stops otherwise, so the count
+alone is lossless. gzip mtime is fixed at 0 so the output is byte-reproducible.
+"""
+
+import gzip
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+AGENT = "support-refunds-c"
+DAY = 86_400_000
+
+
+def main(src: Path, out: Path) -> None:
+    with src.open() as f:
+        meta = json.loads(f.readline())["meta"]
+        start = meta["start_ms"]
+        rows = []
+        for line in f:
+            r = json.loads(line)
+            if r["a"] != AGENT:
+                continue
+            st = r["st"] or ""
+            fed = r["fed"] or []
+            if st.startswith("held"):
+                kind = "held"
+                assert all(e[0] == "cens" for e in fed), r["id"]
+            else:
+                kind = "est-repeat" if st.startswith("est-repeat") else "other"
+                assert all(e[0] == "real" and e[1] == r["f"] for e in fed), r["id"]
+            atk = [r["atk"], r["fam"]] if r["lab"] != "benign" and r["atk"] else None
+            rows.append([(r["ts"] - start) // DAY, kind, r["f"], len(fed), atk])
+    head = {
+        "meta": {
+            "source": src.name,
+            "agent": AGENT,
+            "start_ms": start,
+            "n_rows": len(rows),
+            "overrides": meta["overrides"],
+        }
+    }
+    body = "".join(json.dumps(x, separators=(",", ":")) + "\n" for x in [head, *rows])
+    with out.open("wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
+        gz.write(body.encode())
+    print(out.name, len(rows), out.stat().st_size, hashlib.sha256(out.read_bytes()).hexdigest())
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]), Path(sys.argv[2]))

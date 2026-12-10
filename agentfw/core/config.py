@@ -10,6 +10,14 @@ __all__ = [
     "CalCensor",
     "Direction",
     "EngineConfig",
+    "HOLD_CAL_EST_MODES",
+    "HOLD_CAL_MODES",
+    "HOLD_NOV_COUNT_MODES",
+    "LEARN_FLAGGED_MODES",
+    "HoldCal",
+    "HoldCalEst",
+    "HoldNovCount",
+    "LearnFlagged",
     "PriorsMode",
     "ScoreModel",
     "VelCountStat",
@@ -20,7 +28,15 @@ Direction = Literal["up", "both"]
 CalCensor = Literal["none", "drop", "winsorize"]
 VelCountStat = Literal["logz", "poisson"]
 ScoreModel = Literal["z", "tail"]
+LearnFlagged = Literal["all", "hold"]
+HoldCal = Literal["skip", "theta"]
+HoldNovCount = Literal["off", "id", "all"]
+HoldCalEst = Literal["once", "all"]
 CAL_CENSOR_MODES: tuple[CalCensor, ...] = ("none", "drop", "winsorize")
+LEARN_FLAGGED_MODES: tuple[LearnFlagged, ...] = ("all", "hold")
+HOLD_CAL_MODES: tuple[HoldCal, ...] = ("skip", "theta")
+HOLD_NOV_COUNT_MODES: tuple[HoldNovCount, ...] = ("off", "id", "all")
+HOLD_CAL_EST_MODES: tuple[HoldCalEst, ...] = ("once", "all")
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -116,6 +132,37 @@ class EngineConfig:
     cal_censor: CalCensor = "none"
     # ... applied only once the agent's calibrator holds this many scores (shadow, then censor).
     cal_censor_min_n: int = 0
+    # Amendment A2 (hold what the engine flags), opt-in. "all" (today): every ALLOWED or APPROVED
+    # call is learned from. "hold": once the agent's calibrator is warm (hold_warm_n scores), a
+    # flagged ALLOWED call is held back from the detector baselines until its pattern recurs; with
+    # hold_cal="theta" the calibrator gets the threshold in place of its score. Frozen from the
+    # seed-0 grid: the pre-registered fallback point of revision 2,
+    # hold-theta-w500-s3-d3-m10-nid (docs/decisions/evidence/a2-gate/grid-r2.md).
+    # No point met both the criterion and the adaptation-lag limit on seed 0, so none was
+    # selected; these constants are the fallback rule's point. The freeze was decided after seeds
+    # 1-3 had been replayed once in error (at the revision-3 constants), so it is not blind to
+    # them. hold_cal_est="all" (revision 3, a later protocol amendment) was investigated and not
+    # retained: docs/decisions/evidence/a2-gate/rev3-investigation/README.md. See
+    # docs/decisions/011-a2-hold-flagged.md.
+    learn_flagged: LearnFlagged = "all"
+    # What the calibrator sees for a held call: "skip" nothing, "theta" the threshold.
+    hold_cal: HoldCal = "theta"
+    hold_warm_n: int = 500
+    hold_min_sessions: int = 3
+    hold_min_days: int = 3
+    hold_max_keys: int = 4096
+    # Revision 1 (task 6a): a day counts toward hold_min_days only if the key was flagged that day
+    # in >= max(1, ceil(hold_min_share * D)) distinct sessions of the agent, D = max(the agent's
+    # distinct sessions on the previous day, so far today). 0.0: off (the rule above unchanged).
+    hold_min_share: float = 0.10
+    # Revision 2 (task 6b): a held call whose top hit is a novelty first sighting (its key new in
+    # the hold table) still counts as a new value of the field's novelty record (counts only, the
+    # value stays unseen), on paths typed "id": ID, "all": ID or CATEGORICAL. "off": never.
+    hold_nov_count: HoldNovCount = "id"
+    # Revision 3 (task 6c): what the calibrator sees for a call whose key is established. "once":
+    # its fused score on the first touch of each (session, key) only. "all": every such call's
+    # fused score, as for an unflagged allowed call.
+    hold_cal_est: HoldCalEst = "once"
 
     def replace(self, **kw: Any) -> EngineConfig:
         """Return a copy with the given fields changed (``TypeError`` on unknown names)."""

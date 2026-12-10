@@ -52,6 +52,11 @@ Cold keys (``n_total < mag_cold_n``, ruling NV1) may consult the pooled prior (Â
 scored with the prior's counts times ``prior_novelty_discount`` (D-012). With no prior the
 behaviour is exactly the formula above.
 
+Amendment A2 revision 2 (``hold_nov_count``): the engine calls ``count_unseen(agent, tool,
+path)`` for a held first sighting. It adds one to ``n_total``, ``n_singletons`` and
+``n_distinct`` (creating the record if needed) without adding the value to the LRU or the
+sketch: the field's estimated new-value rate keeps growing while held values stay unseen.
+
 ``score`` is pure: it never reorders the LRU. Only ``update`` touches LRU order. When an evicted
 value reappears it is re-inserted with count ``estimate + 1`` (and ``n_singletons`` decremented if
 the estimate was 1).
@@ -253,6 +258,17 @@ class NoveltyDetector:
             if ds is not None:
                 out.append(ds)
         return out
+
+    def count_unseen(self, agent: str, tool: str, path: str) -> None:
+        """Count one new singleton value of the path without learning the value (A2 rev. 2)."""
+        key = key_nov(agent, tool, path)
+        rec = self._record(key)
+        if rec is None:
+            rec = NoveltyRecord()
+            self._store.put(key, rec)
+        rec.n_total += 1
+        rec.n_singletons += 1
+        rec.n_distinct += 1
 
     def update(self, e: ActionEnvelope, types: TypeView) -> None:
         for path, values in iter_fields(e):

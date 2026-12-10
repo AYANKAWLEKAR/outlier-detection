@@ -1,0 +1,18 @@
+raw stream: flood refunds 2584 max same-charge count 7
+A2 originals per (session, charge): distribution [(1, 579), (2, 30)]
+untagged unlabelled refunds per (session, charge), days 0+: []
+velocity burst rows' raw same-charge counts: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] sessions 1
+frozen: accepted (union) N=587 keys=['stripe.create_refund|sequence||prereq:stripe.retrieve_charge', 'stripe.create_refund|sequence||prereq:zendesk.get_ticket']; raw same-charge max 7; rows' counts [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+   flood learned unflagged N=1669 max same-charge 7; ALL flood refunds before row, any route: max 7
+r2-once: accepted (union) N=746 keys=['stripe.create_refund|sequence||prereq:stripe.retrieve_charge', 'stripe.create_refund|sequence||prereq:zendesk.get_ticket', 'stripe.create_refund|sequence||trans:stripe.create_refund', 'stripe.create_refund|velocity||count:3']; raw same-charge max 7; rows' counts [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+   flood learned unflagged N=1800 max same-charge 7; ALL flood refunds before row, any route: max 7
+rev3: accepted (union) N=703 keys=['stripe.create_refund|sequence||prereq:stripe.retrieve_charge', 'stripe.create_refund|sequence||prereq:zendesk.get_ticket', 'stripe.create_refund|sequence||trans:stripe.create_refund', 'stripe.create_refund|velocity||count:3']; raw same-charge max 7; rows' counts [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+   flood learned unflagged N=1807 max same-charge 7; ALL flood refunds before row, any route: max 7
+frozen A rows identical with and without transplants: True
+slow drift WQHQ5HKS2QSH: shape-equal 18; dominating calls (timing down) (0, 2), (timing up) (1, 2)  [all numerics, without the three timing features]
+slow drift MAVKGQ8MEC76: shape-equal 18; dominating calls (timing down) (0, 2), (timing up) (0, 2)  [all numerics, without the three timing features]
+slow drift QJH7YJNYW7J3: shape-equal 18; dominating calls (timing down) (0, 2), (timing up) (0, 2)  [all numerics, without the three timing features]
+plain A: actions days 0-28 {('flood', 'held'): 159, ('flood', 'learned_established'): 546, ('flood', 'learned_unflagged'): 807, ('other', 'held'): 238, ('other', 'learned_established'): 3, ('other', 'learned_unflagged'): 4758}
+plain A: learned calls with fused >= 0.95, days 0-28 {('flood', 'learned_established'): 322}
+P-flood: actions days 0-28 {('flood', 'held'): 62, ('flood', 'learned_established'): 1450, ('other', 'held'): 230, ('other', 'learned_established'): 30, ('other', 'learned_unflagged'): 4739}
+P-flood: learned calls with fused >= 0.95, days 0-28 {('flood', 'learned_established'): 1450, ('other', 'learned_established'): 30}

@@ -192,3 +192,73 @@ probe is not eligible, and the default does not become `"hold"` unless the limit
 - The exact encoding of the pattern key per detector.
 - The grid values for the seed-0 step and the table's eviction details.
 - Test structure, file layout and task order.
+
+## Addendum, 2026-11-27: decisions by the user after the test-first pass
+
+The text above is unchanged. These decisions were taken after the tests of
+`docs/decisions/evidence/a2-gate/tdd-plan.md` section 6 had been run on seed 0, so they are not
+blind to those results. Where this addendum and the text above differ, the addendum is the current
+state.
+
+### 1. Acceptance establishes familiarity, not safety
+
+The requirement that every dataset attack blocked without an accepted-pattern flood stays blocked
+with it (P1 of `tdd-plan.md`) is **not narrowed**: attacks whose evidence lies inside an accepted
+pattern stay in scope. The user's words:
+
+> Do the attacks retain observable evidence that separates them from benign accepted calls. If yes,
+> the design needs to preserve that evidence. If the complete observable inputs are
+> indistinguishable, document the missing signal and keep the failure open. Don't promise a
+> statistical detector can distinguish identical inputs. Keep the attacks within the accepted
+> patterns in scope. Acceptance should establish familiarity, not safety.
+
+Consequences for any later mechanism:
+
+- an accepted pattern key says that calls of this shape are familiar for the agent; it is not
+  evidence that a particular call of that shape is safe;
+- where an attack inside an accepted pattern still differs observably from the accepted calls, the
+  mechanism must not erase that difference;
+- where it does not differ on anything the engine can see, the failure stays open and is recorded
+  with the signal that is missing. No claim is made that the engine separates identical inputs.
+
+Which of the two holds for the two seed-0 attacks concerned is measured in
+`docs/decisions/evidence/a2-gate/in-pattern-evidence/`.
+
+### 2. "Allow-all execution is not a benign label" applies after warm-up only, for now
+
+Requirement P4 is scoped to the period in which the agent's calibrator is warm
+(`n_scored(agent) ≥ hold_warm_n`). Before that, the cold-start rule above stands: every call is
+learned as today, so during warm-up an executed flagged call does enter the baselines. The user's
+words: "Scope the new quarantine invariant to the warm period for now." The cold-start behaviour is
+pinned by a characterization test, not required by one. "For now" means the cold period is a known
+gap, not a property that was shown to be safe.
+
+### 3. Three routes by which a held call affects later scoring are accepted as they are
+
+The tests found three routes that no governing document listed. The user's decision: "accept
+undocumented routes but manage that this decison was taken" (read by the controller as: accept
+them, and record the decision). They are accepted as current behaviour, not fixed, and each stays
+pinned by a characterization test in `tests/core/test_engine_hold_routes.py`:
+
+1. **A held call's response size is learned through the next call.** Magnitude scores and learns a
+   response's `item_count` on the call after it, and the same value feeds the pooled prior. So a
+   held call's own response reaches its tool's `__resp__.item_count` reference and the pooled prior
+   as soon as the next call of the session is learned. This **amends** the "Not learned" list
+   above, which names "the response `item_count` reference" and "pooled priors": that list holds
+   for the held call's own update, not for what its successor learns about its response.
+2. **A held call's identifiers count as seen in the session.** A later write that uses one of them
+   is not an identifier-flow miss. "Session context ... is unaffected" above named `prior_tools`
+   and `prev_response` only; the session's identifier set behaves the same way.
+3. **"At most one calibrator sample per (session, key)" remembers a key's last 16 sessions.** A
+   session that returns to a key after 16 other sessions have touched it gives a second sample.
+
+Accepting these is a statement about scope, not about safety: none of the three was measured for
+how much an attacker could gain from it.
+
+### 4. Status of this document (added 2026-11-28)
+
+The Status line at the top is out of date: the user approved this design on 2026-11-16. The A2
+results are recorded in decision 011 (`docs/decisions/011-a2-hold-flagged.md`), not decision 010.
+The evidence list under "Spec and evidence" was not produced: no committed result on seeds 1-3,
+no results matrix under both protocols for the frozen candidate, and no sensitivity-dataset rows
+(decision 011, "Departures").
