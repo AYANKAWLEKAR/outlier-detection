@@ -3,7 +3,8 @@
 Status: **decided by the user (2026-12-10).** Asked which side should give way, the README as
 rewritten on 2026-12-09 or the spec sentence quoted below, the user chose: "Keep new README".
 
-The numbers 010 and 011 are taken by decision records on branches that are not merged yet.
+When this record was written (2026-12-10) the numbers 010 and 011 were taken by decision records
+on two feature branches not yet merged into main (trajectory monitoring and Amendment A2).
 
 ## Context
 

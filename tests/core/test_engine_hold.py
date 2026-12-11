@@ -6,7 +6,7 @@ import math
 from collections.abc import Iterable
 from functools import cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import numpy as np
 import orjson
@@ -905,17 +905,54 @@ def test_trajectory_switches_still_work_with_hold_off(name: str) -> None:
     Engine(EngineConfig(), enabled=ALL_DETECTORS | {"vital"})
 
 
-def test_trajectory_on_names_every_trajectory_switch_of_the_config() -> None:
-    """A switch added to the trajectory features later must be added here and to the engine's
-    list: every bool or mode field declared between ``seq_age_discount`` and ``learn_flagged``
-    that is off by default is in the list."""
+#: Every on/off or mode field of ``EngineConfig`` that is not a trajectory switch (the detector
+#: options that predate both features, ``cal_censor`` with its own refusal, and hold mode's own
+#: modes). A new bool or mode field must be put here or in the engine's refusal list.
+NOT_TRAJECTORY: Final = frozenset(
+    {
+        "mag_direction_default",
+        "mag_resp_signal",
+        "mag_score",
+        "mag_bool_numeric",
+        "priors_mode",
+        "vel_sum_signal",
+        "vel_count_attempts",
+        "vel_count_stat",
+        "seq_prereq_graded",
+        "cal_censor",
+        "learn_flagged",
+        "hold_cal",
+        "hold_nov_count",
+        "hold_cal_est",
+    }
+)
+
+
+def test_every_switch_of_the_config_is_trajectory_or_listed_as_not() -> None:
+    """A bool or mode switch added later cannot run with hold mode by oversight: every such field
+    of ``EngineConfig``, wherever it is declared and whatever its default, is either refused by
+    the engine under hold or named in :data:`NOT_TRAJECTORY`; the engine's list is the bench's
+    "every trajectory switch on" (``registry.TRAJ_SWITCHES``); and ``vital``, which the engine
+    refuses by name, is the only detector beyond the v1 four. A switch of another kind (a count
+    or a rate where 0 is off) is not seen here: every trajectory switch so far is a bool or a
+    mode."""
     import dataclasses
 
+    from agentfw.bench.registry import TRAJ_SWITCHES
     from agentfw.core import engine as engine_mod
 
-    names = [f.name for f in dataclasses.fields(EngineConfig)]
-    span = names[names.index("seq_age_discount") : names.index("learn_flagged")]
+    opt_in = engine_mod.KNOWN_DETECTORS - engine_mod.ALL_DETECTORS
+    assert opt_in == {engine_mod.VITAL}
+
     default = EngineConfig()
-    switches = {n for n in span if getattr(default, n) is False or getattr(default, n) == "off"}
-    assert switches == set(TRAJECTORY_ON)
-    assert set(engine_mod._TRAJECTORY_SWITCHES) == set(TRAJECTORY_ON)
+    switches = {
+        f.name
+        for f in dataclasses.fields(EngineConfig)
+        if isinstance(getattr(default, f.name), bool | str)
+    }
+    refused = set(engine_mod._TRAJECTORY_SWITCHES)
+    assert refused == set(TRAJECTORY_ON) == set(TRAJ_SWITCHES)
+    assert not refused & NOT_TRAJECTORY
+    assert switches == refused | NOT_TRAJECTORY
+    for name in refused:  # the engine reads "off" as False or "off": every switch starts there
+        assert getattr(default, name) in (False, "off"), name

@@ -49,6 +49,12 @@ Revision 3 (``hold_cal_est``, default ``"once"``: the rule above; revision 3 was
 not retained): the opt-in ``"all"`` feeds the calibrator the fused score of every call of an
 established key, as an unflagged allowed call does.
 
+``"hold"`` is refused at start-up together with any trajectory switch (``_TRAJECTORY_SWITCHES``)
+or the ``vital`` detector: the two were built and measured apart, and neither what "flagged"
+means once a trajectory stage changes the decision nor a held call's place in the session window
+has been decided. With ``"hold"`` every trajectory stage is therefore off and the decision is the
+§6.8 band.
+
 A call that is learned (outcome ``ALLOWED`` or ``APPROVED``, and not held under Amendment A2:
 the "as below" of the paragraphs above), in order:
 

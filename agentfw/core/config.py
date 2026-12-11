@@ -239,6 +239,9 @@ class EngineConfig:
     # them. hold_cal_est="all" (revision 3, a later protocol amendment) was investigated and not
     # retained: docs/decisions/evidence/a2-gate/rev3-investigation/README.md. See
     # docs/decisions/011-a2-hold-flagged.md.
+    # "hold" is refused at Engine start-up with cal_censor other than "none", and with any
+    # trajectory switch above on or the vital detector enabled: hold mode and the trajectory
+    # features were each built and measured with the other off, and how they combine is undecided.
     learn_flagged: LearnFlagged = "all"
     # What the calibrator sees for a held call: "skip" nothing, "theta" the threshold.
     hold_cal: HoldCal = "theta"

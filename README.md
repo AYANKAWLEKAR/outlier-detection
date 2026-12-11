@@ -75,7 +75,7 @@ of SW1 extended by the runaway and splice families; the rendered report is
 [docs/trajectory-benchmark.md](docs/trajectory-benchmark.md). Under both spec §5.2 allow-all and
 the oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic),
 `br_mode="modulate"` and `provisional` are net-negative as built, and all switches together raise
-the decision benign FPR from about 1% to about 11% (spec §5.2 allow-all).
+the decision benign FPR from about 1% to about 12% (spec §5.2 allow-all).
 [Decision 010](docs/decisions/010-trajectory-defaults.md) proposes defaults per switch and lists
 the open user decisions (T-30, T-38, T-47, T-51). No default changes until the user decides.
 
