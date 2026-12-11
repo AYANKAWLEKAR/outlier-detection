@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Literal
 
@@ -42,6 +42,7 @@ __all__ = [
     "Manifest",
     "generate",
     "main",
+    "pre_trajectory_traces_sha",
     "sw1_config",
     "tool_schemas",
     "topup_rng",
@@ -199,6 +200,25 @@ def tool_schemas(catalog: Catalog, captured_at: int) -> list[ToolSchema]:
 
 def _jsonl(rows: Sequence[Mapping[str, object]]) -> bytes:
     return b"".join(orjson.dumps(r, option=orjson.OPT_SORT_KEYS) + b"\n" for r in rows)
+
+
+def pre_trajectory_traces_sha(lines: Iterable[bytes]) -> str:
+    """sha256 of the trace lines with ``task_ids`` and ``response_meta.fp`` removed, each row
+    written as the generator writes it (sorted keys).
+
+    Those two fields came with the trajectory work (a session's first call names its task ids, a
+    response carries its fingerprint). The dataset ids published before it (``matrix.json``,
+    decision 008, the leaderboard) are the sha256 of ``traces.jsonl`` without them, so this is the
+    id to compare with those: equal for a dataset written before the fields existed, and equal for
+    one written since exactly when nothing else in the traces changed."""
+    h = hashlib.sha256()
+    for ln in lines:
+        row = orjson.loads(ln)
+        row.pop("task_ids", None)
+        if row.get("response_meta"):
+            row["response_meta"].pop("fp", None)
+        h.update(orjson.dumps(row, option=orjson.OPT_SORT_KEYS) + b"\n")
+    return h.hexdigest()
 
 
 def generate(cfg: GenerateConfig, out_dir: Path) -> Manifest:

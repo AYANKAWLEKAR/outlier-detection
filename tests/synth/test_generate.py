@@ -28,6 +28,7 @@ from agentfw.synth.generate import (
     attack_rng,
     generate,
     main,
+    pre_trajectory_traces_sha,
     sw1_config,
     topup_rng,
 )
@@ -181,18 +182,16 @@ SMALL_OWN_FILES = {
     "traces.jsonl": "dbdef7b8ec5a6b46129eca21e22e92605d5d8885b3489cf133e721d6e0e84ec1",
     "labels.jsonl": "61b91dafe656b5300ef8a4f346c8472d5c38aa2126267c6e673a03858ed0c20c",
 }
+#: The same traces as the generator writes them today, ``task_ids`` and ``response_meta.fp``
+#: included: the fast suite's pin of those two fields (the trajectory bench reads them).
+SMALL_OWN_TRACES_WRITTEN = "63ee17ee4ec8d17aa6e1785e3b9ca93fa56fce7ece38be75ab0b4f42f478ceee"
 
 
 def _strip_trace_fields(lines: list[bytes]) -> str:
-    """sha256 of the trace lines minus ``task_ids`` and ``response_meta.fp``, as written."""
-    out = bytearray()
-    for ln in lines:
-        row = orjson.loads(ln)
-        row.pop("task_ids", None)
-        if row.get("response_meta"):
-            row["response_meta"].pop("fp", None)
-        out += orjson.dumps(row, option=orjson.OPT_SORT_KEYS) + b"\n"
-    return hashlib.sha256(bytes(out)).hexdigest()
+    """sha256 of the trace lines minus ``task_ids`` and ``response_meta.fp``, as written: the
+    generator's own ``pre_trajectory_traces_sha``, which the pinned digests below hold to the
+    bytes written before the two fields existed."""
+    return pre_trajectory_traces_sha(lines)
 
 
 def small_cfg(**kw: object) -> GenerateConfig:
@@ -423,7 +422,7 @@ def test_default_generator_is_unchanged(trio: Trio, tmp_path: Path) -> None:
     # still reproduces the pre-A1 bytes; the real file differs, so the fields cannot silently go.
     assert m.files["labels.jsonl"] == SMALL_OWN_FILES["labels.jsonl"]
     assert _strip_trace_fields(trio.own.trace_lines) == SMALL_OWN_FILES["traces.jsonl"]
-    assert m.files["traces.jsonl"] != SMALL_OWN_FILES["traces.jsonl"]
+    assert m.files["traces.jsonl"] == SMALL_OWN_TRACES_WRITTEN != SMALL_OWN_FILES["traces.jsonl"]
     assert any(b'"task_ids"' in ln for ln in trio.own.trace_lines)
     assert any(b'"fp"' in ln for ln in trio.own.trace_lines)
     # mode "own" never reads the multiple
@@ -524,6 +523,7 @@ SMALL_FAR_FILES = {
     "traces.jsonl": "1c4ed3825e25b2e31082837602648dab7cf1b1911d2f69c5d59f64048eb6bddf",
     "labels.jsonl": "23f455958d6cdca23cb43a5593b3e5537bcf3c5540721fe945cf215b6d8b1f3f",
 }
+SMALL_FAR_TRACES_WRITTEN = "69a67912f996f5ec77c3f406c089c53d2b2040d891594856e58e757aecde9b7a"
 Cand = tuple[str, str, int | float]  # (tool, arg, the call's own value)
 
 
@@ -795,6 +795,7 @@ def test_topup_is_deterministic_and_uses_its_own_stream(
     # the far traces are still byte-identical to the pinned digest.
     assert trio.far.manifest.files["labels.jsonl"] == SMALL_FAR_FILES["labels.jsonl"]
     assert _strip_trace_fields(trio.far.trace_lines) == SMALL_FAR_FILES["traces.jsonl"]
+    assert trio.far.manifest.files["traces.jsonl"] == SMALL_FAR_TRACES_WRITTEN
     assert trio.far.manifest.files != again.manifest.files
     assert not _topups(trio.far) and trio.far.manifest.counts["magnitude_topup"] == 0
     # the third stream (A1.4): its own, a function of the seed

@@ -61,7 +61,7 @@ from agentfw.bench.replay import (
 )
 from agentfw.bench.run import run
 from agentfw.core.normalize import SessionTracker, normalize
-from agentfw.synth.generate import sw1_config
+from agentfw.synth.generate import Manifest, pre_trajectory_traces_sha, sw1_config
 from tests.perf.test_latency import P99_BUDGET_US
 
 pytestmark = pytest.mark.slow
@@ -424,21 +424,42 @@ def test_tier1_score_latency_p99(
 
 
 def test_tier1_dataset_is_the_measured_matrix_dataset(
-    tier1_reports: dict[OutcomeMode, dict[str, Any]],
+    tier1_reports: dict[OutcomeMode, dict[str, Any]], sw1_seed0: Path
 ) -> None:
     """The SW1 dataset replayed here is the one ``matrix.json`` measured (seed-0 traces sha, read
-    from ``matrix.json`` only): the pins above and every published number describe this data."""
+    from ``matrix.json`` only): the pins above and every published number describe this data.
+
+    ``matrix.json`` as committed was measured before the generator wrote ``task_ids`` and
+    ``response_meta.fp`` into the traces (trajectory monitoring), and a re-measure records the sha
+    of the file as written. So its sha must equal the traces as written, or the traces minus those
+    two fields (``pre_trajectory_traces_sha``); any other change to a single call matches neither.
+    In the second case the README must name the as-written sha beside the published one."""
     want = {
         r["dataset_sha"]
         for r in orjson.loads(MATRIX.read_bytes())["rows"]
         if (r["dataset"], r["seed"]) == ("sw1", SW1.seed)
     }
     assert len(want) == 1, want
-    for mode, rep in tier1_reports.items():
-        got = str(rep["meta"]["dataset_sha"])[:12]
-        assert {got} == want, (
-            f"the SW1 traces sha {got} ({mode} run) is not matrix.json's sw1 seed-{SW1.seed} "
-            f"dataset_sha {want.pop()}: the generator output changed, so matrix.json and the docs "
-            "(README, writeup, decision 008, leaderboard) must be re-measured with "
-            "docs/decisions/evidence/a1-gate/run.sh"
+    written = Manifest.model_validate_json((sw1_seed0 / "manifest.json").read_bytes()).files[
+        "traces.jsonl"
+    ]
+    for mode, rep in tier1_reports.items():  # the reports replayed this directory
+        assert rep["meta"]["dataset_sha"] == written, mode
+    with (sw1_seed0 / "traces.jsonl").open("rb") as f:
+        core = pre_trajectory_traces_sha(f)[:12]
+    pinned = next(iter(want))
+    assert pinned in (written[:12], core), (
+        f"the SW1 traces (sha {written[:12]} as written, {core} without task_ids and "
+        f"response_meta.fp) are not matrix.json's sw1 seed-{SW1.seed} dataset_sha {pinned}: the "
+        "generator output changed, so matrix.json and the docs (README, writeup, decision 008, "
+        "leaderboard) must be re-measured with docs/decisions/evidence/a1-gate/run.sh, which "
+        "records the as-written sha"
+    )
+    if pinned != written[:12]:  # matrix.json predates the two fields this dataset carries
+        readme = " ".join((MATRIX.parents[4] / "README.md").read_text().split())
+        assert f"traces sha `{written[:12]}`" in readme and f"dataset `{core}`" in readme, (
+            f"the README must name the regenerated traces sha {written[:12]} beside the published "
+            f"dataset {core}: task_ids or response_meta.fp changed in the generator (the calls did "
+            "not), so update the README sentence and re-run python -m agentfw.bench.trajectory, "
+            "which reads those fields"
         )
