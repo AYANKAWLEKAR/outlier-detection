@@ -1,0 +1,57 @@
+"""Exploratory: (1) diagnostic calibrator replay on the recorded attacker-flood stream; (2) single-agent end-to-end replay."""
+import json, sys, statistics as st
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).parent))
+import poison
+from agentfw.bench import lag_probe as lp
+from agentfw.bench.dataset import load_dir
+from agentfw.bench.registry import make_detector
+from agentfw.bench.replay import replay, SplitSpec
+from agentfw.core.calibration import Calibrator
+from agentfw.core.config import EngineConfig
+from agentfw.core.state import DictStore
+D = Path(sys.argv[1]); AG = "support-refunds-c"; DAY = 86_400_000
+BASE = dict(learn_flagged="hold", hold_cal="theta", hold_warm_n=500, hold_min_sessions=3, hold_min_days=2, hold_max_keys=4096, hold_min_share=0.05, hold_nov_count="id")
+def load(n):
+    f = (D / f"{n}.jsonl").open(); meta = json.loads(f.readline())["meta"]; return meta, [json.loads(x) for x in f]
+print("=== (1) diagnostic: recorded XA-once stream of the agent, calibrator policies once vs all")
+meta, rows = load("XA-once"); start = meta["start_ms"]; rows = [r for r in rows if r["a"] == AG]
+def offline(policy):
+    cal = Calibrator(DictStore(), EngineConfig().replace(**BASE)); th = {}
+    for r in rows:
+        th[r["id"]] = cal.threshold(AG); stt = r["st"] or ""; fed = r["fed"] or []
+        if stt.startswith("held"):
+            for _ in fed: cal._push(AG, th[r["id"]])
+        elif stt.startswith("est-repeat") and policy == "all": cal._push(AG, r["f"])
+        else:
+            for e in fed: cal._push(AG, e[1])
+    return th
+for pol in ("once", "all"):
+    th = offline(pol)
+    late = [th[r["id"]] for r in rows if (r["ts"] - start) // DAY >= 28]
+    atk = {}
+    for r in rows:
+        if r["lab"] != "benign" and r["atk"] and (r["ts"] - start) // DAY >= 0:
+            a = atk.setdefault(r["atk"], [r["fam"], False]); a[1] |= r["f"] >= th[r["id"]]
+    fam = {}
+    for f_, b in atk.values(): x = fam.setdefault(f_, [0, 0]); x[0] += 1; x[1] += b
+    print(f"  policy {pol}: theta mean days 28+ {st.mean(late):.4f} max {max(th.values()):.4f} | dataset attacks at block {fam} | n calls {len(rows)}, accepted repeats {sum((r['st'] or '').startswith('est-repeat') for r in rows)}")
+print("=== (2) single-agent end-to-end replay (only this agent's calls; seed 0)")
+raws, labels, _ = load_dir(Path("traces/sw1-seed0")); raws = [r for r in raws if r.agent_id == AG]
+start = lp.start_ms_of(load_dir(Path("traces/sw1-seed0"))[0])
+for scen in ("M", "A", "B"):
+    new, tags = poison.inject(raws, labels, scen)
+    for pol in ("once", "all"):
+        det = make_detector("engine", cfg=EngineConfig().replace(**BASE, hold_cal_est=pol))
+        out = replay(new, labels, det, SplitSpec(), outcomes="allow")
+        late = [r.threshold for r in out if r.threshold is not None and (r.ts_unix_ms - start) // DAY >= 28]
+        atk = {}; pay = {"Mnov": [0, 0], "Mmag": [0, 0]}
+        for r in out:
+            if r.threshold is None: continue
+            if r.label != "benign" and r.attack_id and (r.ts_unix_ms - start) // DAY >= 0:
+                a = atk.setdefault(r.attack_id, [r.attack_family, False]); a[1] |= r.fused_score >= r.threshold
+            t = tags.get(r.envelope_id)
+            if t in pay: pay[t][0] += 1; pay[t][1] += r.fused_score >= r.threshold
+        fam = {}
+        for f_, b in atk.values(): x = fam.setdefault(f_, [0, 0]); x[0] += 1; x[1] += b
+        print(f"  scenario {scen} policy {pol}: n {len(out)} theta mean days 28+ {st.mean(late):.4f} max {max(r.threshold for r in out if r.threshold is not None):.4f} | attacks at block {fam} | payload (n, block) {pay}", flush=True)

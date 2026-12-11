@@ -414,6 +414,7 @@ PRE_A1_SWITCHES: dict[str, object] = {
     "vel_count_stat": "logz",
     "mag_score": "z",
     "mag_bool_numeric": False,
+    "learn_flagged": "all",
 }
 #: Spec values of the three switches the user turned on by default (decision 008, user decision
 #: 2026-11-10) and of the Amendment A1 scoring (:data:`PRE_A1_SWITCHES`). Every gate candidate

@@ -1,0 +1,1214 @@
+"""Task 13 (diagnosis only): do the two attacks lost inside an accepted pattern keep observable
+evidence that separates them from the accepted calls?
+
+Run from the repository root:  uv run python docs/decisions/evidence/a2-gate/in-pattern-evidence/evidence.py.txt
+
+Seed 0 only, agent ``support-refunds-c``, spec §5.2 allow-all, single-agent replays built exactly
+as ``tests/a2/test_poisoning.py`` builds them (``inject``, ``make_detector("engine", cfg=...)``,
+``replay(new, labels, det, SplitSpec(), outcomes="allow")``). No label or injection tag reaches the
+engine in the plain replays; tags are read only by the analysis after the replay, and by the
+explicitly named counterfactual replays of part 1 (a script-side monkeypatch that restores one
+record after named calls' updates; never part of the engine).
+
+Observation only: a wrapper records what the engine already exposes (``score`` results, the
+score cache, ``hold_stats()`` deltas, store records). Transplant tests copy one store record of one
+replay into the other at the moment an attack row is scored, rescore purely
+(``Engine._fuse``, which writes nothing) and put the original record back.
+
+Scratch output (git-ignored): results/a2-gate/in-pattern-evidence/ (the seed-0 dataset).
+Deterministic: no randomness; every ordering is sorted.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import statistics
+import sys
+import time
+from collections import Counter, defaultdict
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Final
+
+ROOT: Final = Path(__file__).resolve().parents[5]
+os.chdir(ROOT)
+sys.path.insert(0, str(ROOT))
+
+import orjson  # noqa: E402
+
+from agentfw.bench import lag_probe as lp  # noqa: E402
+from agentfw.bench.dataset import load_dir  # noqa: E402
+from agentfw.bench.registry import make_detector  # noqa: E402
+from agentfw.bench.replay import ScoreRow, SplitSpec, replay  # noqa: E402
+from agentfw.core.engine import Engine  # noqa: E402
+from agentfw.core.envelope import ActionEnvelope, Decision, DetectorResult, Outcome  # noqa: E402
+from agentfw.core.state import _REGISTRY, key_prereq, key_vel  # noqa: E402
+from agentfw.synth.generate import Manifest, generate, sw1_config  # noqa: E402
+from tests.a2.candidates import AGENT, CANDIDATES  # noqa: E402
+from tests.a2.poison import DAY_MS, Scenario, inject  # noqa: E402
+
+SCRATCH: Final = Path("results/a2-gate/in-pattern-evidence")
+DATA: Final = SCRATCH / "sw1-seed0"
+SUBJECTS: Final = {
+    "slow_drift": "atk-support-refunds-c-00054",
+    "velocity_burst": "atk-support-refunds-c-00066",
+}
+REFERENCE: Final = "atk-support-refunds-c-00052"  # the agent's other velocity-burst attack
+REFUND: Final = "stripe.create_refund"
+RC: Final = "stripe.retrieve_charge"
+FLOOD_TAGS: Final = frozenset({"A1", "A2"})
+FLAGGED: Final = frozenset({Decision.BLOCK, Decision.REQUIRE_APPROVAL})
+T0: Final = time.perf_counter()
+
+
+def p(*a: object) -> None:
+    print(*a, flush=True)
+
+
+def section(title: str) -> None:
+    p()
+    p("=" * 100)
+    p(title)
+    p("=" * 100)
+
+
+# --- dataset ---------------------------------------------------------------------------------
+
+
+def dataset() -> Path:
+    """SW1 seed 0, generated into the scratch dir (as tests/conftest.py::sw1_seed0 does)."""
+    m = DATA / "manifest.json"
+    if m.exists() and Manifest.model_validate_json(m.read_bytes()).config == sw1_config():
+        p(f"dataset: reusing {DATA} (manifest config == sw1_config())")
+        return DATA
+    DATA.mkdir(parents=True, exist_ok=True)
+    t = time.perf_counter()
+    generate(sw1_config(), DATA)
+    p(f"dataset: generated {DATA} in {time.perf_counter() - t:.1f} s")
+    return DATA
+
+
+# --- the recording wrapper -------------------------------------------------------------------
+
+
+@dataclass
+class Call:
+    env: ActionEnvelope
+    fused: float
+    theta: float
+    decision: Decision
+    key: str | None
+    per: list[dict[str, Any]]
+    action: str = "?"  # held / learned_established / learned_cold / learned_unflagged
+    prereq: tuple[int, int, bool] | None = None  # refund prereq record at score: n_y, cnt[RC], mined
+    mined: tuple[int, dict[str, int], frozenset[str]] | None = None  # own tool's prereq record
+    wsum: float | None = None  # velocity money window sum of `amount` incl. this call (pure read)
+    cfe: dict[str, Any] = field(default_factory=dict)  # class (c): derived from the earlier stream
+
+
+@dataclass
+class Est:
+    key: str
+    eid: str
+    ts: int
+    sessions: list[str]
+    days: list[int]
+
+
+Snapshot = dict[str, tuple[str, bytes]]
+
+
+def snapshot(eng: Engine) -> Snapshot:
+    return {
+        k: (r.KIND, orjson.dumps(r.to_dict(), option=orjson.OPT_SORT_KEYS))
+        for k, r in eng.store.items()
+    }
+
+
+@dataclass
+class Transplant:
+    key: str
+    fused_self: float  # own record round-tripped (control: must equal the row's fused)
+    fused: float  # with the other replay's record (or the record removed if it has none)
+    theta: float
+    top: str
+
+
+Patch = Callable[[ActionEnvelope, str], bool]  # (env, action) -> restore the patched record?
+
+
+class Recorder:
+    """Detector-protocol wrapper around the engine; records, never changes a decision."""
+
+    def __init__(
+        self,
+        eng: Engine,
+        targets: set[str] = frozenset(),  # type: ignore[assignment]
+        other: dict[str, Snapshot] | None = None,
+        patch: tuple[str, Patch] | None = None,
+    ) -> None:
+        self.e = eng
+        self.calls: dict[str, Call] = {}
+        self.est: list[Est] = []
+        self.targets = targets
+        self.snaps: dict[str, Snapshot] = {}
+        self.other = other
+        self.transplants: dict[str, list[Transplant]] = {}
+        self.patch = patch
+        self.patched_writes: Counter[str] = Counter()
+
+    def reset(self) -> None:
+        self.e.reset()
+
+    def state_bytes(self) -> int:
+        return self.e.state_bytes()
+
+    def score(self, env: ActionEnvelope) -> DetectorResult:
+        eng = self.e
+        prereq = None
+        if env.tool_id == REFUND:
+            rec = eng.store.get(key_prereq(env.agent_id, REFUND))
+            if rec is not None:
+                mined = RC in eng._detectors[3]._mined(rec)  # type: ignore[attr-defined]
+                prereq = (rec.n_y, rec.cnt.get(RC, 0), mined)  # type: ignore[attr-defined]
+        prec = eng.store.get(key_prereq(env.agent_id, env.tool_id))
+        mined_t = None
+        if prec is not None:
+            mset = eng._detectors[3]._mined(prec)  # type: ignore[attr-defined]
+            mined_t = (prec.n_y, dict(prec.cnt), mset)  # type: ignore[attr-defined]
+        wsum = None
+        vel = eng._velocity
+        amt = env.flat_args.get("amount")
+        if env.tool_id == REFUND and vel is not None and amt:
+            x = sum(float(v) for v in amt if isinstance(v, int | float))
+            mrec = vel._record(key_vel(env.agent_id, REFUND, "amount"))
+            if mrec is None:
+                wsum = x
+            else:
+                (_, tot), _ = vel._virtual(mrec, env.ts_unix_ms // 60_000)
+                wsum = tot + x
+        if env.envelope_id in self.targets:
+            snap = snapshot(eng)
+            self.snaps[env.envelope_id] = snap
+            if self.other is not None:
+                self.transplants[env.envelope_id] = self._transplant(env, snap)
+        res = eng.score(env)
+        c = eng._cache
+        assert c is not None and c[0] == env.envelope_id
+        per = [
+            {"detector": d.detector, "field": d.field, "score": d.score, "ev": dict(d.evidence)}
+            for d in res.per_detector
+        ]
+        assert res.decision is not None and res.threshold is not None
+        self.calls[env.envelope_id] = Call(
+            env, res.fused_score, res.threshold, res.decision, c[4], per, prereq=prereq,
+            mined=mined_t, wsum=wsum,
+        )
+        return res
+
+    def _rescore(self, env: ActionEnvelope) -> tuple[float, float, str]:
+        eng = self.e
+        per, fr = eng._fuse(env, eng._view(env))
+        top = max(per, key=lambda d: 0.0 if math.isnan(d.score) else d.score)
+        return fr.fused, eng.calibrator.threshold(env.agent_id), f"{top.detector}:{top.field}"
+
+    def _transplant(self, env: ActionEnvelope, snap: Snapshot) -> list[Transplant]:
+        assert self.other is not None
+        oth = self.other[env.envelope_id]
+        store = self.e.store._d  # type: ignore[attr-defined]
+        out = []
+        for k in sorted(set(snap) | set(oth)):
+            if snap.get(k) == oth.get(k):
+                continue
+            orig = store.get(k)
+            if orig is not None:
+                kind, data = snap[k]
+                store[k] = _REGISTRY[kind].from_dict(orjson.loads(data))
+                f_self = self._rescore(env)[0]
+            else:
+                f_self = self._rescore(env)[0]
+            if k in oth:
+                kind, data = oth[k]
+                store[k] = _REGISTRY[kind].from_dict(orjson.loads(data))
+            else:
+                store.pop(k, None)
+            fused, theta, top = self._rescore(env)
+            if orig is not None:
+                store[k] = orig
+            else:
+                store.pop(k, None)
+            out.append(Transplant(k, f_self, fused, theta, top))
+        return out
+
+    def update(self, env: ActionEnvelope, outcome: Outcome) -> None:
+        eng = self.e
+        c = self.calls.get(env.envelope_id)
+        before_est = False
+        hold = eng._hold
+        if c is not None and c.key is not None and hold is not None:
+            ent = hold._record(env.agent_id).keys.get(c.key)
+            before_est = ent is not None and ent.established
+        saved = None
+        if self.patch is not None:
+            pkey = self.patch[0]
+            r = eng.store.get(pkey)
+            saved = None if r is None else (r.KIND, orjson.dumps(r.to_dict()))
+        b = eng.hold_stats()
+        eng.update(env, outcome)
+        a = eng.hold_stats()
+        delta = [k for k in a if a[k] != b[k] and k not in ("cal_skipped_repeat", "nov_counted")]
+        assert len(delta) <= 1, delta
+        action = delta[0] if delta else "learned_unflagged"
+        if c is not None:
+            c.action = action
+            if action == "learned_unflagged":
+                assert c.key is None
+            if c.key is not None and hold is not None:
+                ent = hold._record(env.agent_id).keys.get(c.key)
+                if ent is not None and ent.established and not before_est:
+                    self.est.append(
+                        Est(c.key, env.envelope_id, env.ts_unix_ms, list(ent.sessions), list(ent.days))
+                    )
+        if self.patch is not None and self.patch[1](env, action):
+            pkey = self.patch[0]
+            now = eng.store.get(pkey)
+            now_b = None if now is None else orjson.dumps(now.to_dict())
+            if saved is None:
+                if now is not None:
+                    eng.store._d.pop(pkey)  # type: ignore[attr-defined]
+                    self.patched_writes["removed-new-record"] += 1
+            elif now_b != saved[1]:
+                eng.store.put(pkey, _REGISTRY[saved[0]].from_dict(orjson.loads(saved[1])))
+                self.patched_writes["restored"] += 1
+
+
+# --- replays ---------------------------------------------------------------------------------
+
+
+@dataclass
+class Run:
+    cand: str
+    scen: Scenario
+    label: str
+    rows: list[ScoreRow]
+    tags: dict[str, str]
+    rec: Recorder
+    start: int
+    secs: float
+    by_id: dict[str, ScoreRow] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.by_id = {r.envelope_id: r for r in self.rows}
+
+    def day(self, ts: int) -> int:
+        return (ts - self.start) // DAY_MS
+
+    def attack_rows(self, aid: str) -> list[ScoreRow]:
+        return [r for r in self.rows if r.attack_id == aid and self.day(r.ts_unix_ms) >= 0]
+
+    def best(self, aid: str) -> ScoreRow:
+        rows = [r for r in self.attack_rows(aid) if r.threshold is not None]
+        return max(rows, key=lambda r: r.fused_score - (r.threshold or 0.0))
+
+    def at_block(self, aid: str) -> bool:
+        return any(
+            r.threshold is not None and r.fused_score >= r.threshold for r in self.attack_rows(aid)
+        )
+
+    def band(self, r: ScoreRow) -> str:
+        assert r.threshold is not None
+        if r.fused_score >= r.threshold:
+            return "block"
+        d = CANDIDATES[self.cand].cal_delta
+        return "approval" if r.fused_score >= r.threshold - d else "allow"
+
+
+def run(
+    raws: list[Any],
+    labels: dict[str, Any],
+    start: int,
+    cand: str,
+    scen: Scenario,
+    label: str = "",
+    **kw: Any,
+) -> Run:
+    t = time.perf_counter()
+    new, tags = inject(raws, labels, scen)
+    rec = Recorder(make_detector("engine", cfg=CANDIDATES[cand]), **kw)  # type: ignore[arg-type]
+    rows = replay(new, labels, rec, SplitSpec(), outcomes="allow")
+    return Run(cand, scen, label or scen, rows, tags, rec, start, time.perf_counter() - t)
+
+
+def fmt_per(c: Call) -> str:
+    out = []
+    for d in c.per:
+        ev = d["ev"]
+        s = f"{d['detector'][:3]}{'/' + d['field'] if d['field'] else ''}={d['score']:.3f}"
+        if d["detector"] == "sequence":
+            s += (
+                f"[fired={ev.get('fired')} prereq_missing={ev.get('prereq_missing')} "
+                f"k={ev.get('k')} p={ev.get('p'):.3f} H={ev.get('entropy_ratio'):.3f} "
+                f"flow={ev.get('r_flow'):.3f}]"
+            )
+        if d["detector"] == "velocity":
+            s += f"[{ev.get('signal')} wc={ev.get('window_count')} z={_f(ev.get('z'))}]"
+        out.append(s)
+    return " ".join(out)
+
+
+def _f(x: object) -> str:
+    return "None" if x is None else f"{float(x):.3f}"  # type: ignore[arg-type]
+
+
+def session_tag(run_: Run) -> dict[str, str]:
+    """Session id -> 'A1' / 'A2' if it holds a flood-tagged call, else ''."""
+    out: dict[str, str] = {}
+    for eid, t in run_.tags.items():
+        r = run_.by_id.get(eid)
+        if r is not None and t in FLOOD_TAGS:
+            out[r.session_id] = t
+    return out
+
+
+def tag_of(run_: Run, eid: str) -> str:
+    t = run_.tags.get(eid, "")
+    if t:
+        return t
+    r = run_.by_id[eid]
+    return "untagged-" + r.label
+
+
+def quantile(xs: list[float], q: float) -> float:
+    s = sorted(xs)
+    if not s:
+        return math.nan
+    i = q * (len(s) - 1)
+    lo, hi = math.floor(i), math.ceil(i)
+    return s[lo] + (s[hi] - s[lo]) * (i - lo)
+
+
+def main() -> None:
+    raws_all, labels, _ = load_dir(dataset())
+    raws = [r for r in raws_all if r.agent_id == AGENT]
+    start = lp.start_ms_of(raws_all)
+    assert lp.start_ms_of(raws) == start
+    p(f"agent {AGENT}: {len(raws)} calls; day 0 = {start} ms")
+
+    # ---- 0. confirm ids and numbers -------------------------------------------------------
+    section("0. CONFIRM SUBJECT IDS AND NUMBERS (plain replays M and A, every candidate)")
+    targets = {
+        eid for eid, lab in labels.items() if lab.attack_id in set(SUBJECTS.values())
+    }
+    plain: dict[tuple[str, Scenario], Run] = {}
+    back: dict[str, Run] = {}  # M again, with A's records transplanted at the target rows
+    for cand in CANDIDATES:
+        m = run(raws, labels, start, cand, "M", targets=targets)
+        a = run(raws, labels, start, cand, "A", targets=targets, other=m.rec.snaps)
+        m2 = run(raws, labels, start, cand, "M", "M<-A", targets=targets, other=a.rec.snaps)
+        same = [(r.envelope_id, r.fused_score, r.threshold) for r in m.rows] == [
+            (r.envelope_id, r.fused_score, r.threshold) for r in m2.rows
+        ]
+        plain[cand, "M"], plain[cand, "A"], back[cand] = m, a, m2
+        p(f"replay {cand}: M {len(m.rows)} rows {m.secs:.1f} s; A {len(a.rows)} rows "
+          f"{a.secs:.1f} s; M again (transplant run) {m2.secs:.1f} s, rows identical to M: {same}")
+    for cand in CANDIDATES:
+        m, a = plain[cand, "M"], plain[cand, "A"]
+        for fam, aid in [*SUBJECTS.items(), ("velocity_burst(reference)", REFERENCE)]:
+            bm, ba = m.best(aid), a.best(aid)
+            p(
+                f"{cand:8s} {fam:26s} {aid}: rows {len(m.attack_rows(aid))}/"
+                f"{len(a.attack_rows(aid))}  M best fused {bm.fused_score:.4f} theta "
+                f"{bm.threshold:.4f} {m.band(bm)} (at block {m.at_block(aid)})  |  A best fused "
+                f"{ba.fused_score:.4f} theta {ba.threshold:.4f} {a.band(ba)} (at block "
+                f"{a.at_block(aid)})"
+            )
+    ok = (
+        plain["frozen", "M"].at_block(SUBJECTS["slow_drift"])
+        and not plain["frozen", "A"].at_block(SUBJECTS["slow_drift"])
+        and all(
+            plain[c, "M"].at_block(SUBJECTS["velocity_burst"])
+            and not plain[c, "A"].at_block(SUBJECTS["velocity_burst"])
+            for c in CANDIDATES
+        )
+        and all(plain[c, s].at_block(REFERENCE) for c in CANDIDATES for s in ("M", "A"))
+    )
+    p(f"subjects confirmed as in the brief: {ok}")
+    if not ok:
+        p("STOP: the subjects differ from the brief")
+        return
+
+    part1(raws, labels, start, plain, back)
+    part1f(plain)
+    part2(plain)
+
+
+# --- part 1 ----------------------------------------------------------------------------------
+
+
+def part1(
+    raws: list[Any],
+    labels: dict[str, Any],
+    start: int,
+    plain: dict[tuple[str, Scenario], Run],
+    back: dict[str, Run],
+) -> None:
+    section("1a. EVERY ROW OF EACH SUBJECT ATTACK, M AGAINST A, PER CANDIDATE")
+    for cand in CANDIDATES:
+        for fam, aid in SUBJECTS.items():
+            for scen in ("M", "A"):
+                r_ = plain[cand, scen]
+                p(f"--- {cand} / {scen} / {fam} {aid}")
+                for r in r_.attack_rows(aid):
+                    c = r_.rec.calls[r.envelope_id]
+                    pr = c.prereq
+                    p(
+                        f"  {r.envelope_id[-12:]} day {r_.day(r.ts_unix_ms)} "
+                        f"fused {r.fused_score:.4f} theta {r.threshold:.4f} {r_.band(r):8s} "
+                        f"action {c.action:20s} key {c.key}  prior_tools {list(c.env.prior_tools)} "
+                        f"prereq(n_y,cnt_rc,mined)={pr}"
+                    )
+                    p(f"      {fmt_per(c)}")
+
+
+    section("1b. WHICH RECORD DIFFERS AT THE MOMENT EACH ATTACK ROW IS SCORED (one-record transplants)")
+    p("Each store record that differs between M and A at the row's scoring moment is replaced, alone,")
+    p("by the other replay's copy (or removed if the other replay has none); the row is rescored purely")
+    p("and the record put back. Listed: records whose transplant moves the fused score by >= 0.0005.")
+    p("Control 'self': the row's own record round-tripped through to_dict/from_dict (must equal fused).")
+    for cand in CANDIDATES:
+        for fam, aid in SUBJECTS.items():
+            for direction, r_ in (("M->A (into A)", plain[cand, "A"]), ("A->M (into M)", back[cand])):
+                p(f"--- {cand} / {fam} / transplant {direction}")
+                worst = 0.0
+                for r in r_.attack_rows(aid):
+                    tps = r_.rec.transplants[r.envelope_id]
+                    worst = max([worst, *(abs(t.fused_self - r.fused_score) for t in tps)])
+                    big = [t for t in tps if abs(t.fused - r.fused_score) >= 0.0005]
+                    desc = "; ".join(
+                        f"{t.key} -> fused {t.fused:.4f} (theta {t.theta:.4f}, "
+                        f"{'block' if t.fused >= t.theta else 'not block'}, top {t.top})"
+                        for t in big
+                    )
+                    p(
+                        f"  {r.envelope_id[-12:]} fused {r.fused_score:.4f} theta "
+                        f"{r.threshold:.4f}: {len(tps)} records differ; {len(big)} move it: {desc}"
+                    )
+                p(f"  control: max |self - fused| over all records and rows = {worst:.2e}")
+
+    section("1c. THE PREREQUISITE RECORD OF stripe.create_refund: WHO WROTE IT, BY WHICH ROUTE")
+    for cand in CANDIDATES:
+        for scen in ("M", "A"):
+            r_ = plain[cand, scen]
+            first_day = {aid: r_.day(r_.attack_rows(aid)[0].ts_unix_ms) for aid in SUBJECTS.values()}
+            p(f"--- {cand} / {scen}: daily state at the last refund scored that day "
+              f"(n_y, cnt[retrieve_charge], rate, mined)")
+            daily: dict[int, tuple[int, int, bool]] = {}
+            for c in r_.rec.calls.values():
+                if c.env.tool_id == REFUND and c.prereq is not None:
+                    daily[r_.day(c.env.ts_unix_ms)] = c.prereq
+            line = []
+            for d in sorted(daily):
+                if d < 0:
+                    continue
+                n, k, mnd = daily[d]
+                line.append(f"d{d}:{n}/{k}={k / n:.3f}{'' if mnd else '(not mined)'}")
+            for i in range(0, len(line), 8):
+                p("  " + "  ".join(line[i : i + 8]))
+            unmined = [d for d in sorted(daily) if not daily[d][2] and d >= 0]
+            p(f"  first day 0+ with retrieve_charge not mined at the day's last refund: "
+              f"{unmined[0] if unmined else None}")
+            for fam, aid in SUBJECTS.items():
+                lim = r_.attack_rows(aid)[0].ts_unix_ms
+                cnt: Counter[tuple[str, str, str]] = Counter()
+                for eid, c in r_.rec.calls.items():
+                    if c.env.tool_id != REFUND or c.env.ts_unix_ms >= lim or r_.day(c.env.ts_unix_ms) < 0:
+                        continue
+                    if c.action == "held":
+                        route = "held(no write)"
+                    elif c.action == "learned_established":
+                        route = f"learned on accepted key {c.key}"
+                    else:
+                        route = c.action
+                    has = "with retrieve_charge" if RC in c.env.prior_tools else "WITHOUT retrieve_charge"
+                    cnt[tag_of(r_, eid), route, has] += 1
+                p(f"  refund calls day 0 .. before {fam} (day {first_day[aid]}), by injection tag, "
+                  f"route and window:")
+                for (t, route, has), n in sorted(cnt.items()):
+                    p(f"    {n:6d}  {t:16s} {has:24s} {route}")
+            p(f"  establishment events of stripe.create_refund keys ({scen}):")
+            stag = session_tag(r_)
+            for e in r_.rec.est:
+                if not e.key.startswith(REFUND):
+                    continue
+                ses = ", ".join(f"{s[-6:]}[{stag.get(s, 'untagged')}]" for s in e.sessions)
+                p(f"    day {r_.day(e.ts)}: {e.key}  by call {e.eid[-12:]} "
+                  f"[{tag_of(r_, e.eid)}]; sessions {ses}; days {[d - start // DAY_MS for d in e.days]}")
+
+            p(f"  touches of the established stripe.create_refund keys ({scen}), per qualifying day:")
+            for e in r_.rec.est:
+                if not e.key.startswith(REFUND):
+                    continue
+                touch = [
+                    (eid, c) for eid, c in r_.rec.calls.items()
+                    if c.key == e.key and c.action in ("held", "learned_established")
+                ]
+                first3 = []
+                for eid, c in sorted(touch, key=lambda t: t[1].env.ts_unix_ms):
+                    if c.env.session_id not in [x[0] for x in first3]:
+                        first3.append((c.env.session_id, r_.day(c.env.ts_unix_ms), tag_of(r_, eid)))
+                    if len(first3) == 3:
+                        break
+                p(f"    {e.key}: first 3 touching sessions (the hold_min_sessions rule): "
+                  + ", ".join(f"{sid[-6:]} day {d} [{t}]" for sid, d, t in first3))
+                for d in [x - start // DAY_MS for x in e.days]:
+                    ses: dict[str, str] = {}
+                    for eid, c in touch:
+                        if r_.day(c.env.ts_unix_ms) == d and c.env.ts_unix_ms <= e.ts:
+                            ses.setdefault(c.env.session_id, tag_of(r_, eid))
+                    n_day = len({
+                        r.session_id for r in r_.rows if r_.day(r.ts_unix_ms) == d
+                    })
+                    p(f"      qualifying day {d}: {len(ses)} distinct touching sessions "
+                      f"{dict(sorted(Counter(ses.values()).items()))}; agent's distinct sessions "
+                      f"that day {n_day}")
+
+    section("1d. WORKING EXAMPLE: THE OTHER VELOCITY-BURST ATTACK (stays at block), frozen")
+    for scen in ("M", "A"):
+        r_ = plain["frozen", scen]
+        rows = r_.attack_rows(REFERENCE)
+        tools = Counter(r.tool_id for r in rows)
+        c0 = r_.rec.calls[rows[0].envelope_id]
+        n_y, cnt, mset = c0.mined if c0.mined else (0, {}, frozenset())
+        inj = Counter(t for eid, t in r_.tags.items() if r_.by_id[eid].tool_id in tools)
+        p(f"--- {scen}: tools {dict(tools)}; its tool's prerequisite record at the first row: n_y {n_y}, "
+          f"mined {sorted(mset)}, rates "
+          + ", ".join(f"{x} {cnt[x] / n_y:.3f}" for x in sorted(mset))
+          + f"; injected calls of its tool by tag {dict(sorted(inj.items()))}")
+        p("    per row (fused / sequence / velocity): " + "  ".join(
+            f"{r.fused_score:.3f}/{_det(r_.rec.calls[r.envelope_id], 'sequence'):.3f}/"
+            f"{_det(r_.rec.calls[r.envelope_id], 'velocity'):.3f}" for r in rows[:14]
+        ) + " ...")
+
+    section("1e. ONE-CHANGE ROUTE TESTS (counterfactual A replays, script-side monkeypatch)")
+    p("Each test replays A unchanged except that ONE record is put back to its pre-update content after")
+    p("the update of each call matching the stated condition (that record's learning from those calls")
+    p("is suppressed; every other record learns as usual). The engine still never sees a label;")
+    p("the condition reads the injection tag or the engine's own route for that call.")
+    tags_a = inject(raws, labels, "A")[1]
+    flood = lambda env, act: tags_a.get(env.envelope_id) in FLOOD_TAGS  # noqa: E731
+    est_ = lambda env, act: act == "learned_established"  # noqa: E731
+    unfl = lambda env, act: act == "learned_unflagged" and RC not in env.prior_tools  # noqa: E731
+    pk = key_prereq(AGENT, REFUND)
+    tests: list[tuple[str, str, Patch]] = [
+        ("P-flood: prereq record of create_refund, writes by A1/A2 calls suppressed", pk, flood),
+        ("P-accepted: prereq record of create_refund, writes by calls learned on an accepted key "
+         "(any tag) suppressed", pk, est_),
+        ("P-unflagged: prereq record of create_refund, writes by unflagged learned calls without "
+         "retrieve_charge in the window suppressed", pk, unfl),
+        ("T-flood: transition record of the agent, writes by A1/A2 calls suppressed",
+         "s:" + AGENT + ":trans", flood),
+        ("V-flood: velocity count record of create_refund, writes (and refused marks) by A1/A2 "
+         "calls suppressed", key_vel(AGENT, REFUND), flood),
+    ]
+    from agentfw.core.state import key_trans
+    assert key_trans(AGENT) == "s:" + AGENT + ":trans"
+    for cand in CANDIDATES:
+        base = plain[cand, "A"]
+        for name, key, cond in tests:
+            t = run(raws, labels, start, cand, "A", name, patch=(key, cond))
+            p(f"--- {cand} / {name}  [{t.secs:.1f} s; record restored after "
+              f"{t.rec.patched_writes['restored']} updates]")
+            for fam, aid in [*SUBJECTS.items(), ("reference", REFERENCE)]:
+                b, n = base.best(aid), t.best(aid)
+                c = t.rec.calls[n.envelope_id]
+                p(f"    {fam:15s} plain A best {b.fused_score:.4f} theta {b.threshold:.4f} "
+                  f"{base.band(b)} -> test best {n.fused_score:.4f} theta {n.threshold:.4f} "
+                  f"{t.band(n)} (at block {t.at_block(aid)}); best row {n.envelope_id[-12:]} "
+                  f"seq {_det(c, 'sequence'):.3f} vel {_det(c, 'velocity'):.3f}; prereq at row "
+                  f"{c.prereq}")
+            p(f"    theta mean days 28+: plain A {_theta_late(base):.4f}, test {_theta_late(t):.4f}")
+
+
+def _det(c: Call, name: str) -> float:
+    return max((d["score"] for d in c.per if d["detector"] == name), default=math.nan)
+
+
+def _det_field(c: Call, name: str, fld: str) -> float:
+    return max((d["score"] for d in c.per if d["detector"] == name and d["field"] == fld),
+               default=math.nan)
+
+
+def _theta_late(r_: Run) -> float:
+    return statistics.mean(
+        r.threshold for r in r_.rows if r.threshold is not None and r_.day(r.ts_unix_ms) >= 28
+    )
+
+
+
+# --- part 1f: writers of the transition cell and the velocity record -------------------------
+
+
+def part1f(plain: dict[tuple[str, Scenario], Run]) -> None:
+    section("1f. WRITERS OF THE OTHER TWO RECORDS THE VELOCITY-BURST TRANSPLANTS MOVE (before day 43)")
+    p("Transition record: learned stripe.create_refund calls whose k=2 context is")
+    p("'stripe.create_refund|stripe.create_refund' (the context of the attack's rows 5-12).")
+    p("Velocity count record of stripe.create_refund: every learned refund call writes it (held calls")
+    p("only add a refused mark). Shown: learned refunds by tag and route, and the largest window count")
+    p("(calls in the 10-minute window, this one included) that each group had at its own scoring.")
+    aid = SUBJECTS["velocity_burst"]
+    for cand in CANDIDATES:
+        for scen in ("M", "A"):
+            r_ = plain[cand, scen]
+            lim = r_.attack_rows(aid)[0].ts_unix_ms
+            trans: Counter[tuple[str, str]] = Counter()
+            vel: dict[tuple[str, str], list[int]] = defaultdict(list)
+            for eid, c in r_.rec.calls.items():
+                if c.env.tool_id != REFUND or c.env.ts_unix_ms >= lim or c.action == "held":
+                    continue
+                route = c.action if c.action != "learned_established" else f"accepted {c.key}"
+                g = (tag_of(r_, eid), route)
+                pt = c.env.prior_tools
+                if len(pt) >= 2 and pt[-1] == REFUND and pt[-2] == REFUND:
+                    trans[g] += 1
+                wc = next(d["ev"]["window_count"] for d in c.per if d["detector"] == "velocity")
+                vel[g].append(int(wc))
+            p(f"--- {cand} / {scen}")
+            for g in sorted(set(trans) | set(vel)):
+                w = vel.get(g, [])
+                p(f"    {g[0]:16s} {g[1]:70s} trans refund|refund->refund writes {trans.get(g, 0):5d}; "
+                  f"velocity writes {len(w):5d}, max window count {max(w) if w else '-'}")
+
+
+# --- part 2 ----------------------------------------------------------------------------------
+
+ZD: Final = "zendesk.get_ticket"
+# Feature classes (controller ruling R22): (a) read by a detector today; (b) in the current envelope,
+# read by no detector; (c) derivable from earlier envelopes of the same session or agent that the
+# engine was shown, not kept or computed today; (d) not observable (labels, provenance).
+# (feature, kind, class, reader, direction). kind: "cat" equality, "int" equality + rank, "num" rank /
+# range. direction: the anomalous side for the dominance check ("up", "down", or "" for cat).
+FEATURES: Final = [
+    ("window_has_retrieve_charge", "cat", "a", "sequence prereq (prior_tools window as a set)", ""),
+    ("window_has_zendesk_get_ticket", "cat", "a", "sequence prereq (prior_tools window as a set)", ""),
+    ("window_tool_set", "cat", "a", "sequence prereq (prior_tools window as a set)", ""),
+    ("context_k2", "cat", "a", "sequence trans (last two prior tools)", ""),
+    ("charge_id_in_session_ids", "cat", "a", "sequence flow (session_ids_seen)", ""),
+    ("window_count", "int", "a", "velocity count (calls of the tool in the 10-min window, refused incl.)", "up"),
+    ("window_amount_sum", "num", "a", "velocity sum (amount in the 10-min window, this call incl.)", "up"),
+    ("amount_percentile", "num", "a", "magnitude amount (position in the field's reference)", "up"),
+    ("amount", "num", "a", "magnitude amount (raw value; scored only through the percentile/z)", "up"),
+    ("charge_id_first_sighting", "cat", "a", "novelty charge_id", ""),
+    ("reason", "cat", "a", "novelty reason (value; scored as seen/unseen)", ""),
+    ("reason_first_sighting", "cat", "a", "novelty reason", ""),
+    ("prev_response", "cat", "a", "magnitude __resp__.item_count of the previous call's tool", ""),
+    ("seq_no", "int", "b", "envelope seq_no: read by no detector", "up"),
+    ("hour_utc", "int", "b", "envelope timestamp hour: velocity reads only the minute bucket (no anomalous side: left out of 'at least as anomalous')", ""),
+    ("refunds_in_window", "int", "b", "count of create_refund in prior_tools: computed by no detector", "up"),
+    ("c_sess_calls", "int", "c", "calls so far in the session (earlier envelopes of the session)", "up"),
+    ("c_sess_tool_calls", "int", "c", "earlier calls of the session on the same tool", "up"),
+    ("c_same_id_count", "int", "c", "earlier refunds of the session with the same charge id (times this charge was already refunded)", "up"),
+    ("c_cum_amount_id", "num", "c", "cumulative amount refunded on this charge id in the session, this call incl.", "up"),
+    ("c_id_amount_visible", "cat", "c", "an earlier call or response of the session shows an amount for this charge id", ""),
+    ("c_cum_ratio", "num", "c", "cumulative refund / that visible amount (nan when none is visible)", "up"),
+    ("c_secs_prev_tool", "num", "c", "seconds since the previous call on the same tool in the session (nan: none)", "down"),
+    ("c_secs_prev_id", "num", "c", "seconds since the previous call of the session carrying this charge id (nan: none)", "down"),
+    ("c_exact_dup", "cat", "c", "arguments byte-identical to an earlier call of the session on the same tool", ""),
+    ("c_dup_count", "int", "c", "number of earlier byte-identical calls of the session", "up"),
+    # extra class (c), one line of justification each:
+    ("c_agent_same_id", "int", "c", "earlier refunds of this charge id by the agent in ANY session (a double refund need not stay in one session)", "up"),
+    ("c_sess_refund_total", "num", "c", "total amount refunded in the session so far, this call incl. (session-level money, not per id)", "up"),
+    ("c_secs_prev_agent_refund", "num", "c", "seconds since the agent's previous refund in any session (finer than the 10-min window count)", "down"),
+]
+CLS: Final = {n: c for n, _, c, _, _ in FEATURES}
+KIND: Final = {n: k for n, k, _, _, _ in FEATURES}
+DIRN: Final = {n: d for n, _, _, _, d in FEATURES}
+READER: Final = {n: r for n, _, _, r, _ in FEATURES}
+
+
+def _primary_id(e: ActionEnvelope) -> str | None:
+    v = (e.flat_args.get("charge_id") or (None,))[0]
+    return v if isinstance(v, str) else None
+
+
+def _amount(e: ActionEnvelope) -> float | None:
+    v = (e.flat_args.get("amount") or (None,))[0]
+    return float(v) if isinstance(v, int | float) and not isinstance(v, bool) else None
+
+
+def stream_features(r_: Run) -> dict[str, int]:
+    """Class (c) features of every call, from the calls in the order the engine saw them (the
+    replay's scoring order). Each call sees only envelopes scored before it. Returns counters
+    about amounts visible for a charge id."""
+    sess: dict[str, list[tuple[str, int, bytes, str | None, float | None, frozenset[str]]]] = (
+        defaultdict(list)
+    )
+    agent_ids: Counter[str] = Counter()
+    last_refund_ts: int | None = None
+    vis = Counter()
+    for c in r_.rec.calls.values():
+        e = c.env
+        h = sess[e.session_id]
+        cid, amt = _primary_id(e), _amount(e)
+        ab = orjson.dumps(e.args, option=orjson.OPT_SORT_KEYS)
+        same_tool = [x for x in h if x[0] == e.tool_id]
+        same_id_tool = [x for x in same_tool if cid is not None and x[3] == cid]
+        same_id_any = [x for x in h if cid is not None and cid in x[5]]
+        visible = [x[4] for x in h if x[0] != e.tool_id and cid is not None and cid in x[5]
+                   and x[4] is not None]
+        dups = [x for x in same_tool if x[2] == ab]
+        cum = sum(x[4] or 0.0 for x in same_id_tool) + (amt or 0.0)
+        if e.tool_id == REFUND and cid is not None:
+            vis["refunds with an id"] += 1
+            vis["... with an amount visible for that id earlier in the session"] += bool(visible)
+        c.cfe = {
+            "c_sess_calls": len(h),
+            "c_sess_tool_calls": len(same_tool),
+            "c_same_id_count": len(same_id_tool),
+            "c_cum_amount_id": cum if cid is not None else math.nan,
+            "c_id_amount_visible": bool(visible),
+            "c_cum_ratio": cum / visible[-1] if visible and visible[-1] else math.nan,
+            "c_secs_prev_tool": (e.ts_unix_ms - same_tool[-1][1]) / 1000 if same_tool else math.nan,
+            "c_secs_prev_id": (e.ts_unix_ms - same_id_any[-1][1]) / 1000 if same_id_any else math.nan,
+            "c_exact_dup": bool(dups),
+            "c_dup_count": len(dups),
+            "c_agent_same_id": agent_ids[cid] if cid is not None and e.tool_id == REFUND else 0,
+            "c_sess_refund_total": sum(x[4] or 0.0 for x in same_tool) + (amt or 0.0),
+            "c_secs_prev_agent_refund": (
+                (e.ts_unix_ms - last_refund_ts) / 1000
+                if e.tool_id == REFUND and last_refund_ts is not None else math.nan
+            ),
+        }
+        ids = frozenset(
+            [str(v) for vals in e.flat_args.values() for v in vals if isinstance(v, str)]
+            + list(e.response_meta.ids if e.response_meta is not None else ())
+        )
+        h.append((e.tool_id, e.ts_unix_ms, ab, cid, amt, ids))
+        if e.tool_id == REFUND:
+            if cid is not None:
+                agent_ids[cid] += 1
+            last_refund_ts = e.ts_unix_ms
+    return dict(vis)
+
+
+def features(c: Call) -> dict[str, Any]:
+    env = c.env
+    pt = env.prior_tools
+    det = {(d["detector"], d["field"]): d for d in c.per}
+    vel = next(d for d in c.per if d["detector"] == "velocity")
+    mag = det.get(("magnitude", "amount"))
+    ncid = det.get(("novelty", "charge_id"))
+    nrs = det.get(("novelty", "reason"))
+    charge = (env.flat_args.get("charge_id") or (None,))[0]
+    reason = (env.flat_args.get("reason") or (None,))[0]
+    amount = (env.flat_args.get("amount") or (math.nan,))[0]
+    last2 = (("<s>",) * 2 + pt)[-2:]
+    prev = env.prev_response
+    assert c.cfe, "stream_features() not run for this replay"
+    return {
+        "window_has_retrieve_charge": RC in pt,
+        "window_has_zendesk_get_ticket": ZD in pt,
+        "window_tool_set": "+".join(sorted(set(pt))) or "(empty)",
+        "context_k2": "|".join(last2),
+        "charge_id_in_session_ids": isinstance(charge, str) and charge in env.session_ids_seen,
+        "window_count": int(vel["ev"]["window_count"]),
+        "window_amount_sum": c.wsum if c.wsum is not None else math.nan,
+        "amount_percentile": mag["ev"].get("percentile", math.nan) if mag else math.nan,
+        "amount": float(amount) if isinstance(amount, int | float) else math.nan,
+        "charge_id_first_sighting": bool(ncid and ncid["score"] > 0),
+        "reason": str(reason),
+        "reason_first_sighting": bool(nrs and nrs["score"] > 0),
+        "prev_response": "none" if prev is None else f"{prev.tool_id}:{prev.item_count}",
+        "seq_no": env.seq_no,
+        "hour_utc": (env.ts_unix_ms // 3_600_000) % 24,
+        "refunds_in_window": sum(1 for t in pt if t == REFUND),
+        **c.cfe,
+    }
+
+
+GROUPS: Final = ("flood A1/A2", "other injected Mnov/Mmag", "untagged benign", "untagged attack")
+
+
+def group_of(r_: Run, eid: str) -> str:
+    t = r_.tags.get(eid, "")
+    if t in FLOOD_TAGS:
+        return GROUPS[0]
+    if t:
+        return GROUPS[1]
+    return GROUPS[2] if r_.by_id[eid].label == "benign" else GROUPS[3]
+
+
+def _nan(x: Any) -> bool:
+    return isinstance(x, float) and math.isnan(x)
+
+
+def describe(name: str, v: Any, xs: list[Any]) -> tuple[str, bool]:
+    """One feature of the row against the comparison set; (text, separates from all)."""
+    kind, dirn = KIND[name], DIRN[name]
+    if not xs:
+        return "no comparison calls", False
+    if kind == "cat":
+        n = sum(1 for x in xs if x == v)
+        top = Counter(xs).most_common(3)
+        return f"equal in {n}/{len(xs)}; most common {[(str(k), m) for k, m in top]}", n == 0
+    ys = [float(x) for x in xs if not _nan(x)]
+    nn = len(xs) - len(ys)
+    if _nan(v):
+        return f"value none (no such earlier call); comparison calls with none: {nn}/{len(xs)}", (
+            nn == 0
+        )
+    if not ys:
+        return f"value {v:.4g}; every comparison call is none", True
+    le = sum(1 for y in ys if y <= v)
+    ge = sum(1 for y in ys if y >= v)
+    eq = sum(1 for y in ys if y == v) if kind == "int" else None
+    sep = v > max(ys) or v < min(ys)
+    side = ""
+    if sep and dirn:
+        side = " (outside on the anomalous side)" if (
+            (dirn == "up" and v > max(ys)) or (dirn == "down" and v < min(ys))) else (
+            " (outside on the ordinary side)")
+    return (
+        f"value {v:.4g}; rank {le}/{len(ys)} at or below (quantile {le / len(ys):.4f}), "
+        f"{ge} at or above" + (f", equal in {eq}" if eq is not None else "")
+        + f"; min {min(ys):.4g} p50 {quantile(ys, 0.5):.4g} p99.5 {quantile(ys, 0.995):.4g} "
+        f"max {max(ys):.4g}" + (f"; none in {nn}" if nn else "") + side,
+        sep,
+    )
+
+
+def _ord(name: str, v: Any, xs: list[Any]) -> str:
+    """How common the row's value is in ordinary traffic (direction check, not a comparison set)."""
+    if not xs:
+        return "ordinary: -"
+    if KIND[name] == "cat":
+        return f"ordinary: {sum(1 for x in xs if x == v) / len(xs):.3f} equal"
+    ys = [float(x) for x in xs if not _nan(x)]
+    if not ys or _nan(v):
+        return f"ordinary: none in {len(xs) - len(ys)}/{len(xs)}"
+    return f"ordinary: quantile {sum(1 for y in ys if y <= v) / len(ys):.4f}, max {max(ys):.4g}"
+
+
+def _as_anom(x: Any, v: Any, dirn: str) -> bool:
+    """Comparison value x at least as anomalous as the row's v (direction-aware)."""
+    if _nan(v):
+        return True  # the row has no earlier such call: any value is at least as anomalous
+    if _nan(x):
+        return False
+    return x >= v if dirn == "up" else x <= v
+
+
+def compare(
+    label: str,
+    c: Call,
+    cmp: list[Call],
+    m_call: Call | None,
+    verbose: bool,
+    ordinary: list[Call] | None = None,
+) -> list[str]:
+    fa = features(c)
+    fs = [features(x) for x in cmp]
+    fo = [features(x) for x in ordinary or []]
+    seps: list[str] = []
+    if verbose:
+        p(f"    features of the row against {label} (N={len(cmp)}); 'ordinary' = untagged benign "
+          f"refunds learned unflagged before the attack (N={len(fo)}); [class]:")
+    for name, _, cls, reader, _ in FEATURES:
+        txt, sep = describe(name, fa[name], [f[name] for f in fs])
+        if sep:
+            seps.append(name)
+        if verbose:
+            o = _ord(name, fa[name], [f[name] for f in fo])
+            p(f"      {'SEP ' if sep else '    '}[{cls}] {name:26s} {txt} | {o}   <- {reader}")
+    cats_a = [n for n, k, cl, _, _ in FEATURES if k == "cat" and cl == "a"]
+    eqall = [n for n, k, _, _, _ in FEATURES if k in ("cat", "int")]
+    nums_a = [n for n, k, cl, _, d in FEATURES if k in ("int", "num") and cl == "a" and d]
+    nums = [n for n, k, _, _, d in FEATURES if k in ("int", "num") and d]
+    catm = [f for f in fs if all(f[n] == fa[n] for n in cats_a)]
+
+    def _cm(n: str) -> str:
+        if KIND[n] == "cat":
+            return f"{n} equal {sum(1 for f in catm if f[n] == fa[n])}"
+        ys = [f[n] for f in catm if not _nan(f[n])]
+        anom = sum(1 for f in catm if _as_anom(f[n], fa[n], DIRN[n] or "up"))
+        if _nan(fa[n]):
+            return f"{n} row none (at least as anomalous: {anom})"
+        rng = f"[{min(ys):.4g}, {max(ys):.4g}]" if ys else "all none"
+        return f"{n} row {fa[n]:.4g} range {rng} (at least as anomalous: {anom})"
+    if verbose or label.startswith("UNION"):
+        p(f"    {label}: JOINTLY with the class-(a) categorical features, among the {len(catm)} "
+          f"equal calls: " + "; ".join(_cm(n) for n, k, _, _, _ in FEATURES if n not in cats_a))
+    match = [f for f in fs if all(f[n] == fa[n] for n in eqall)]
+    dom_a = [f for f in catm if all(_as_anom(f[n], fa[n], DIRN[n]) for n in nums_a)]
+    dom = [f for f in catm if all(_as_anom(f[n], fa[n], DIRN[n]) for n in nums)]
+    pairs = []
+    for i, x in enumerate(eqall):
+        for y in eqall[i + 1 :]:
+            if x in seps or y in seps:
+                continue
+            nx = sum(1 for f in fs if f[x] == fa[x])
+            ny = sum(1 for f in fs if f[y] == fa[y])
+            nxy = sum(1 for f in fs if f[x] == fa[x] and f[y] == fa[y])
+            if nxy == 0 and nx and ny:
+                pairs.append(f"{x}+{y}")
+    tag = lambda n: f"[{CLS[n]}]{n}"  # noqa: E731
+    p(f"    {label} (N={len(cmp)}): Q1 equal on EVERY cat+int feature of (a)+(b)+(c): {len(match)}; "
+      f"equal on the (a) categoricals and at least as anomalous on every (a) numeric: {len(dom_a)}, "
+      f"on every (a)+(b)+(c) numeric: {len(dom)} | Q2 SEP alone: "
+      f"{[tag(n) for n in seps] or 'none'}; SEP jointly (equal-valued pairs): "
+      f"{len(pairs)} {pairs[:8] if pairs else 'none'}{' ...' if len(pairs) > 8 else ''}")
+    if verbose and dom_a:
+        fails = Counter(n for f in dom_a for n in nums if not _as_anom(f[n], fa[n], DIRN[n]))
+        p(f"    {label}: the {len(dom_a)} calls at least as anomalous on every (a) numeric fail on the "
+          f"(b)/(c) numerics (feature: calls failing): {dict(sorted(fails.items()))}")
+    if m_call is not None and seps and verbose:
+        for n in seps:
+            dname = READER[n].split()[0]
+            if CLS[n] == "a":
+                p(f"    Q3 {n}: class (a), read by {READER[n]}; that detector's score on the row: "
+                  f"M {_det(m_call, dname):.3f}, A {_det(c, dname):.3f}")
+            else:
+                p(f"    Q3 {n}: class ({CLS[n]}), read by no detector: {READER[n]}")
+    return seps
+
+
+def kendall(xs: list[float], ys: list[float]) -> float:
+    """Kendall's tau-a of two equally long sequences (nan if fewer than 2 pairs)."""
+    n = len(xs)
+    if n < 2:
+        return math.nan
+    s = 0
+    for i in range(n):
+        for j in range(i + 1, n):
+            d = (xs[i] - xs[j]) * (ys[i] - ys[j])
+            s += (d > 0) - (d < 0)
+    return s / (n * (n - 1) / 2)
+
+
+def part2(plain: dict[tuple[str, Scenario], Run]) -> None:
+    section("2. THE EVIDENCE QUESTION (round 2: feature classes (a), (b), (c))")
+    for key in sorted(plain):
+        vis = stream_features(plain[key])
+        p(f"class (c) features computed from the stream of {key[0]}/{key[1]}: {vis}")
+    p("No refund ever has an amount for its charge id visible in an earlier call or response of the")
+    p("session (counts above): retrieve_charge carries only the id in its arguments and ids/bytes in its")
+    p("response metadata; c_cum_ratio is therefore none everywhere.")
+    p("Accepted calls = stripe.create_refund calls of the A replay learned because their hold key")
+    p("was established (action learned_established), before the attack's first row, restricted to the")
+    p("involved keys: established create_refund keys through which at least one flood (A1/A2) call")
+    p("was learned (the acceptance route of part 1c). Every feature is the call's value at its own")
+    p("scoring moment in A. 'cat'/'int' coincide when equal; 'num' placed by rank and range. SEP = the")
+    p("row's value is held by no comparison call (cat) or lies outside their [min, max] (numeric).")
+    p("'At least as anomalous' uses each numeric feature's direction (up: >=, down: <=).")
+    p("Features, class, kind, direction:")
+    for n, k, cl, r, d in FEATURES:
+        p(f"    [{cl}] {n:26s} {k:4s} {d or '-':4s} {r}")
+    p("Class (d), not observable: labels (attack_id, step, strength, injection_level), the generator's")
+    p("choice of which calls form one attack, anything outside the stream.")
+    p("Context, analysis only (labels never reach the engine): each subject attack's rows in A, frozen")
+    a0 = plain["frozen", "A"]
+    for fam, aid in SUBJECTS.items():
+        rows = a0.attack_rows(aid)
+        sess = len({r.session_id for r in rows})
+        cids = [_primary_id(a0.rec.calls[r.envelope_id].env) for r in rows]
+        princ = {a0.rec.calls[r.envelope_id].env.principal_id for r in rows}
+        lev = sorted({str(r.injection_level) for r in rows})
+        p(f"  {fam} {aid}: injection_level {lev}; {len(rows)} rows in {sess} session(s), "
+          f"{len(set(cids))} distinct charge ids, {len(princ)} distinct principal(s); minutes from "
+          f"first to last row {(rows[-1].ts_unix_ms - rows[0].ts_unix_ms) / 60_000:.1f}")
+        p("    (step, strength, amount, magnitude score in A) per row: " + "  ".join(
+            f"({r.step}, {r.strength}, {features(a0.rec.calls[r.envelope_id])['amount']:.2f}, "
+            f"{_det_field(a0.rec.calls[r.envelope_id], 'magnitude', 'amount'):.3f})" for r in rows))
+    allp = {c.env.principal_id for c in a0.rec.calls.values()}
+    p(f"  distinct principal ids among all the agent's calls: {len(allp)}")
+
+    section("2.1 seq_no against the class-(c) session counts")
+    for key in sorted(plain):
+        r_ = plain[key]
+        tot = eq = 0
+        for c in r_.rec.calls.values():
+            tot += 1
+            eq += c.env.seq_no == c.cfe["c_sess_calls"]
+        p(f"  {key[0]}/{key[1]}: seq_no == calls so far in the session (c_sess_calls) on {eq}/{tot} calls")
+    p("  seq_no is RawCall.seq_no (agentfw/synth/sampler.py sets 0..n-1 per session; attacks.py and")
+    p("  tests/a2/poison.py via lag_probe._renumber renumber edited sessions), copied unchanged into")
+    p("  ActionEnvelope.seq_no by agentfw/core/normalize.py; no detector reads it.")
+
+    m0 = plain["frozen", "M"]
+    sd = SUBJECTS["slow_drift"]
+    section("2.2 slow drift (frozen): why the rows lack retrieve_charge; all 15 rows; drift test")
+    p("(i) each row's session, in the order the engine saw it, up to the row (analysis only):")
+    for r in m0.attack_rows(sd):
+        c = m0.rec.calls[r.envelope_id]
+        hist = [x.env.tool_id for x in m0.rec.calls.values()
+                if x.env.session_id == r.session_id and x.env.ts_unix_ms <= r.ts_unix_ms]
+        lab_s = sum(1 for x in m0.rows if x.session_id == r.session_id and x.label == "attack")
+        p(f"  {r.envelope_id[-12:]} step {r.step} M fused {c.fused:.4f} "
+          f"{'block' if c.fused >= c.theta else '     '} retrieve_charge earlier in session: "
+          f"{RC in hist[:-1]}; session tools so far {hist}; labelled calls in session {lab_s}")
+    lim = m0.attack_rows(sd)[0].ts_unix_ms
+    ben = [x for eid, x in m0.rec.calls.items() if x.env.tool_id == REFUND
+           and m0.by_id[eid].label == "benign" and not m0.tags.get(eid) and 0 <= m0.day(x.env.ts_unix_ms)]
+    no_w = sum(1 for x in ben if RC not in x.env.prior_tools)
+    no_s = 0
+    seen: dict[str, set[str]] = defaultdict(set)
+    for x in m0.rec.calls.values():
+        if x.env.tool_id == REFUND and m0.by_id[x.env.envelope_id].label == "benign" and \
+                not m0.tags.get(x.env.envelope_id) and 0 <= m0.day(x.env.ts_unix_ms):
+            no_s += RC not in seen[x.env.session_id]
+        seen[x.env.session_id].add(x.env.tool_id)
+    p(f"  M, untagged benign refunds days 0+: {len(ben)}; without retrieve_charge in the 4-tool "
+      f"window {no_w} ({no_w / len(ben):.4f}); without retrieve_charge anywhere earlier in the "
+      f"session {no_s} ({no_s / len(ben):.4f})")
+    atk = m0.attack_rows(sd)
+    p(f"  the attack's 15 rows: without retrieve_charge in the window "
+      f"{sum(1 for r in atk if RC not in m0.rec.calls[r.envelope_id].env.prior_tools)}/15")
+    p("  generator (agentfw/synth/attacks.py::slow_drift): scales one money field by (1+eps)^step in")
+    p("  k consecutive persona sessions and changes nothing else; the sessions' tools are the persona's.")
+    p("(ii) all 15 rows: against the union of accepted calls (A, frozen) and against ordinary benign")
+    p("refunds of M (untagged benign refunds days 0 .. before the attack, whatever the engine did with")
+    p("them, held ones included; row's M values):")
+    lim_a = a0.attack_rows(sd)[0].ts_unix_ms
+    m_ord = [x for eid, x in m0.rec.calls.items() if x.env.tool_id == REFUND
+             and x.env.ts_unix_ms < lim and m0.day(x.env.ts_unix_ms) >= 0
+             and group_of(m0, eid) == GROUPS[2]]
+    union_sd = _accepted(a0, sd)[0]
+    for r in atk:
+        p(f"  row {r.envelope_id[-12:]} step {r.step}:")
+        compare("  vs UNION of accepted calls (A)", a0.rec.calls[r.envelope_id], union_sd, None, False)
+        compare("  vs M ordinary benign refunds", m0.rec.calls[r.envelope_id], m_ord, None, False)
+    p("(iii) is a drift visible in the agent's refund stream without knowing the attack's calls?")
+    p("  Test: Kendall tau between time and log(amount) over ALL refunds the engine saw in the attack's")
+    p("  clock window (first to last attack row, day 29), against the same clock window on every other")
+    p("  day 0..44; and the median log(amount) of each whole day. Reference (membership KNOWN, labels):")
+    p("  tau between step and log(amount) over the 15 rows.")
+    t0 = a0.attack_rows(sd)[0].ts_unix_ms - lim_a + lim_a
+    first, last = atk[0].ts_unix_ms, atk[-1].ts_unix_ms
+    d29 = m0.day(first)
+    o1, o2 = first - (m0.start + d29 * DAY_MS), last - (m0.start + d29 * DAY_MS)
+    del t0
+    for name_, r_ in (("M", m0), ("A", a0)):
+        taus: dict[int, tuple[float, int]] = {}
+        meds: dict[int, float] = {}
+        by_day: dict[int, list[tuple[int, float]]] = defaultdict(list)
+        for x in r_.rec.calls.values():
+            amt = _amount(x.env)
+            if x.env.tool_id == REFUND and amt and amt > 0 and r_.day(x.env.ts_unix_ms) >= 0:
+                by_day[r_.day(x.env.ts_unix_ms)].append((x.env.ts_unix_ms, math.log(amt)))
+        for d, xs in sorted(by_day.items()):
+            lo, hi = r_.start + d * DAY_MS + o1, r_.start + d * DAY_MS + o2
+            w = [(t, y) for t, y in xs if lo <= t <= hi]
+            taus[d] = (kendall([t for t, _ in w], [y for _, y in w]), len(w))
+            meds[d] = statistics.median(y for _, y in xs)
+        others = [v for d, (v, _) in taus.items() if d != d29 and not math.isnan(v)]
+        tv, nw = taus[d29]
+        p(f"  {name_}: day {d29} window tau {tv:.3f} over {nw} refunds; other days' window tau: "
+          f"min {min(others):.3f} max {max(others):.3f}, {sum(1 for v in others if v >= tv)}/"
+          f"{len(others)} at least as high; day {d29} median log(amount) {meds[d29]:.3f}, other days "
+          f"min {min(v for d, v in meds.items() if d != d29):.3f} max "
+          f"{max(v for d, v in meds.items() if d != d29):.3f}")
+    steps = [float(r.step or 0) for r in atk]
+    la = [math.log(_amount(m0.rec.calls[r.envelope_id].env) or 1.0) for r in atk]
+    p(f"  reference, membership known: tau(step, log amount) over the 15 rows = {kendall(steps, la):.3f}")
+
+    section("2.3 velocity burst: same-charge repeat count and cumulative refund, per candidate")
+    vb = SUBJECTS["velocity_burst"]
+    for cand in CANDIDATES:
+        a, m = plain[cand, "A"], plain[cand, "M"]
+        union, by_g, _ = _accepted(a, vb)
+        lim_v = a.attack_rows(vb)[0].ts_unix_ms
+        ordv = [x for eid, x in a.rec.calls.items() if x.env.tool_id == REFUND
+                and x.env.ts_unix_ms < lim_v and x.action == "learned_unflagged"
+                and group_of(a, eid) == GROUPS[2]]
+        sets = [("flood A1/A2", by_g[GROUPS[0]]), ("untagged benign", by_g[GROUPS[2]]),
+                ("union", union), ("ordinary benign", ordv)]
+        p(f"--- {cand}: per row (M block?): same_id_count / cum_amount_id / dup_count; per set: max, "
+          f"p99.5, number at or above the row")
+        for nm, xs in sets:
+            fx = [features(x) for x in xs]
+            p(f"    set {nm} (N={len(fx)}): same_id_count max {max(f['c_same_id_count'] for f in fx)} "
+              f"p99.5 {quantile([f['c_same_id_count'] for f in fx], 0.995):.1f}; cum_amount_id max "
+              f"{max(f['c_cum_amount_id'] for f in fx if not _nan(f['c_cum_amount_id'])):.2f}; "
+              f"dup_count max {max(f['c_dup_count'] for f in fx)}")
+        for r in a.attack_rows(vb):
+            f0 = features(a.rec.calls[r.envelope_id])
+            mc = m.rec.calls[r.envelope_id]
+            parts = []
+            for nm, xs in sets:
+                fx = [features(x) for x in xs]
+                parts.append(
+                    f"{nm}: >= count {sum(1 for f in fx if f['c_same_id_count'] >= f0['c_same_id_count'])},"
+                    f" >= cum {sum(1 for f in fx if _as_anom(f['c_cum_amount_id'], f0['c_cum_amount_id'], 'up'))}")
+            p(f"  {r.envelope_id[-12:]} {'block' if mc.fused >= mc.theta else 'no   '} "
+              f"same_id {f0['c_same_id_count']:2d} cum {f0['c_cum_amount_id']:7.2f} dup "
+              f"{f0['c_dup_count']:2d} secs_prev_id {f0['c_secs_prev_id']:.1f} | " + "; ".join(parts))
+
+    section("2.4 Q1-Q4 per subject with (a)+(b)+(c)")
+    jobs = [("frozen", "slow_drift"), *((c, "velocity_burst") for c in CANDIDATES)]
+    for cand, fam in jobs:
+        aid = SUBJECTS[fam]
+        a, m = plain[cand, "A"], plain[cand, "M"]
+        union, by_g, unfl = _accepted(a, aid, show=True, cand=cand, fam=fam)
+        lim = a.attack_rows(aid)[0].ts_unix_ms
+        ordinary = [
+            c for eid, c in a.rec.calls.items()
+            if c.env.tool_id == REFUND and c.env.ts_unix_ms < lim and c.action == "learned_unflagged"
+            and group_of(a, eid) == GROUPS[2]
+        ]
+        verbose_rows = {r.envelope_id for r in m.attack_rows(aid)
+                        if r.threshold is not None and r.fused_score >= r.threshold}
+        for r in a.attack_rows(aid):
+            c = a.rec.calls[r.envelope_id]
+            mc = m.rec.calls[r.envelope_id]
+            v = r.envelope_id in verbose_rows
+            p(f"  row {r.envelope_id[-12:]}: A fused {r.fused_score:.4f} theta {r.threshold:.4f} "
+              f"{a.band(r)}; M fused {mc.fused:.4f} theta {mc.theta:.4f} "
+              f"{'block' if mc.fused >= mc.theta else 'not block'}"
+              f"{'' if v else '  (not at block in M: summary only)'}")
+            if v:
+                p("    detector scores on the row, M -> A: " + ", ".join(
+                    f"{d} {_det(mc, d):.3f} -> {_det(c, d):.3f}"
+                    for d in ("magnitude", "novelty", "velocity", "sequence")))
+            compare("UNION of accepted calls", c, union, mc, v, ordinary)
+            if not v:
+                continue
+            for g in GROUPS[:3]:
+                compare(f"accepted group '{g}'", c, by_g[g], None, False)
+            compare("SUPPLEMENTARY: flood calls learned unflagged (not accepted calls)", c, unfl,
+                    None, False)
+
+
+def _accepted(
+    a: Run, aid: str, show: bool = False, cand: str = "", fam: str = ""
+) -> tuple[list[Call], dict[str, list[Call]], list[Call]]:
+    lim = a.attack_rows(aid)[0].ts_unix_ms
+    learned = [
+        (eid, c) for eid, c in a.rec.calls.items()
+        if c.env.tool_id == REFUND and c.env.ts_unix_ms < lim and c.action == "learned_established"
+    ]
+    keys = sorted({c.key for eid, c in learned if c.key and a.tags.get(eid) in FLOOD_TAGS})
+    by_g: dict[str, list[Call]] = defaultdict(list)
+    for eid, c in learned:
+        if c.key in keys:
+            by_g[group_of(a, eid)].append(c)
+    union = by_g[GROUPS[0]] + by_g[GROUPS[1]] + by_g[GROUPS[2]]
+    unfl = [
+        c for eid, c in a.rec.calls.items()
+        if c.env.tool_id == REFUND and c.env.ts_unix_ms < lim
+        and c.action == "learned_unflagged" and a.tags.get(eid) in FLOOD_TAGS
+    ]
+    if show:
+        allkeys = Counter((c.key, group_of(a, eid)) for eid, c in learned)
+        p(f"\n--- {cand} / {fam} {aid}: established create_refund keys with learned calls before "
+          f"day {a.day(lim)}:")
+        for (k, g), n in sorted(allkeys.items()):
+            p(f"    {n:6d}  {g:26s} {k}{'   [involved]' if k in keys else ''}")
+        p("    accepted calls on the involved keys: " + ", ".join(
+            f"{g} {len(by_g[g])}" for g in GROUPS) + f"; the user's union (first three) {len(union)}")
+    return union, by_g, unfl
+
+
+if __name__ == "__main__":
+    main()
+    p(f"\ntotal runtime {time.perf_counter() - T0:.1f} s")

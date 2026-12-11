@@ -137,6 +137,6 @@ def test_no_direct_generator_uniform_in_agentfw() -> None:
         f"{p.relative_to(root)}:{i}"
         for p in root.rglob("*.py")
         for i, line in enumerate(p.read_text().splitlines(), 1)
-        if re.search(r"rng\.uniform\(", line)
+        if re.search(r"\.uniform\(", line)
     ]
     assert hits == []

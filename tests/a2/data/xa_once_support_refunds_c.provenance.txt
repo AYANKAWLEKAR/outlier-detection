@@ -1,0 +1,12 @@
+Fixture: xa_once_support_refunds_c.jsonl.gz (T5 diagnostic only; read by tests/a2/test_calibrator_diagnostic.py and nothing else)
+
+source file:      XA-once.jsonl (results/a2-gate/rev3-investigation/, git-ignored), recorded by
+                  docs/decisions/evidence/a2-gate/rev3-investigation/trace.py.txt via run_poison.sh.txt
+                  (SW1 seed 0, scenario A of poison.py.txt, spec §5.2 allow-all, hold_cal_est "once")
+recording commit: fd39fe1 (as stated in docs/decisions/evidence/a2-gate/rev3-investigation/README.md)
+generator:        docs/decisions/evidence/a2-gate/rev3-investigation/t5_fixture.py.txt
+                  (uv run python t5_fixture.py.txt XA-once.jsonl xa_once_support_refunds_c.jsonl.gz)
+contents:         agent support-refunds-c only, recorded update order; per row
+                  [day, kind, fused, n_fed, attack]; 1 meta line + 20000 rows
+size:             189766 bytes
+sha256:           f693855e60d2d118a6765fe1590ce01c383aa3fcc8b16b888484fd414f4e54e3
