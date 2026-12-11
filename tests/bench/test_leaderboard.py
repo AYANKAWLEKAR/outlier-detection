@@ -641,7 +641,9 @@ def test_main_feeds_the_gate_section_from_the_time_split(
         gates = _reports()
         gates["engine"]["gate"] = _gate(True, mag[split])
         for name, det, oc, cfg in mod.RUNS:
-            want = None if cfg is None else orjson.loads(orjson.dumps(dataclasses.asdict(cfg)))
+            # What ``run`` records: an engine's effective config, also when none was passed.
+            eff = cfg if cfg is not None else EngineConfig() if det == "engine" else None
+            want = None if eff is None else orjson.loads(orjson.dumps(dataclasses.asdict(eff)))
             p = _report(results / split, name, split=split, detector=det, extras={"outcomes": oc})
             rep = orjson.loads(p.read_bytes())
             rep["meta"]["detector_config"] = {} if want is None else {"cfg": want}
@@ -680,6 +682,27 @@ def test_job_and_fresh_carry_the_engine_config(tiny_dataset: Path, tmp_path: Pat
     assert mod._fresh(out, sha, 0, "time", "engine", "allow", pre)
     assert not mod._fresh(out, sha, 0, "time", "engine", "allow", None)  # not the default engine
     assert not mod._fresh(out, sha, 0, "time", "engine", "review", pre)
+
+
+def test_fresh_recognises_the_reports_of_default_config_runs(
+    tiny_dataset: Path, tmp_path: Path
+) -> None:
+    """``run`` records the config the engine ran with also when none was passed, so a default
+    engine report must be reusable for ``cfg=None`` (it never was: ``--reuse`` replayed the two
+    default-engine runs of each split every time), and a baseline's report stays reusable."""
+    mod = build_leaderboard_script
+    pre = EngineConfig().replace(**PRE_A1_SWITCHES)
+    out = tmp_path / "engine"
+    mod._job(tiny_dataset, "engine", "time", out, 0, "review", None)
+    rep = orjson.loads((out / "report.json").read_bytes())
+    assert rep["meta"]["detector_config"]["cfg"]["mag_score"] == EngineConfig().mag_score
+    sha = rep["meta"]["dataset_sha"]
+    assert mod._fresh(out, sha, 0, "time", "engine", "review", None)
+    assert not mod._fresh(out, sha, 0, "time", "engine", "review", pre)  # not the pre-A1 engine
+    assert not mod._fresh(out, sha, 0, "time", "engine", "allow", None)
+    base = tmp_path / "static_threshold"
+    mod._job(tiny_dataset, "static_threshold", "time", base, 0, "review", None)
+    assert mod._fresh(base, sha, 0, "time", "static_threshold", "review", None)
 
 
 def test_gate_section_reads_real_reports(tiny_dataset: Path, tmp_path: Path) -> None:

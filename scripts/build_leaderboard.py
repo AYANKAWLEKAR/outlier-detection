@@ -42,6 +42,7 @@ from agentfw.bench.leaderboard import (
     render_leaderboard,
 )
 from agentfw.bench.metrics import BOOTSTRAP_N, GATE_FAMILIES
+from agentfw.bench.registry import make_detector
 from agentfw.bench.replay import BENCH_OUTCOMES, PROTOCOL_LABELS, OutcomeMode, SplitSpec
 from agentfw.bench.run import run
 from agentfw.bench.sweeps import PRE_A1_SWITCHES
@@ -116,13 +117,19 @@ def _fresh(
     cfg: EngineConfig | None,
 ) -> bool:
     """An existing report for this dataset, split, detector, protocol, engine config and n_boot
-    (code version unchecked)."""
+    (code version unchecked). ``run`` records the config an engine ran with also when none was
+    passed, so the config compared is the one the detector would run with here."""
     p = out / "report.json"
     if not p.exists():
         return False
     rep = orjson.loads(p.read_bytes())
     meta = rep["meta"]
-    want = None if cfg is None else orjson.loads(orjson.dumps(dataclasses.asdict(cfg)))
+    eff = getattr(make_detector(det, **({} if cfg is None else {"cfg": cfg})), "cfg", None)
+    want = (
+        orjson.loads(orjson.dumps(dataclasses.asdict(eff)))
+        if isinstance(eff, EngineConfig)
+        else None
+    )
     return bool(
         meta["dataset_sha"] == sha
         and meta["split"]["kind"] == split
