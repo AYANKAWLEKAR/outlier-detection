@@ -1,6 +1,7 @@
 """Bench run CLI: replay a detector over a dataset and write scores + report.
 
-``dataset_sha`` is the sha256 of ``traces.jsonl`` as recorded in the dataset manifest. The replay
+``dataset_sha`` is the dataset's published id (``dataset.dataset_id``, decision 013): the sha256
+of ``traces.jsonl`` without the two trajectory fields, so it matches the committed docs. The replay
 protocol (``--outcomes``) defaults to the benchmark protocol, the oracle-reviewer approval loop
 (``BENCH_OUTCOMES``, user decision 2026-11-10, decision 008); ``--outcomes allow`` is spec §5.2
 allow-all. Baselines and the ablation table use the same protocol as the run; the report records
@@ -21,7 +22,7 @@ from typing import Any
 import orjson
 
 from agentfw.bench.ablation import run_ablation
-from agentfw.bench.dataset import load_dir
+from agentfw.bench.dataset import dataset_id, load_dir
 from agentfw.bench.metrics import BOOTSTRAP_N, calibration_rows, compute_all, gate_preview
 from agentfw.bench.protocol import BatchFit
 from agentfw.bench.registry import make_bench_detector
@@ -110,7 +111,7 @@ def run(
     meta = RunMeta(
         git_sha=git_sha(),
         seed=seed,
-        dataset_sha=manifest.files["traces.jsonl"],
+        dataset_sha=dataset_id(traces_dir),
         detector=detector,
         detector_config=_config_record(det, detector_kw),
         split=split,

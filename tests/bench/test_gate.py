@@ -12,6 +12,7 @@ import pytest
 
 from agentfw.bench import gate as gate_mod
 from agentfw.bench.ablation import replay_detector
+from agentfw.bench.dataset import dataset_id
 from agentfw.bench.gate import (
     ENGINE_ROW,
     ORIGINAL_CRITERION_LABEL,
@@ -25,12 +26,7 @@ from agentfw.bench.metrics import GATE_FAMILIES, GateCell, GatePreview, gate_pre
 from agentfw.bench.replay import PROTOCOL_LABELS, OutcomeMode, SplitSpec
 from agentfw.bench.sweeps import PRE_A1_SWITCHES
 from agentfw.core.config import EngineConfig
-from agentfw.synth.generate import (
-    GenerateConfig,
-    Manifest,
-    generate,
-    pre_trajectory_traces_sha,
-)
+from agentfw.synth.generate import GenerateConfig, Manifest, generate
 from agentfw.synth.load import CATALOG_DIR, PERSONAS_DIR, TASKS_DIR, TIER0_PERSONA_IDS
 
 
@@ -568,17 +564,11 @@ def test_dataset_census_reproduces_matrix_json_seed0() -> None:
         pytest.skip("traces/sw1-seed0 is not generated here (scripts/build_leaderboard.py does it)")
     m = orjson.loads(MATRIX_JSON.read_bytes())
     want_sha = {r["dataset_sha"] for r in m["rows"] if (r["dataset"], r["seed"]) == ("sw1", 0)}
-    # matrix.json as committed predates ``task_ids`` / ``response_meta.fp``; a re-measure records
-    # the as-written sha. Either id identifies the dataset, so one the current generator wrote is
-    # checked instead of skipped.
-    written = orjson.loads((SW1_SEED0 / "manifest.json").read_bytes())["files"]["traces.jsonl"]
-    with (SW1_SEED0 / "traces.jsonl").open("rb") as f:
-        core = pre_trajectory_traces_sha(f)[:12]
-    if not want_sha <= {written[:12], core}:
-        pytest.skip(
-            f"traces/sw1-seed0 is dataset {written[:12]} ({core} without task_ids and "
-            f"response_meta.fp), matrix.json seed 0 is {want_sha}"
-        )
+    # matrix.json names a dataset by its published id (``dataset_id``, decision 013), which a
+    # dataset the current generator wrote shares with the one measured: checked, not skipped.
+    sha = dataset_id(SW1_SEED0)[:12]
+    if {sha} != want_sha:
+        pytest.skip(f"traces/sw1-seed0 is dataset {sha}, matrix.json seed 0 is {want_sha}")
     assert dataclasses.asdict(gate_mod.dataset_census(SW1_SEED0)) == m["census"]["0"]
 
 

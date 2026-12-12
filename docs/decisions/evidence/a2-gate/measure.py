@@ -46,6 +46,7 @@ from typing import Any
 import orjson
 
 from agentfw.bench.ablation import replay_detector
+from agentfw.bench.dataset import dataset_id
 from agentfw.bench.gate import ENGINE_ROW, PRE_A1_ROW, load_gate_json
 from agentfw.bench.lag_probe import measure_detailed
 from agentfw.bench.metrics import GATE_FAMILIES, gate_preview
@@ -144,13 +145,12 @@ def cell(traces: Path, engine: str, protocol: str, out: Path) -> None:
     g = gate_preview(rows)
     warm = [r for r in rows if r.split == "test" and r.is_warm and not math.isnan(r.fused_score)]
     share, per_agent = A1.benign_shares(warm)
-    manifest = orjson.loads((traces / "manifest.json").read_bytes())
     theta = {a: float(det.calibrator.threshold(a)) for a in sorted({r.agent_id for r in rows})}  # type: ignore[attr-defined]  # Detector protocol has no calibrator; replay_detector("engine") returns an Engine detector
     payload = {
         "traces": str(traces),
         "engine": engine,
         "protocol": protocol,
-        "dataset_sha": manifest["files"]["traces.jsonl"][:12],
+        "dataset_sha": dataset_id(traces)[:12],  # the published id (decision 013)
         "score_hash": canonical_hash(rows)[:12],
         "labels": {m: PROTOCOL_LABELS[m] for m in PROTOCOLS},
         "results": {name: {protocol: g}},  # the gate CLI's --json shape (load_gate_json)
@@ -173,14 +173,13 @@ def lag_cell(traces: Path, probe: str, out: Path) -> None:
     engine, protocol = LAG_PROBES[probe]
     cfg = ENGINES[engine][1]
     detail = measure_detailed(traces, cfg, protocol)
-    manifest = orjson.loads((traces / "manifest.json").read_bytes())
     payload = {
         "traces": str(traces),
         "probe": probe,
         "engine": engine,
         "protocol": protocol,
         "protocol_label": PROTOCOL_LABELS[protocol],
-        "dataset_sha": manifest["files"]["traces.jsonl"][:12],
+        "dataset_sha": dataset_id(traces)[:12],  # the published id (decision 013)
         "hold_constants": hold_constants(cfg) if engine == "a2" else None,
         "lag": {p: int(detail[p]["lag"]) for p in PROBES},
         "lag_r8": {p: int(detail[p]["lag_r8"]) for p in PROBES},
@@ -220,7 +219,7 @@ def _expected_files(cells: Path) -> list[Path]:
 
 def _stale(cells: Path) -> list[str]:
     """Datasets whose cells disagree on ``dataset_sha`` with one another or with the traces'
-    current manifest, and ``a2`` cells that ran with different hold constants."""
+    current id, and ``a2`` cells that ran with different hold constants."""
     stale: list[str] = []
     consts: set[bytes] = set()
     for d in DATASETS.values():
@@ -230,8 +229,7 @@ def _stale(cells: Path) -> list[str]:
         shas = {str(c.get("dataset_sha")) for c in cs}
         dirs = {str(c.get("traces")) for c in cs}
         if len(dirs) == 1:
-            manifest = orjson.loads((Path(dirs.pop()) / "manifest.json").read_bytes())
-            shas.add(str(manifest["files"]["traces.jsonl"])[:12])
+            shas.add(dataset_id(dirs.pop())[:12])
         else:
             shas.add(f"{len(dirs)} traces directories")
         if len(shas) != 1:

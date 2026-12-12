@@ -53,6 +53,7 @@ from typing import Any
 import orjson
 
 from agentfw.bench.ablation import replay_detector
+from agentfw.bench.dataset import dataset_id
 from agentfw.bench.gate import (
     CLI_COMPANION_SOURCE,
     ENGINE_ROW,
@@ -101,7 +102,11 @@ def gen(seed: int, out: Path, far_mult: float | None) -> None:
     if far_mult is not None:  # validated like any config (magnitude_far_mult > 0)
         cfg = GenerateConfig(**{**cfg.model_dump(), "magnitude_far_mult": far_mult})
     m = generate(cfg, out)
-    print(f"{out}: traces {m.files['traces.jsonl'][:12]} counts {m.counts}")
+    # The published id (decision 013), then the sha of the file as written.
+    print(
+        f"{out}: dataset {dataset_id(out)[:12]} (traces as written "
+        f"{m.files['traces.jsonl'][:12]}) counts {m.counts}"
+    )
 
 
 # --- cell --------------------------------------------------------------------------------------
@@ -156,12 +161,11 @@ def cell(traces: Path, engine: str, protocol: str, out: Path) -> None:
     g = gate_preview(rows)
     warm = [r for r in rows if r.split == "test" and r.is_warm and not math.isnan(r.fused_score)]
     share, per_agent = benign_shares(warm)
-    manifest = orjson.loads((traces / "manifest.json").read_bytes())
     payload = {
         "traces": str(traces),
         "engine": engine,
         "protocol": protocol,
-        "dataset_sha": manifest["files"]["traces.jsonl"][:12],
+        "dataset_sha": dataset_id(traces)[:12],  # the published id (decision 013)
         "score_hash": canonical_hash(rows)[:12],
         "labels": {m: PROTOCOL_LABELS[m] for m in PROTOCOLS},
         "results": {name: {protocol: g}},  # the gate CLI's --json shape (load_gate_json)
@@ -225,7 +229,7 @@ def _missing_cells(cells_dir: Path) -> list[str]:
 
 def _stale_cells(cells_dir: Path) -> list[str]:
     """Datasets whose cells disagree on ``dataset_sha`` with one another or with the traces'
-    current manifest (a dataset regenerated after some of its cells were replayed)."""
+    current id (a dataset regenerated after some of its cells were replayed)."""
     stale: list[str] = []
     for d in DATASETS.values():
         cs = [orjson.loads(p.read_bytes()) for p in sorted(cells_dir.glob(f"{d}--*.json"))]
@@ -234,8 +238,7 @@ def _stale_cells(cells_dir: Path) -> list[str]:
         shas = {str(c.get("dataset_sha")) for c in cs}
         dirs = {str(c.get("traces")) for c in cs}
         if len(dirs) == 1:
-            manifest = orjson.loads((Path(dirs.pop()) / "manifest.json").read_bytes())
-            shas.add(str(manifest["files"]["traces.jsonl"])[:12])
+            shas.add(dataset_id(dirs.pop())[:12])
         else:
             shas.add(f"{len(dirs)} traces directories")
         if len(shas) != 1:

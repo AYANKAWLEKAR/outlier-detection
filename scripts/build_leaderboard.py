@@ -34,6 +34,7 @@ from typing import Any
 
 import orjson
 
+from agentfw.bench.dataset import dataset_id
 from agentfw.bench.gate import MagnitudeCensus, dataset_census
 from agentfw.bench.leaderboard import (
     GATE_RUNS,
@@ -89,7 +90,7 @@ def _dataset(d: Path) -> str:
     m = Manifest.model_validate_json((d / "manifest.json").read_bytes())
     if m.config != SW1:
         raise SystemExit(f"{d} is not the SW1 dataset: {m.config!r}")
-    return m.files["traces.jsonl"]
+    return dataset_id(d)  # the id the reports record (decision 013)
 
 
 def _job(

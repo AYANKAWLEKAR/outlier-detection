@@ -50,6 +50,7 @@ from typing import Any
 import orjson
 
 from agentfw.bench.ablation import replay_detector
+from agentfw.bench.dataset import dataset_id
 from agentfw.bench.lag_probe import lag_from_counts, measure_detailed
 from agentfw.bench.metrics import gate_preview
 from agentfw.bench.replay import PROTOCOL_LABELS, OutcomeMode, SplitSpec, canonical_hash
@@ -238,7 +239,6 @@ def point(name: str, out: Path, traces: Path, revision: int = 0) -> None:
     cfg = point_config(name, revision)
     rows, det = replay_detector(traces, "engine", SplitSpec(), cfg, outcomes)
     g = gate_preview(rows)
-    manifest = orjson.loads((traces / "manifest.json").read_bytes())
     theta = {a: float(det.calibrator.threshold(a)) for a in sorted({r.agent_id for r in rows})}  # type: ignore[attr-defined]  # Detector protocol has no calibrator; replay_detector("engine") returns an Engine detector
     lag = measure_detailed(traces, cfg, outcomes)
     payload = {
@@ -247,7 +247,7 @@ def point(name: str, out: Path, traces: Path, revision: int = 0) -> None:
         "overrides": overrides,
         "learn_flagged": cfg.learn_flagged,
         "protocol": PROTOCOL_LABELS[outcomes],
-        "dataset_sha": manifest["files"]["traces.jsonl"][:12],
+        "dataset_sha": dataset_id(traces)[:12],  # the published id (decision 013)
         "score_hash": canonical_hash(rows)[:12],
         "passed": g.passed,
         "failures": list(g.failures),

@@ -664,3 +664,16 @@ def test_012_records_where_the_report_block_stands() -> None:
     details = DETAILS.read_text()
     assert details.count(README_START) == 1 and details.count(README_END) == 1
     assert unqualified_gate_claims(d012) == []
+
+
+def test_013_records_the_published_dataset_id() -> None:
+    """Decision 013 names the id the committed documents and ``matrix.json`` carry for SW1 seed
+    0, the function that computes it, and both user answers."""
+    d013 = flat((ROOT / "docs/decisions/013-dataset-id-and-default-path-cost.md").read_text())
+    rows = _matrix()["rows"]
+    sha = next(r["dataset_sha"] for r in rows if (r["dataset"], r["seed"]) == ("sw1", 0))
+    assert f"`{sha}`" in d013 and f"`{sha}`" in DOCS["README.md"].read_text()
+    assert "decided by the user (2026-12-12)" in d013
+    assert '"use the commited docs"' in d013 and '"path cost is acceptable"' in d013
+    assert "`agentfw.bench.dataset.dataset_id`" in d013
+    assert unqualified_gate_claims(d013) == []

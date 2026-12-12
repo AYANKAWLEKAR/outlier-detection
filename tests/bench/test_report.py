@@ -7,6 +7,7 @@ from pathlib import Path
 import orjson
 import pytest
 
+from agentfw.bench.dataset import dataset_id
 from agentfw.bench.metrics import GATE_FAMILIES, GateCell, GatePreview, compute_all
 from agentfw.bench.replay import PROTOCOL_LABELS, ScoreRow, SplitSpec
 from agentfw.bench.report import (
@@ -62,6 +63,47 @@ def test_report_has_top_level_keys_and_headline(out_dir: Path) -> None:
     assert rep["meta"]["detector"] == "static_threshold"
     assert len(rep["meta"]["dataset_sha"]) == 64
     assert rep["meta"]["split"]["kind"] == "time"
+
+
+def test_run_records_the_dataset_id_not_the_file_sha(tiny_dataset: Path, out_dir: Path) -> None:
+    """Decision 013: a report names its dataset by ``dataset_id`` (the traces without ``task_ids``
+    and ``response_meta.fp``), so a regenerated SW1 keeps the id the committed docs name."""
+    rep = orjson.loads((out_dir / "report.json").read_bytes())
+    written = orjson.loads((tiny_dataset / "manifest.json").read_bytes())["files"]["traces.jsonl"]
+    assert rep["meta"]["dataset_sha"] == dataset_id(tiny_dataset) != written
+
+
+def test_dataset_id_of_synthetic_and_other_directories(tiny_dataset: Path, tmp_path: Path) -> None:
+    import hashlib
+
+    from agentfw.synth.generate import pre_trajectory_traces_sha
+
+    lines = (tiny_dataset / "traces.jsonl").read_bytes().splitlines(keepends=True)
+    assert dataset_id(tiny_dataset) == pre_trajectory_traces_sha(lines)
+    # A dataset written before the two fields existed: its id is its file's sha.
+    old = tmp_path / "old"
+    old.mkdir()
+    stripped = bytearray()
+    for ln in lines:
+        row = orjson.loads(ln)
+        row.pop("task_ids", None)
+        (row.get("response_meta") or {}).pop("fp", None)
+        stripped += orjson.dumps(row, option=orjson.OPT_SORT_KEYS) + b"\n"
+    (old / "traces.jsonl").write_bytes(bytes(stripped))
+    sha = hashlib.sha256(bytes(stripped)).hexdigest()
+    (old / "manifest.json").write_bytes(orjson.dumps({"files": {"traces.jsonl": sha}}))
+    assert dataset_id(old) == sha == dataset_id(tiny_dataset)
+    # A packaged (recorded) dataset, or a directory with no traces.jsonl: the manifest's sha.
+    for name, manifest in (
+        ("packaged", {"version": "v1", "files": {"traces.jsonl": "p" * 64}}),
+        ("bare", {"files": {"traces.jsonl": "b" * 64}}),
+    ):
+        d = tmp_path / name
+        d.mkdir()
+        (d / "manifest.json").write_bytes(orjson.dumps(manifest))
+        if name == "packaged":
+            (d / "traces.jsonl").write_bytes(lines[0])
+        assert dataset_id(d) == manifest["files"]["traces.jsonl"]  # type: ignore[index]
 
 
 def test_report_json_is_strict_json_with_nan_as_null() -> None:

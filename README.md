@@ -70,8 +70,11 @@ of [docs/feature-spec-trajectory-monitoring.md](docs/feature-spec-trajectory-mon
 built behind `EngineConfig` switches that are all off by default, so the default engine and every
 number above are unchanged. The generator now also writes `task_ids` and `response_meta.fp` into
 the traces, so a regenerated SW1 has traces sha `c497aa4fbbef`; with those two fields removed its
-`traces.jsonl` is byte for byte that of the dataset `a455b10c705d` named above. `python -m agentfw.bench.trajectory` measures each switch on two seeds
-of SW1 extended by the runaway and splice families; the rendered report is
+`traces.jsonl` is byte for byte that of the dataset `a455b10c705d` named above. Reports, the
+leaderboard and the gate evidence name a dataset by its traces without those two fields
+([decision 013](docs/decisions/013-dataset-id-and-default-path-cost.md)), so SW1 keeps that id.
+`python -m agentfw.bench.trajectory` measures each switch on two seeds of SW1 extended by the
+runaway and splice families; the rendered report is
 [docs/trajectory-benchmark.md](docs/trajectory-benchmark.md). Under both spec §5.2 allow-all and
 the oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic),
 `br_mode="modulate"` and `provisional` are net-negative as built, and all switches together raise

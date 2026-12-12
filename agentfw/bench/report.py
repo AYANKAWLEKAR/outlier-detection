@@ -51,7 +51,7 @@ AGENT_SPLIT_NOTE = (
 class RunMeta(BaseModel):
     git_sha: str
     seed: int
-    dataset_sha: str  # sha256 of traces.jsonl, taken from the dataset manifest's ``files``
+    dataset_sha: str  # the dataset's published id (``dataset.dataset_id``, decision 013)
     detector: str
     detector_config: dict[str, Any]
     split: SplitSpec

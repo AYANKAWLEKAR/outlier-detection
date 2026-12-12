@@ -684,6 +684,18 @@ def test_job_and_fresh_carry_the_engine_config(tiny_dataset: Path, tmp_path: Pat
     assert not mod._fresh(out, sha, 0, "time", "engine", "review", pre)
 
 
+def test_dataset_returns_the_published_id(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``_dataset`` gives the id reports record (``dataset_id``), so ``--reuse`` matches them."""
+    from agentfw.bench.dataset import dataset_id
+
+    mod = build_leaderboard_script
+    d = tmp_path / "sw1-short"
+    monkeypatch.setattr(mod, "SW1", mod.SW1.model_copy(update={"days": 2}))
+    got = mod._dataset(d)  # generates the (shortened) SW1 into the empty directory
+    written = orjson.loads((d / "manifest.json").read_bytes())["files"]["traces.jsonl"]
+    assert got == dataset_id(d) != written
+
+
 def test_fresh_recognises_the_reports_of_default_config_runs(
     tiny_dataset: Path, tmp_path: Path
 ) -> None:
