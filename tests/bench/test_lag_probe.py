@@ -399,3 +399,43 @@ def test_cli_protocol_flag_writes_the_label(tmp_path: Path) -> None:
         out = tmp_path / f"{mode}.json"
         assert main(["--traces", str(tmp_path / "ds"), "--out", str(out), *flags]) == 0
         assert json.loads(out.read_text())["protocol"] == PROTOCOL_LABELS[mode]  # type: ignore[index]
+
+
+def test_measure_detailed_passes_hints_to_the_engine_only_when_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``hints`` is optional: without it the engine is built exactly as before (``cfg`` alone, no
+    hints), with it the engine gets them, as the gate replay's engine does."""
+    from agentfw.bench.ci_regress import CI_DATASET
+    from agentfw.bench.dataset import load_schema_hints
+    from agentfw.bench.lag_probe import measure_detailed
+    from agentfw.bench.registry import make_detector as real
+    from agentfw.core.config import EngineConfig
+    from agentfw.core.engine import Engine
+    from agentfw.synth.generate import generate
+
+    generate(CI_DATASET, tmp_path / "ds")
+    built: list[tuple[str, dict[str, Any], Any]] = []
+
+    def spy(name: str, **kw: Any) -> Any:
+        det = real(name, **kw)
+        built.append((name, kw, det))
+        return det
+
+    monkeypatch.setattr("agentfw.bench.lag_probe.make_detector", spy)
+    cfg = EngineConfig()
+    default = measure_detailed(tmp_path / "ds", cfg)
+    assert measure_detailed(tmp_path / "ds", cfg, "allow", hints=None) == default
+    hints = load_schema_hints(tmp_path / "ds")
+    assert hints  # the generated dataset carries schemas.jsonl
+    hinted = measure_detailed(tmp_path / "ds", cfg, hints=hints)
+    assert [(name, kw) for name, kw, _ in built] == [
+        ("engine", {"cfg": cfg}),
+        ("engine", {"cfg": cfg}),
+        ("engine", {"cfg": cfg, "hints": hints}),
+    ]
+    engines = [det for _, _, det in built]
+    assert all(isinstance(e, Engine) for e in engines)
+    assert not engines[0].hints and engines[2].hints is hints
+    # schema hints carry no kind: with the default config they change no score or decision
+    assert hinted == default

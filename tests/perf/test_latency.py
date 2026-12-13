@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from time import perf_counter_ns
 from typing import Any
@@ -14,12 +16,21 @@ from numpy.typing import NDArray
 from agentfw.bench.dataset import load_dir, load_schema_hints
 from agentfw.bench.registry import make_detector
 from agentfw.bench.trajectory import bench_config
+from agentfw.core.config import EngineConfig
 from agentfw.core.engine import Engine
-from agentfw.core.envelope import ActionEnvelope, Outcome, RawCall, ResponseMeta
+from agentfw.core.envelope import (
+    ActionEnvelope,
+    Decision,
+    DetectorResult,
+    Outcome,
+    RawCall,
+    ResponseMeta,
+)
+from agentfw.core.hints import ToolAnnotations, ToolHint
 from agentfw.core.ids import ulid_from
 from agentfw.core.normalize import SessionTracker, normalize
 from agentfw.core.trajectory.flags import Flag
-from agentfw.core.trajectory.session import SessionVerdict
+from agentfw.core.trajectory.session import SessionRecord, SessionVerdict
 from agentfw.synth.generate import generate
 
 pytestmark = pytest.mark.slow
@@ -79,8 +90,9 @@ def _stream(
     return out
 
 
-def _p99(eng: Engine) -> tuple[float, float]:
-    """(p50, p99) of ``eng.score`` over the scored stream, after the warm-up stream."""
+def _p99(eng: Engine, seen: Callable[[DetectorResult], None] | None = None) -> tuple[float, float]:
+    """(p50, p99) of ``eng.score`` over the scored stream, after the warm-up stream. ``seen`` is
+    shown every timed result, outside the timed region."""
     rng = np.random.default_rng(0)
     tracker = SessionTracker()
     warm = _stream(N_WARM, 0, rng, tracker)
@@ -93,8 +105,10 @@ def _p99(eng: Engine) -> tuple[float, float]:
     lat = np.empty(N_SCORED)
     for j, e in enumerate(scored):
         t0 = perf_counter_ns()
-        eng.score(e)
+        res = eng.score(e)
         lat[j] = (perf_counter_ns() - t0) / 1000.0
+        if seen is not None:
+            seen(res)
         eng.update(e, Outcome.ALLOWED)
     p50, p99 = np.percentile(lat, [50, 99])
     return float(p50), float(p99)
@@ -104,6 +118,46 @@ def _p99(eng: Engine) -> tuple[float, float]:
 def test_score_p99_under_budget() -> None:
     p50, p99 = _p99(Engine())
     print(f"Engine.score latency: p50={p50:.1f} us p99={p99:.1f} us (n={N_SCORED})")
+    assert p99 < P99_BUDGET_US, f"p99={p99:.1f} us (p50={p50:.1f} us)"
+
+
+# -- hold mode with the trajectory switches it runs with ------------------------------------------
+
+#: Hold mode (Amendment A2, the frozen defaults) with the three trajectory switches it runs with
+#: (``docs/decisions/014-hold-with-trajectory.md``).
+HOLD_LIFTED = EngineConfig().replace(
+    learn_flagged="hold", br_mode="score", escalate=True, sessions=True
+)
+#: The refund tool declared destructive: its calls are irreversible, so the flagged ones go
+#: through the escalation stage.
+HOLD_HINTS = {TOOLS[0]: ToolHint(annotations=ToolAnnotations(destructive=True))}
+
+
+@pytest.mark.skipif(os.environ.get("AFW_SKIP_PERF") == "1", reason="AFW_SKIP_PERF=1 set")
+def test_score_p99_under_budget_with_hold_and_the_lifted_switches() -> None:
+    """The same bound, on the same stream, for hold mode with ``br_mode="score"``, ``escalate``
+    and ``sessions`` on. Non-vacuity: the timed calls include flagged and escalated calls and
+    calls of sessions with a flag density, and the engine holds held calls and session records."""
+    eng = Engine(HOLD_LIFTED, hints=HOLD_HINTS)
+    n: Counter[str] = Counter()
+
+    def seen(res: DetectorResult) -> None:
+        t = res.trajectory
+        assert t is not None
+        n["flagged"] += res.decision in (Decision.BLOCK, Decision.REQUIRE_APPROVAL)
+        n["escalated"] += t.escalated
+        n["dense"] += bool(t.density)
+
+    p50, p99 = _p99(eng, seen)
+    held = eng.hold_stats()["held"]
+    sessions = sum(isinstance(r, SessionRecord) for _, r in eng.store.items())
+    print(
+        f"hold + lifted switches Engine.score latency: p50={p50:.1f} us p99={p99:.1f} us "
+        f"(n={N_SCORED}); timed calls: flagged {n['flagged']}, escalated {n['escalated']}, "
+        f"with a flag density {n['dense']}; held calls {held}, session records {sessions}"
+    )
+    assert n["flagged"] > 0 and n["escalated"] > 0 and n["dense"] > 0
+    assert held > 0 and sessions > 0
     assert p99 < P99_BUDGET_US, f"p99={p99:.1f} us (p50={p50:.1f} us)"
 
 

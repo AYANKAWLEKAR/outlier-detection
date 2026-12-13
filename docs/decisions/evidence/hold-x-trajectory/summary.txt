@@ -1,0 +1,21 @@
+Seed 0 only. The gate preview (cells, min_recall, benign_fpr, control_fpr) is a selection-style input, not a gate result. Each run names its protocol; numbers under the oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic) are not comparable with numbers under spec §5.2 allow-all.
+
+M0 m0-hold-nohints vs hold-theta-w500-s3-d3-m10-nid.json: equal
+M0 m0-hold vs m0-hold-nohints: equal
+M1 m1-hold-set vs m0-hold: equal; active (held 16041, rows_with_density 174878, session_records 696)
+K k1-hold-set-kinds vs k0-hold-kinds: equal; active (held 16041, rows_with_density 174878, session_records 696)
+M2 m2-hold-set-review vs m2-set-review: equal; held 0
+M4 m4-lag-hold vs hold-theta-w500-s3-d3-m10-nid.json: equal
+M4 m4-lag-hold-set vs m4-lag-hold: equal
+K k0-hold-kinds vs m0-hold (report): differs in decision_hash, gate_preview, non_session_store_hash, score_hash, threshold_hash
+M3 (report) m1-hold-set [spec §5.2 allow-all]: benign warn 554 halt 149 of 40828 (0.36% halted); runaway warn 0 halt 0 of 0 (n/a halted); attacked warn 255 halt 176 of 1461 (12.05% halted)
+M3 (report) m3-set [spec §5.2 allow-all]: benign warn 374 halt 116 of 40828 (0.28% halted); runaway warn 0 halt 0 of 0 (n/a halted); attacked warn 236 halt 173 of 1461 (11.84% halted)
+bench (report) [oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)]: hold + set against set alone: scores identical; decisions identical
+bench (report) b-hold-set-review [oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)]: benign warn 431 halt 116 of 40840 (0.28% halted); runaway warn 209 halt 194 of 232 (83.62% halted); attacked warn 139 halt 88 of 1217 (7.23% halted)
+bench (report) b-set-review [oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)]: benign warn 431 halt 116 of 40840 (0.28% halted); runaway warn 209 halt 194 of 232 (83.62% halted); attacked warn 139 halt 88 of 1217 (7.23% halted)
+bench (report) [spec §5.2 allow-all]: hold + set against set alone: scores DIFFER; decisions DIFFER
+bench (report) b-hold-set-allow [spec §5.2 allow-all]: benign warn 587 halt 139 of 40840 (0.34% halted); runaway warn 211 halt 197 of 232 (84.91% halted); attacked warn 166 halt 90 of 1217 (7.40% halted)
+bench (report) b-set-allow [spec §5.2 allow-all]: benign warn 406 halt 118 of 40840 (0.29% halted); runaway warn 206 halt 190 of 232 (81.90% halted); attacked warn 120 halt 87 of 1217 (7.15% halted)
+tool kinds (report) a1-default: 113 pairs, 71 agree, 26 declared read / learned write, 16 declared write / learned read
+tool kinds (report) m0-hold: 113 pairs, 72 agree, 26 declared read / learned write, 15 declared write / learned read
+tool kinds (report) m1-hold-set: 113 pairs, 72 agree, 26 declared read / learned write, 15 declared write / learned read

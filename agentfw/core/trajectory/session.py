@@ -22,14 +22,20 @@ Verdicts (Task 3.3, T-43): ``ladder`` maps the density including this call to
 ``SessionVerdict``: ``>= theta_halt`` -> ``HALT``, ``>= theta_warn`` -> ``WARN``, else ``OK``;
 a session halted before this call reports ``HALT`` whatever its density. ``record`` stores the
 call's verdict and makes ``HALT`` sticky (``halted``) until ``release`` clears the halt, the
-verdict and the window. ``fused_mass`` (Σ of the session's finite fused scores, reported as
+verdict and the window (or, while ``session_enforce`` is off, until the record is evicted: see
+the eviction rule below). ``fused_mass`` (Σ of the session's finite fused scores, reported as
 ``TrajectoryInfo.session_mass``) is the session aggregate: reported, never thresholded -- no
 verdict reads it.
 
-Eviction (T-15): every ``sess_sweep_every`` records, ``maybe_evict`` drops the records of
-sessions without a call for more than ``sess_idle_ms`` (by the calls' own timestamps), except
-halted ones; an evicted session that calls again starts a fresh record. The sweep counter is
-bookkeeping, not detector state: it lives on the book, not in the store, and ``reset`` zeroes it.
+Eviction (T-15 as amended by T-51): every ``sess_sweep_every`` records, ``maybe_evict`` drops
+the records of sessions without a call for more than ``sess_idle_ms`` (by the calls' own
+timestamps), except halted ones: a halted record leaves only once idle for more than
+``sess_halted_idle_ms`` and only while ``session_enforce`` is off (a shadow halt blocks
+nothing, and nobody is shown it, so nothing is expected to call ``release``); with
+``session_enforce`` on it is never evicted. An evicted session that calls again starts a fresh
+record. The sweep counter and the count of halted records
+evicted (``halted_stats``) are bookkeeping, not detector state: they live on the book, not in
+the store, and ``reset`` zeroes them.
 """
 
 from __future__ import annotations
@@ -123,6 +129,12 @@ class SessionBook:
             raise ValueError(f"session_window must be >= 1, got {cfg.session_window}")
         if cfg.sess_sweep_every < 1:
             raise ValueError(f"sess_sweep_every must be >= 1, got {cfg.sess_sweep_every}")
+        # read by ``maybe_evict`` only while ``session_enforce`` is off, so checked only then
+        if not cfg.session_enforce and cfg.sess_halted_idle_ms <= cfg.sess_idle_ms:
+            raise ValueError(
+                "sess_halted_idle_ms must be > sess_idle_ms, got "
+                f"sess_halted_idle_ms={cfg.sess_halted_idle_ms}, sess_idle_ms={cfg.sess_idle_ms}"
+            )
         if not 0.0 < cfg.theta_warn <= cfg.theta_halt <= 1.0:
             raise ValueError(
                 "need 0 < theta_warn <= theta_halt <= 1, got "
@@ -131,9 +143,11 @@ class SessionBook:
         self._store = store
         self._cfg = cfg
         self._since_sweep = 0
+        self._halted_evicted = 0
 
     def reset(self) -> None:
         self._since_sweep = 0
+        self._halted_evicted = 0
 
     def peek(self, session_id: str) -> SessionRecord | None:
         rec = self._store.get(key_sess(session_id))
@@ -195,16 +209,31 @@ class SessionBook:
         rec.window.clear()
 
     def maybe_evict(self, now_ms: int) -> int:
-        """Every ``sess_sweep_every`` records: drop non-halted sessions idle > ``sess_idle_ms``."""
-        if self._since_sweep < self._cfg.sess_sweep_every:
+        """Every ``sess_sweep_every`` records: drop sessions idle > ``sess_idle_ms``; a halted
+        one only when idle > ``sess_halted_idle_ms`` and ``session_enforce`` is off (T-51)."""
+        cfg = self._cfg
+        if self._since_sweep < cfg.sess_sweep_every:
             return 0
         self._since_sweep = 0
-        idle = self._cfg.sess_idle_ms
-        stale = [
-            k
-            for k, r in self._store.items()
-            if isinstance(r, SessionRecord) and not r.halted and now_ms - r.last_ts > idle
-        ]
+        stale: list[str] = []
+        n_halted = 0
+        for k, r in self._store.items():
+            if not isinstance(r, SessionRecord):
+                continue
+            age = now_ms - r.last_ts
+            if r.halted:
+                if not cfg.session_enforce and age > cfg.sess_halted_idle_ms:
+                    stale.append(k)
+                    n_halted += 1
+            elif age > cfg.sess_idle_ms:
+                stale.append(k)
         for k in stale:
             self._store.delete(k)
+        self._halted_evicted += n_halted
         return len(stale)
+
+    def halted_stats(self) -> dict[str, int]:
+        """Halted records in the store now (a scan, for reports) and halted records evicted
+        since construction or ``reset`` (T-51)."""
+        stored = sum(1 for _, r in self._store.items() if isinstance(r, SessionRecord) and r.halted)
+        return {"halted_stored": stored, "halted_evicted": self._halted_evicted}

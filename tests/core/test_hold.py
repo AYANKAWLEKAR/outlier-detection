@@ -111,6 +111,28 @@ def test_top_hit_highest_first_on_ties_nan_as_zero_none_when_nothing_scores() ->
     assert top_hit([]) is None
 
 
+def test_top_hit_ignores_a_detector_that_is_not_fused() -> None:
+    """The pattern key is built from the four fused detectors only (spec A2.2): a ``vital``
+    score, which the engine appends to ``per_detector`` and never fuses, names no key even when
+    it is the highest."""
+    vital = DetectorScore("vital", "__loop__", 1.0, {})
+    mag = DetectorScore("magnitude", "amount", 0.9, {"observed": 100.0})
+    assert top_hit([vital, mag]) is mag
+    assert top_hit([mag, vital]) is mag
+    assert top_hit([vital]) is None
+    assert pattern_key(env, [vital, mag], CFG) == f"{env.tool_id}|magnitude|amount|6"
+    assert pattern_key(env, [vital], CFG) == f"{env.tool_id}|none||"
+    assert pattern_key(env, [vital, DetectorScore("novelty", "to", 0.0, {})], CFG).endswith(
+        "|none||"
+    )
+
+
+def test_the_detectors_a_key_is_built_from_are_the_engines_fused_detectors() -> None:
+    from agentfw.core import engine, hold
+
+    assert hold._FUSED == engine.ALL_DETECTORS
+
+
 def test_burst_in_one_session_counts_once() -> None:
     t = HoldTable(DictStore(), CFG)
     touches = [t.touch("a", "k", "s1", DAY0 + i) for i in range(34)]

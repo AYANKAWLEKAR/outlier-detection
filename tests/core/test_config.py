@@ -125,13 +125,15 @@ VITAL_DEFAULTS: dict[str, object] = {
     "vital_stall_di": 0.3,
 }
 
-# Task 2.1 session flag window (feature spec F7; T-09, T-15). ``sessions`` gates recording (T-34).
+# Task 2.1 session flag window (feature spec F7; T-09, T-15, T-51). ``sessions`` gates recording
+# (T-34).
 SESSION_DEFAULTS: dict[str, object] = {
     "sessions": False,
     "session_window": 6,
     "flag_min": 0.5,
     "sess_idle_ms": 1_800_000,
     "sess_sweep_every": 4096,
+    "sess_halted_idle_ms": 86_400_000,
     "prov_unresolved_weight": 0.125,
 }
 

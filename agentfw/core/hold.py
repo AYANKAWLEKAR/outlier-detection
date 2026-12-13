@@ -1,10 +1,12 @@
 """A2 (hold what the engine flags): the pattern key of a flagged call, the agent's recurrence
 table of keys and its daily session counter.
 
-``pattern_key`` / ``top_hit`` are pure and hold no raw id or freetext. ``HoldTable`` keeps, per
-agent, one ``HoldRecord`` in the store: the keys with the sessions and qualifying days each was
-flagged in (``touch``), and the distinct sessions of the agent's current UTC day with the previous
-day's total (``observe_session``), which the day and share rule (``hold_min_share``) reads.
+``pattern_key`` / ``top_hit`` are pure, hold no raw id or freetext and read the scores of the four
+fused detectors only (a score the engine reports without fusing it names no key). ``HoldTable``
+keeps, per agent, one ``HoldRecord`` in the store: the keys with the sessions and qualifying days
+each was flagged in (``touch``), and the distinct sessions of the agent's current UTC day with the
+previous day's total (``observe_session``), which the day and share rule (``hold_min_share``)
+reads.
 
 The day and share rule trusts the envelope: the day is ``ts_unix_ms`` (UTC) and a session is
 ``session_id``, as the caller supplies them. Nothing here checks either against a clock or an
@@ -28,6 +30,9 @@ from agentfw.core.state import StateStore, key_hold, register_record
 __all__ = ["HoldRecord", "HoldTable", "Touch", "pattern_key", "top_hit"]
 
 _SEP = "|"
+#: The detectors a pattern key is built from: the fused ones (``engine.ALL_DETECTORS``, which
+#: imports this module, so the names are repeated here and a test keeps the two equal).
+_FUSED = frozenset({"magnitude", "novelty", "velocity", "sequence"})
 
 
 def _seg(s: str | None) -> str:
@@ -75,10 +80,13 @@ def _value_key(e: ActionEnvelope, top: DetectorScore) -> str:
 
 
 def top_hit(per: Sequence[DetectorScore]) -> DetectorScore | None:
-    """The top-scoring detector hit (first wins ties, NaN as 0); ``None`` if nothing is > 0."""
+    """The top-scoring hit of a fused detector (first wins ties, NaN as 0); ``None`` if none is
+    > 0. A score of any other detector (``vital``: reported, never fused) is ignored."""
     top: DetectorScore | None = None
     best = 0.0
     for s in per:
+        if s.detector not in _FUSED:
+            continue
         v = 0.0 if math.isnan(s.score) else s.score
         if v > best:
             best, top = v, s

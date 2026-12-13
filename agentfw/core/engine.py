@@ -31,7 +31,7 @@ threshold once per (session, key); no detector, prior, type or real-score calibr
 Once the key is established the call is learned as below, except that the calibrator takes its
 fused score only on the first touch of the (session, key). ``APPROVED`` calls, unflagged calls
 and cold agents are learned as below. Under ``"hold"`` every call, whatever its outcome, flag or
-cache entry, is first counted in the agent's daily session counter
+cache entry, is counted in the agent's daily session counter before the hold rule looks at it
 (``HoldTable.observe_session``; a no-op with ``hold_min_share=0``).
 
 Revision 2 (``hold_nov_count``, default ``"id"``; ``"off"`` is opt-in and nothing below happens): a
@@ -49,11 +49,23 @@ Revision 3 (``hold_cal_est``, default ``"once"``: the rule above; revision 3 was
 not retained): the opt-in ``"all"`` feeds the calibrator the fused score of every call of an
 established key, as an unflagged allowed call does.
 
-``"hold"`` is refused at start-up together with any trajectory switch (``_TRAJECTORY_SWITCHES``)
-or the ``vital`` detector: the two were built and measured apart, and neither what "flagged"
-means once a trajectory stage changes the decision nor a held call's place in the session window
-has been decided. With ``"hold"`` every trajectory stage is therefore off and the decision is the
-§6.8 band.
+``"hold"`` and the trajectory features (``docs/decisions/014-hold-with-trajectory.md``). Hold
+mode runs with three trajectory switches (``_HOLD_LIFTED``): ``br_mode="score"``, ``escalate``
+with no judge, and ``sessions`` in shadow (``session_enforce`` off). None of them changes a
+score, a threshold or a decision, so under ``"hold"`` the decision is still the §6.8 band on the
+agent's own threshold and "flagged" means what it means with every switch off. Everything else
+is refused at start-up, each refused item named in the error: ``br_mode="modulate"``, ``gate``,
+``session_enforce``, ``authority`` and ``provisional`` (each can change a call's decision, and
+what hold does with such a call is not built), ``flow_ledger`` and ``seq_age_discount`` (they
+move scores, so hold with one of them is a different scoring candidate), the ``vital`` detector
+(open decision T-30), and an injected judge, whether passed to the constructor or assigned to
+``Engine.judge`` later (``None`` is always accepted). A configuration with one lifted and one
+refused switch is refused. With ``sessions`` on, a held call is recorded in its session's flag
+window, call count, verdict and fused mass like every executed call: the session book records
+the call before the hold branch returns. Nothing flows the other way: no trajectory signal (a
+blast radius, an escalation, a session's density, verdict or mass) ever grants, speeds up or
+releases learning. The hold branch of ``update`` reads the call's pattern key, its session and
+timestamp and the calibrator's sample count, as it does with every switch off.
 
 A call that is learned (outcome ``ALLOWED`` or ``APPROVED``, and not held under Amendment A2:
 the "as below" of the paragraphs above), in order:
@@ -131,9 +143,10 @@ approval band, shown the envelope and the result's reasons only. The escalation'
 re-score" is the fused score this evaluation just computed: within one pure ``score`` the store
 and the envelope are the same, and the Python fast path skips nothing (T-12), so recomputing it
 could only return the same number (T-60; the Go port, whose fast path takes shortcuts, keeps a
-real re-score). A re-score that confirms a gate escalation blocks again. ``update`` on an
-envelope it did not just score evaluates it afresh, so the escalation (and the judge) runs again
-there.
+real re-score). A re-score that confirms a gate escalation blocks again. With the session gate
+open, ``update`` on an envelope it did not just score evaluates it afresh, so the escalation (and
+the judge) runs again there; with the gate shut it only fuses the scores again and no trajectory
+stage runs.
 
 Session verdicts (F7, Task 3.3; ``core.trajectory.session``, T-43): behind the session gate,
 ``_evaluate`` runs, in order: ``decide``; the call's flags from that decision; the provisional
@@ -161,7 +174,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from time import perf_counter_ns
 from types import MappingProxyType
 
@@ -232,8 +245,7 @@ _NOV_COUNT_TYPES: Mapping[str, frozenset[FieldType]] = MappingProxyType(
     }
 )
 _CATEGORICAL = frozenset({FieldType.CATEGORICAL, FieldType.ID})
-#: The trajectory-feature switches of ``EngineConfig`` (off: ``False`` or ``"off"``). Hold mode
-#: (``learn_flagged="hold"``) refuses to run with any of them on.
+#: The trajectory-feature switches of ``EngineConfig`` (off: ``False`` or ``"off"``).
 _TRAJECTORY_SWITCHES = (
     "seq_age_discount",
     "flow_ledger",
@@ -245,9 +257,31 @@ _TRAJECTORY_SWITCHES = (
     "escalate",
     "authority",
 )
+#: The (switch, value) pairs hold mode (``learn_flagged="hold"``) runs with: none of them changes
+#: a score, a threshold, a decision or what is learned. Every other value of a trajectory switch
+#: that is not off is refused at start-up, like the ``vital`` detector and an injected judge
+#: (``docs/decisions/014-hold-with-trajectory.md``).
+_HOLD_LIFTED: frozenset[tuple[str, object]] = frozenset(
+    {("br_mode", "score"), ("escalate", True), ("sessions", True)}
+)
 _NO_HINTS: Mapping[str, ToolHint] = MappingProxyType({})
 #: Flags the provisional lifecycle raises on a later call (``provisional.advance``).
 _LIFECYCLE = frozenset({Flag.UNRESOLVED, Flag.OFF_TRACK})
+
+
+def _switch_on(name: str, value: object) -> bool:
+    """Whether a trajectory switch is on, as the stage that reads it sees it: a mode switch
+    (``br_mode``) is off at ``"off"``; every other switch is read for truthiness, so the string
+    ``"off"`` on one of them turns it on."""
+    return value != "off" if name == "br_mode" else bool(value)
+
+
+def _hold_refusal(refused: Sequence[str]) -> str:
+    """The message of a refusal under hold mode: it names what is refused and nothing else."""
+    return (
+        f"learn_flagged='hold' does not run with {', '.join(refused)} "
+        "(docs/decisions/014-hold-with-trajectory.md says what it runs with)"
+    )
 
 
 def _finite_y(v: object) -> float | None:
@@ -349,22 +383,30 @@ class Engine:
                 "learn_flagged='hold' needs cal_censor='none' (one censoring at a time)"
             )
         if cfg.learn_flagged == "hold":
-            # Hold mode and the trajectory features were each designed and measured with the
-            # other off. What "flagged" means once a trajectory stage changes the decision, and
-            # whether a held call enters the session window, is undecided: refuse, do not guess.
-            on = [n for n in _TRAJECTORY_SWITCHES if getattr(cfg, n) not in (False, "off")]
+            # Hold mode runs with the switches of ``_HOLD_LIFTED`` only (decision 014). A stage
+            # that can change the decision (a modulated θ, a gate block, a provisional allow, a
+            # ceiling, a session block, a judge's tie-break) is refused because what hold does
+            # with such a call is not built; ``flow_ledger`` and ``seq_age_discount`` because
+            # they move scores, which makes a different scoring candidate; ``vital`` until T-30
+            # is decided. Every refused item is named, no other switch.
+            refused = [
+                f"{n}={v!r}"
+                for n in _TRAJECTORY_SWITCHES
+                if _switch_on(n, v := getattr(cfg, n)) and (n, v) not in _HOLD_LIFTED
+            ]
             if VITAL in enabled:
-                on.append(f"enabled={VITAL!r}")
-            if on:
-                raise ValueError(
-                    "learn_flagged='hold' is defined only with every trajectory feature off "
-                    f"(the combination has not been designed or measured); on: {', '.join(on)}"
-                )
+                refused.append(f"enabled={VITAL!r}")
+            if judge is not None:
+                refused.append("a judge")
+            if refused:
+                raise ValueError(_hold_refusal(refused))
         self.cfg = cfg
         self.store: StateStore = DictStore() if store is None else store
         self.enabled = frozenset(enabled)
         self.hints = hints
-        self.judge = judge  # F5's optional tie-breaker; consulted only with ``escalate`` on
+        # F5's optional tie-breaker, consulted only with ``escalate`` on; read through the
+        # ``judge`` property, written through its setter (refused under hold) after this
+        self._judge = judge
         self.inference = TypeInference(self.store, cfg)
         self.priors = PooledPriors(self.store, cfg)
         self.calibrator = Calibrator(self.store, cfg)
@@ -419,6 +461,19 @@ class Engine:
         self._cache: _Scored | None = None
         self._hold_stats = dict.fromkeys(_HOLD_STATS, 0)  # process counters, not store state
 
+    @property
+    def judge(self) -> Judge | None:
+        """F5's optional tie-breaker (module docstring). Assigning one under
+        ``learn_flagged="hold"`` raises ``ValueError``, as passing one to the constructor does
+        (decision 014); ``None`` is always accepted."""
+        return self._judge
+
+    @judge.setter
+    def judge(self, judge: Judge | None) -> None:
+        if judge is not None and self.cfg.learn_flagged == "hold":
+            raise ValueError(_hold_refusal(["a judge"]))
+        self._judge = judge
+
     # -- Detector protocol ---------------------------------------------------------------------
 
     def reset(self) -> None:
@@ -440,14 +495,25 @@ class Engine:
         and ``nov_counted`` (held calls counted in a novelty record, revision 2)."""
         return dict(self._hold_stats)
 
+    def session_stats(self) -> dict[str, int]:
+        """Halted session records in the store now and evicted since construction or ``reset()``
+        (``SessionBook.halted_stats``, T-51); zeros while the session gate is shut. A scan, for
+        reports: not for the call path."""
+        if self._book is None:
+            return {"halted_stored": 0, "halted_evicted": 0}
+        return self._book.halted_stats()
+
     def score(self, e: ActionEnvelope) -> DetectorResult:
         t0 = perf_counter_ns()
         view, per, fr, theta, traj, decision = self._evaluate(e)
         key: str | None = None
         count_path: str | None = None
-        # Flagged as the replay's review loop sees it. Under "hold" every trajectory switch is off
-        # (checked in ``__init__``), so ``decision`` is the §6.8 band of ``Calibrator.decide``; a
-        # NaN fused decides ALLOW and is never flagged.
+        # Flagged as the replay's review loop sees it. Under "hold" only the switches of
+        # ``_HOLD_LIFTED`` can be on (checked in ``__init__``) and none of them changes the
+        # decision: ``br_mode="score"`` leaves θ_eff = θ, an escalation without a judge returns
+        # the band of the same fused score, and a session verdict in shadow blocks nothing. So
+        # ``decision`` is still the §6.8 band on the agent's own threshold
+        # (``Calibrator.decide``); a NaN fused decides ALLOW and is never flagged.
         if self._hold is not None and decision in _FLAGGED:
             key = pattern_key(e, per, self.cfg)
             count_path = self._nov_count_path(per, view)
@@ -475,6 +541,7 @@ class Engine:
             self._cache = None
             # key and count_path are set only for a flagged call under "hold"
             _, fused, theta, traj, per, key, count_path = cached
+        unscored = fused is None  # no score of this call's own (read before the book fills it)
         book = self._book
         if book is not None:  # first, for every outcome (blocked calls enter the window)
             if traj is None:  # pure: nothing below has moved yet
@@ -527,12 +594,13 @@ class Engine:
         if fused is None:
             fused = self._fuse(e, view)[1].fused  # pure: before any state below moves
             theta = self.calibrator.threshold(e.agent_id)
-            if (
-                self._hold is not None
-                and outcome is Outcome.ALLOWED
-                and self.calibrator.decide(e.agent_id, fused) in _FLAGGED
-            ):  # flagged now, but never offered to the hold table: counted, learned as today
-                self._hold_stats["learned_unscored"] += 1
+        if (
+            unscored
+            and self._hold is not None
+            and outcome is Outcome.ALLOWED
+            and self.calibrator.decide(e.agent_id, fused) in _FLAGGED
+        ):  # flagged now, but never offered to the hold table: counted, learned as today
+            self._hold_stats["learned_unscored"] += 1
         irr = self._irreversible(e) if self.cfg.seq_age_discount else False
         for d in self._detectors:
             if irr and d is self._sequence:
@@ -575,7 +643,8 @@ class Engine:
         theta = self.calibrator.threshold(e.agent_id)
         traj0 = self._trajectory(e, theta, per)
         reasons: tuple[Reason, ...] = ()
-        if self.judge is not None:
+        judge = self._judge  # the attribute, not the property: this is the score path
+        if judge is not None:
             reasons = annotate(fr.reasons, traj0.blast_radius, traj0.maturity, traj0.regime)
         decision, traj = decide(
             fr.fused,
@@ -585,7 +654,7 @@ class Engine:
             types=view,
             seq=self._sequence,
             rescore=lambda: fr.fused,  # T-60: the same computation on the same state
-            judge=self.judge,
+            judge=judge,
             reasons=reasons,
         )
         hint = self.hints.get(e.tool_id)

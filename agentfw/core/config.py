@@ -155,19 +155,23 @@ class EngineConfig:
     # ``sess:`` records, ``TrajectoryInfo.density`` None) ``update`` records them, for every
     # outcome, in a per-session window of the last ``session_window`` calls, and ``density`` =
     # Σ of each call's highest flag weight / ``session_window`` (T-09). Every
-    # ``sess_sweep_every`` records, non-halted sessions idle > ``sess_idle_ms`` are evicted
-    # (T-15). ``prov_unresolved_weight``: the weight of an ``UNRESOLVED`` flag (Task 2.2).
+    # ``sess_sweep_every`` records, non-halted sessions idle > ``sess_idle_ms`` are evicted; a
+    # halted session is evicted only when idle > ``sess_halted_idle_ms`` and ``session_enforce``
+    # is off, else never (T-15 as amended by T-51). ``prov_unresolved_weight``: the weight of an
+    # ``UNRESOLVED`` flag (Task 2.2).
     sessions: bool = False
     session_window: int = 6
     flag_min: float = 0.5
     sess_idle_ms: int = 1_800_000
     sess_sweep_every: int = 4096
+    sess_halted_idle_ms: int = 86_400_000
     prov_unresolved_weight: float = 0.125
     # Session verdicts (F7, Task 3.3; core.trajectory.session; T-43). Behind the session gate,
     # every call gets a verdict on the density including it: >= ``theta_halt`` -> halt (sticky
-    # until ``Engine.release_session``), >= ``theta_warn`` -> warn, else ok; shadow only (reported,
-    # recorded) unless ``session_enforce`` (it also opens the session gate, T-34), which blocks
-    # every call of a session already halted before it.
+    # until ``Engine.release_session`` or, while ``session_enforce`` is off, until the record
+    # is evicted after ``sess_halted_idle_ms``), >= ``theta_warn`` -> warn, else ok; shadow only
+    # (reported, recorded) unless ``session_enforce`` (it also opens the session gate, T-34),
+    # which blocks every call of a session already halted before it.
     theta_warn: float = 0.33
     theta_halt: float = 0.6
     session_enforce: bool = False
@@ -239,9 +243,10 @@ class EngineConfig:
     # them. hold_cal_est="all" (revision 3, a later protocol amendment) was investigated and not
     # retained: docs/decisions/evidence/a2-gate/rev3-investigation/README.md. See
     # docs/decisions/011-a2-hold-flagged.md.
-    # "hold" is refused at Engine start-up with cal_censor other than "none", and with any
-    # trajectory switch above on or the vital detector enabled: hold mode and the trajectory
-    # features were each built and measured with the other off, and how they combine is undecided.
+    # "hold" is refused at Engine start-up with cal_censor other than "none". Of the trajectory
+    # switches above it runs with br_mode="score", escalate (without a judge) and sessions only;
+    # the engine refuses it with every other one, with a judge and with the vital detector
+    # (docs/decisions/014-hold-with-trajectory.md).
     learn_flagged: LearnFlagged = "all"
     # What the calibrator sees for a held call: "skip" nothing, "theta" the threshold.
     hold_cal: HoldCal = "theta"

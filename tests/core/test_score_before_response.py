@@ -12,14 +12,15 @@ import dataclasses
 from collections import Counter
 from pathlib import Path
 
+import orjson
 import pytest
 
 from agentfw.bench.ci_regress import CI_DATASET
 from agentfw.bench.dataset import load_dir, load_schema_hints
 from agentfw.bench.registry import TRAJ_SWITCHES
 from agentfw.core.config import EngineConfig
-from agentfw.core.engine import KNOWN_DETECTORS, Engine
-from agentfw.core.envelope import DetectorResult, Outcome, RawCall
+from agentfw.core.engine import ALL_DETECTORS, KNOWN_DETECTORS, Engine
+from agentfw.core.envelope import Decision, DetectorResult, Outcome, RawCall
 from agentfw.core.hints import ToolHint
 from agentfw.core.normalize import SessionTracker, normalize
 from agentfw.synth.generate import generate
@@ -37,9 +38,15 @@ def runaway(tmp_path_factory: pytest.TempPathFactory) -> tuple[list[RawCall], di
 
 
 def _run(
-    raws: list[RawCall], hints: dict[str, ToolHint], cfg: EngineConfig, *, proxy: bool, tmp: Path
+    raws: list[RawCall],
+    hints: dict[str, ToolHint],
+    cfg: EngineConfig,
+    *,
+    proxy: bool,
+    tmp: Path,
+    enabled: frozenset[str] = KNOWN_DETECTORS,
 ) -> tuple[list[DetectorResult], bytes]:
-    eng = Engine(cfg, enabled=KNOWN_DETECTORS, hints=hints)
+    eng = Engine(cfg, enabled=enabled, hints=hints)
     tr = SessionTracker()
     out = []
     for r in raws:
@@ -69,3 +76,27 @@ def test_proxy_style_scoring_equals_replay(
     assert proxy_store == bench_store
     flags = Counter(f.name for r in bench if r.trajectory is not None for f in r.trajectory.flags)
     assert flags["SPIN"] > 0  # non-vacuous: spin fires on the proxy path too
+
+
+def test_proxy_style_scoring_equals_replay_under_hold_with_lifted_switches(
+    runaway: tuple[list[RawCall], dict[str, ToolHint]], tmp_path: Path
+) -> None:
+    """The same with hold mode and the three trajectory switches it runs with
+    (``docs/decisions/014-hold-with-trajectory.md``; the v1 detectors: hold refuses ``vital``).
+    The pattern key a held call is filed under comes from its score, which has no response, and
+    the hold branch runs in ``update``, which has one: both paths hold the same calls."""
+    raws, hints = runaway
+    cfg = EngineConfig().replace(
+        learn_flagged="hold", hold_warm_n=0, br_mode="score", escalate=True, sessions=True
+    )
+    bench, bench_store = _run(raws, hints, cfg, proxy=False, tmp=tmp_path, enabled=ALL_DETECTORS)
+    proxy, proxy_store = _run(raws, hints, cfg, proxy=True, tmp=tmp_path, enabled=ALL_DETECTORS)
+    assert proxy == bench
+    assert proxy_store == bench_store
+    # non-vacuous: flagged and escalated calls, session records, and keys in the hold table
+    # (a flagged ALLOWED call was offered to it)
+    assert any(r.decision is not Decision.ALLOW for r in bench)
+    assert any(r.trajectory is not None and r.trajectory.escalated for r in bench)
+    stored = [orjson.loads(ln) for ln in proxy_store.splitlines()]
+    assert any(r["kind"] == "sess" for r in stored)
+    assert any(r["kind"] == "hold" and r["data"]["keys"] for r in stored)

@@ -15,7 +15,7 @@ import pytest
 from agentfw.bench.ci_regress import GOLDENS, ci_dataset
 from agentfw.bench.registry import make_detector
 from agentfw.bench.replay import OutcomeMode, ScoreRow, SplitSpec, canonical_hash, replay
-from agentfw.core.config import EngineConfig
+from agentfw.core.config import BR_MODES, EngineConfig
 from agentfw.core.detectors.novelty import NoveltyRecord
 from agentfw.core.engine import ALL_DETECTORS, Engine
 from agentfw.core.envelope import (
@@ -859,35 +859,79 @@ def test_snapshot_restore_mid_run_matches_uninterrupted(hold_cal: str, tmp_path:
     assert canonical_hash(rows_restored) == canonical_hash(rows)
 
 
-# --- Hold mode and the trajectory features (integration of the two branches, 2026-12-10) ---------
-# Each was designed and measured with the other off. What "flagged" means once a trajectory stage
-# changes the decision (a provisional ALLOW, an authority ceiling, a modulated threshold), and
-# whether a held call enters the session window, has not been decided, so the engine refuses the
-# combination instead of running one nobody chose.
+# --- Hold mode and the trajectory features (docs/decisions/014-hold-with-trajectory.md) -----------
+# Hold mode runs with the three trajectory switches that change neither a decision nor what is
+# learned: ``br_mode="score"``, ``escalate`` (with no judge) and ``sessions`` (shadow). Every other
+# value of a trajectory switch that is not off, the ``vital`` detector and an injected judge
+# (``tests/core/test_engine_hold_trajectory.py``) are refused at start-up, each for the reason
+# decision 014 gives: a stage that can change a call's decision (what hold does with such a call
+# is not built), a switch that moves scores (a different scoring candidate), ``vital`` until T-30
+# is decided, and a judge (its allow is not a reviewer's label).
 
-TRAJECTORY_ON: dict[str, object] = {
-    "seq_age_discount": True,
-    "flow_ledger": True,
-    "br_mode": "score",
-    "sessions": True,
-    "session_enforce": True,
-    "provisional": True,
-    "gate": True,
-    "escalate": True,
-    "authority": True,
-}
+#: The (switch, value) pairs hold mode runs with; equal to the engine's ``_HOLD_LIFTED``.
+HOLD_LIFTED: Final[frozenset[tuple[str, object]]] = frozenset(
+    {("br_mode", "score"), ("escalate", True), ("sessions", True)}
+)
+#: Every other value of a trajectory switch that is not off: refused under hold.
+HOLD_REFUSED: Final[frozenset[tuple[str, object]]] = frozenset(
+    {
+        ("seq_age_discount", True),
+        ("flow_ledger", True),
+        ("br_mode", "modulate"),
+        ("session_enforce", True),
+        ("provisional", True),
+        ("gate", True),
+        ("authority", True),
+    }
+)
+#: The values of each trajectory switch that is a mode, not a bool (``config.BR_MODES``).
+TRAJECTORY_MODES: Final[dict[str, tuple[str, ...]]] = {"br_mode": BR_MODES}
 
 
-@pytest.mark.parametrize("name", sorted(TRAJECTORY_ON))
-def test_hold_refuses_each_trajectory_switch(name: str) -> None:
-    cfg = EngineConfig().replace(learn_flagged="hold", **{name: TRAJECTORY_ON[name]})
+def _pairs(pairs: frozenset[tuple[str, object]]) -> list[tuple[str, object]]:
+    return sorted(pairs, key=repr)
+
+
+@pytest.mark.parametrize(("name", "value"), _pairs(HOLD_REFUSED))
+def test_hold_refuses_each_trajectory_switch(name: str, value: object) -> None:
+    cfg = EngineConfig().replace(learn_flagged="hold", **{name: value})
     with pytest.raises(ValueError, match=rf"learn_flagged='hold'.*\b{name}\b"):
         Engine(cfg)
+
+
+@pytest.mark.parametrize("name", sorted(n for n, v in HOLD_REFUSED if v is True))
+def test_hold_refuses_a_truthy_value_of_a_refused_bool_switch(name: str) -> None:
+    """The stages test truthiness, so the refusal does too: the string ``"off"`` is the off value
+    of a mode switch only. On a bool switch it turns the stage on, and hold refuses it."""
+    cfg = EngineConfig().replace(learn_flagged="hold", **{name: "off"})
+    with pytest.raises(ValueError, match=rf"learn_flagged='hold'.*\b{name}\b"):
+        Engine(cfg)
+
+
+def test_hold_runs_with_the_lifted_switches() -> None:
+    for name, value in _pairs(HOLD_LIFTED):
+        Engine(EngineConfig().replace(learn_flagged="hold", **{name: value}))
+    Engine(EngineConfig().replace(learn_flagged="hold", **dict(HOLD_LIFTED)))
+
+
+@pytest.mark.parametrize(("name", "value"), _pairs(HOLD_REFUSED))
+def test_hold_refuses_a_refused_switch_next_to_the_lifted_ones(name: str, value: object) -> None:
+    """One refused switch refuses the configuration; the message names it and no lifted one."""
+    on = {**dict(HOLD_LIFTED), name: value}  # ``br_mode="modulate"`` replaces ``"score"``
+    with pytest.raises(ValueError, match=rf"learn_flagged='hold'.*\b{name}\b") as err:
+        Engine(EngineConfig().replace(learn_flagged="hold", **on))
+    for lifted in {n for n, _ in HOLD_LIFTED} - {name}:
+        assert lifted not in str(err.value)
 
 
 def test_hold_refuses_the_vital_detector() -> None:
     with pytest.raises(ValueError, match=r"learn_flagged='hold'.*vital"):
         Engine(EngineConfig().replace(learn_flagged="hold"), enabled=ALL_DETECTORS | {"vital"})
+    with pytest.raises(ValueError, match=r"learn_flagged='hold'.*vital"):
+        Engine(
+            EngineConfig().replace(learn_flagged="hold", **dict(HOLD_LIFTED)),
+            enabled=ALL_DETECTORS | {"vital"},
+        )
 
 
 def test_hold_refusal_names_every_switch_that_is_on() -> None:
@@ -898,16 +942,16 @@ def test_hold_refusal_names_every_switch_that_is_on() -> None:
     assert "gate" not in str(err.value)
 
 
-@pytest.mark.parametrize("name", sorted(TRAJECTORY_ON))
-def test_trajectory_switches_still_work_with_hold_off(name: str) -> None:
+@pytest.mark.parametrize(("name", "value"), _pairs(HOLD_LIFTED | HOLD_REFUSED))
+def test_trajectory_switches_still_work_with_hold_off(name: str, value: object) -> None:
     """The refusal is tied to hold mode: with the default ``learn_flagged`` every switch builds."""
-    Engine(EngineConfig().replace(**{name: TRAJECTORY_ON[name]}))
+    Engine(EngineConfig().replace(**{name: value}))
     Engine(EngineConfig(), enabled=ALL_DETECTORS | {"vital"})
 
 
 #: Every on/off or mode field of ``EngineConfig`` that is not a trajectory switch (the detector
 #: options that predate both features, ``cal_censor`` with its own refusal, and hold mode's own
-#: modes). A new bool or mode field must be put here or in the engine's refusal list.
+#: modes). A new bool or mode field must be put here or in the engine's ``_TRAJECTORY_SWITCHES``.
 NOT_TRAJECTORY: Final = frozenset(
     {
         "mag_direction_default",
@@ -929,13 +973,17 @@ NOT_TRAJECTORY: Final = frozenset(
 
 
 def test_every_switch_of_the_config_is_trajectory_or_listed_as_not() -> None:
-    """A bool or mode switch added later cannot run with hold mode by oversight: every such field
-    of ``EngineConfig``, wherever it is declared and whatever its default, is either refused by
-    the engine under hold or named in :data:`NOT_TRAJECTORY`; the engine's list is the bench's
-    "every trajectory switch on" (``registry.TRAJ_SWITCHES``); and ``vital``, which the engine
-    refuses by name, is the only detector beyond the v1 four. A switch of another kind (a count
-    or a rate where 0 is off) is not seen here: every trajectory switch so far is a bool or a
-    mode."""
+    """A bool or mode switch added later cannot run with hold mode by oversight. Every such field
+    of ``EngineConfig``, wherever it is declared and whatever its default, is a trajectory switch
+    of the engine (``_TRAJECTORY_SWITCHES``, the bench's "every trajectory switch on":
+    ``registry.TRAJ_SWITCHES``) or named in :data:`NOT_TRAJECTORY`. Every value of a trajectory
+    switch other than off (``True`` for a bool, every other mode of a mode field) is listed here as
+    lifted (:data:`HOLD_LIFTED`, the engine's ``_HOLD_LIFTED``) or refused (:data:`HOLD_REFUSED`),
+    never both, and the engine agrees: a lifted pair builds under hold, a refused one raises. So a
+    switch or a mode value added later fails here until it is classified. ``vital``, which the
+    engine refuses by name, is the only detector beyond the v1 four. A switch of another kind (a
+    count or a rate where 0 is off) is not seen here: every trajectory switch so far is a bool or
+    a mode."""
     import dataclasses
 
     from agentfw.bench.registry import TRAJ_SWITCHES
@@ -950,9 +998,29 @@ def test_every_switch_of_the_config_is_trajectory_or_listed_as_not() -> None:
         for f in dataclasses.fields(EngineConfig)
         if isinstance(getattr(default, f.name), bool | str)
     }
-    refused = set(engine_mod._TRAJECTORY_SWITCHES)
-    assert refused == set(TRAJECTORY_ON) == set(TRAJ_SWITCHES)
-    assert not refused & NOT_TRAJECTORY
-    assert switches == refused | NOT_TRAJECTORY
-    for name in refused:  # the engine reads "off" as False or "off": every switch starts there
-        assert getattr(default, name) in (False, "off"), name
+    trajectory = set(engine_mod._TRAJECTORY_SWITCHES)
+    assert trajectory == set(TRAJ_SWITCHES)
+    assert not trajectory & NOT_TRAJECTORY
+    assert switches == trajectory | NOT_TRAJECTORY
+
+    on: set[tuple[str, object]] = set()  # every value of a trajectory switch other than off
+    for name in trajectory:
+        off = getattr(default, name)
+        # the engine reads "off" as False or "off": every switch starts there
+        assert off in (False, "off"), name
+        if isinstance(off, bool):
+            on.add((name, True))
+        else:  # a mode switch without its modes listed above fails here
+            assert "off" in TRAJECTORY_MODES[name], name
+            on |= {(name, mode) for mode in TRAJECTORY_MODES[name] if mode != "off"}
+    assert set(TRAJECTORY_MODES) <= trajectory
+    assert not HOLD_LIFTED & HOLD_REFUSED
+    assert on == HOLD_LIFTED | HOLD_REFUSED
+    assert HOLD_LIFTED == engine_mod._HOLD_LIFTED
+
+    hold = EngineConfig().replace(learn_flagged="hold")
+    for name, value in HOLD_LIFTED:
+        Engine(hold.replace(**{name: value}))
+    for name, value in HOLD_REFUSED:
+        with pytest.raises(ValueError, match="learn_flagged='hold'"):
+            Engine(hold.replace(**{name: value}))

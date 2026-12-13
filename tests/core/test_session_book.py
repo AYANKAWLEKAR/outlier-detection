@@ -175,7 +175,7 @@ def test_maybe_evict_sweeps_every_n_records_and_keeps_halted() -> None:
     book.record(env(0, "kept", ts=T0), set())
     halted = book.peek("kept")
     assert halted is not None
-    halted.halted = True  # T-15: never idle-evicted
+    halted.halted = True  # T-15, T-51: not evicted at ``sess_idle_ms`` (see the tests below)
     assert book.maybe_evict(T0 + 10_000) == 0  # 2 records
     book.record(env(0, "fresh", ts=T0 + 9_500), set())
     assert book.maybe_evict(T0 + 10_000) == 1  # 3rd record: sweep
@@ -192,6 +192,108 @@ def test_idle_is_strictly_greater_than_sess_idle_ms() -> None:
     assert book.maybe_evict(T0 + 1_000) == 0
     book.record(env(0, "b", ts=T0 + 1_001), set())
     assert book.maybe_evict(T0 + 1_001) == 1 and book.peek("a") is None
+
+
+# -- halted records (T-15 as amended by T-51) -------------------------------------------------
+
+HALTED_TTL = EngineConfig(sess_sweep_every=1, sess_idle_ms=1_000, sess_halted_idle_ms=5_000)
+
+
+def halted_book(cfg: EngineConfig, store: DictStore | None = None) -> SessionBook:
+    """A book whose one record, session ``h`` last seen at ``T0``, is halted."""
+    book = SessionBook(DictStore() if store is None else store, cfg)
+    book.record(env(0, "h", ts=T0), set())
+    rec = book.peek("h")
+    assert rec is not None
+    rec.halted = True
+    return book
+
+
+def test_halted_record_is_evicted_in_shadow_only_past_sess_halted_idle_ms() -> None:
+    book = halted_book(HALTED_TTL)
+    book.record(env(0, "now", ts=T0 + 5_000), set())
+    assert book.maybe_evict(T0 + 5_000) == 0  # idle == the limit: kept (strictly greater)
+    rec = book.peek("h")
+    assert rec is not None and rec.halted
+    book.record(env(1, "now", ts=T0 + 5_001), set())
+    assert book.maybe_evict(T0 + 5_001) == 1
+    assert book.peek("h") is None and book.peek("now") is not None
+
+
+def test_halted_record_is_never_evicted_with_session_enforce() -> None:
+    book = halted_book(HALTED_TTL.replace(session_enforce=True))
+    far = T0 + 10 * 365 * 86_400_000
+    book.record(env(0, "now", ts=far), set())
+    assert book.maybe_evict(far) == 0
+    rec = book.peek("h")
+    assert rec is not None and rec.halted
+    assert book.halted_stats() == {"halted_stored": 1, "halted_evicted": 0}
+
+
+def test_halted_evicted_counts_halted_records_only_and_reset_zeroes_it() -> None:
+    book = halted_book(HALTED_TTL)
+    book.record(env(0, "plain", ts=T0), set())
+    assert book.halted_stats() == {"halted_stored": 1, "halted_evicted": 0}
+    book.record(env(0, "now", ts=T0 + 2_000), set())
+    assert book.maybe_evict(T0 + 2_000) == 1 and book.peek("plain") is None
+    assert book.halted_stats() == {"halted_stored": 1, "halted_evicted": 0}
+    book.record(env(1, "now", ts=T0 + 5_001), set())
+    assert book.maybe_evict(T0 + 5_001) == 1
+    assert book.halted_stats() == {"halted_stored": 0, "halted_evicted": 1}
+    book.reset()
+    assert book.halted_stats() == {"halted_stored": 0, "halted_evicted": 0}
+
+
+def test_halted_stored_scans_the_store(tmp_path: Path) -> None:
+    store = DictStore()
+    book = halted_book(HALTED_TTL, store)
+    book.record(env(0, "plain", ts=T0), set())
+    store.put(key_sess("put"), SessionRecord(last_ts=T0, n_calls=1, halted=True))
+    assert book.halted_stats() == {"halted_stored": 2, "halted_evicted": 0}
+    path = tmp_path / "state.jsonl"
+    store.dump(path)
+    loaded = DictStore()
+    loaded.load(path)
+    assert SessionBook(loaded, HALTED_TTL).halted_stats() == {
+        "halted_stored": 2,
+        "halted_evicted": 0,
+    }
+    book.release("h")
+    assert book.halted_stats() == {"halted_stored": 1, "halted_evicted": 0}
+
+
+@pytest.mark.parametrize("halted_idle", [1_800_000, 1_000])
+def test_sess_halted_idle_ms_must_exceed_sess_idle_ms(halted_idle: int) -> None:
+    bad = {"sess_halted_idle_ms": halted_idle}  # the default sess_idle_ms is 1_800_000
+    with pytest.raises(ValueError, match="sess_halted_idle_ms must be > sess_idle_ms"):
+        SessionBook(DictStore(), EngineConfig().replace(**bad))
+    with pytest.raises(ValueError, match="sess_halted_idle_ms must be > sess_idle_ms"):
+        Engine(ON.replace(**bad))
+    Engine(EngineConfig().replace(**bad))  # gate shut: never read, never rejected
+    SessionBook(DictStore(), EngineConfig().replace(sess_halted_idle_ms=1_800_001))
+
+
+def test_session_with_an_evicted_halted_record_starts_a_fresh_record() -> None:
+    cfg = ON.replace(sess_sweep_every=1, sess_idle_ms=60_000, sess_halted_idle_ms=3_600_000)
+    eng = engine(cfg)
+    tr = SessionTracker()
+    run_session(eng, [read_call(i, session="h") for i in range(6)], tr)  # last call at T0 + 5 s
+    old = eng.store.get(key_sess("h"))
+    assert isinstance(old, SessionRecord) and old.halted and old.n_calls == 6
+
+    def late(session: str, ts: int) -> RawCall:
+        return make_raw(session_id=session, seq_no=0, ts_unix_ms=ts, tool_id=READ)
+
+    run_session(eng, [late("other", T0 + 5_000 + 3_600_000)], tr)  # idle == the limit: kept
+    assert eng.store.get(key_sess("h")) is old
+    run_session(eng, [late("later", T0 + 5_000 + 3_600_001)], tr)
+    assert eng.store.get(key_sess("h")) is None
+    back = run_session(eng, [read_call(6, session="h", fresh=True)], tr)
+    new = eng.store.get(key_sess("h"))
+    assert isinstance(new, SessionRecord) and not new.halted
+    assert new.n_calls == 1 and [s for s, _ in new.window] == [6]
+    assert new.verdict == "ok" and back[0].trajectory is not None
+    assert back[0].trajectory.session_verdict == "ok"
 
 
 # -- engine wiring ----------------------------------------------------------------------------
@@ -415,3 +517,17 @@ def test_flags_do_not_depend_on_unrelated_switches(tmp_path: Path) -> None:
         decision_flags = {"BLOCK", "PROVISIONAL", "PREREQ_MISSING"}
         for a, b in moved:
             assert (set(a.split(",")) ^ set(b.split(","))) - {""} <= decision_flags, extra
+
+
+def test_sess_halted_idle_ms_is_checked_only_where_it_is_read() -> None:
+    """A configuration from before T-51 with ``sess_idle_ms`` of a day or more: with
+    ``session_enforce`` on a halted record is never evicted, the new limit is never read, and
+    the engine starts as it did. In shadow the limit is read, so it has to be raised too."""
+    day = EngineConfig().sess_halted_idle_ms
+    enforcing = EngineConfig().replace(sessions=True, session_enforce=True, sess_idle_ms=2 * day)
+    SessionBook(DictStore(), enforcing)
+    Engine(enforcing)
+    shadow = EngineConfig().replace(sessions=True, sess_idle_ms=day)
+    with pytest.raises(ValueError, match="sess_halted_idle_ms must be > sess_idle_ms"):
+        SessionBook(DictStore(), shadow)
+    SessionBook(DictStore(), shadow.replace(sess_halted_idle_ms=day + 1))

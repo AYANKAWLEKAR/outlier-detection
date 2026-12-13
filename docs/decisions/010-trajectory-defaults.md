@@ -243,11 +243,14 @@ affects a default.
   - Not needed while `session_enforce` stays off.
 - **T-51: halted session records are never evicted.**
   - In the shadow configuration (`sessions+vital`), 427 of 42,289 sessions halt over the 90 days
-    (121 benign, 219 runaway, 87 attacked), about 4.7 a day for 20 agents. Each record stays in
-    the store for as long as the process runs.
+    (121 benign, 219 runaway, 87 attacked), about 4.7 a day for 20 agents. Before the decision below, each record stayed in the store for as long as the process ran.
   - Options: (a) evict halted records after a long TTL while `session_enforce` is off; (b) keep
     T-15 strict and add a cap and a halted-record metric.
   - Recommending `sessions` on in shadow (above) makes this decision necessary first.
+  - **Decided by the user on 2026-12-13: option (a)**
+    (`014-hold-with-trajectory.md`, item 11). A halted record is evicted once idle longer than
+    `sess_halted_idle_ms` (24 hours by default) while `session_enforce` is off, and never while
+    it is on. The numbers above were measured before that change.
 - **`br_mode="modulate"` and `provisional` as default candidates.** The measurements above say
   no, as built, with the ‡ caveat. The follow-ups below say what would have to change before
   either is measured again.

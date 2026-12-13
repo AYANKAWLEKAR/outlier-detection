@@ -16,7 +16,7 @@ import argparse
 import hashlib
 import json
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -26,6 +26,7 @@ from agentfw.bench.registry import make_detector
 from agentfw.bench.replay import PROTOCOL_LABELS, OutcomeMode, ScoreRow, SplitSpec, replay
 from agentfw.core.config import EngineConfig
 from agentfw.core.envelope import Label, RawCall
+from agentfw.core.hints import ToolHint
 
 __all__ = [
     "ALPHA_SETTLE",
@@ -290,18 +291,23 @@ def lag_days(
 
 
 def measure_detailed(
-    traces: Path, cfg: EngineConfig, outcomes: OutcomeMode = "allow"
+    traces: Path,
+    cfg: EngineConfig,
+    outcomes: OutcomeMode = "allow",
+    *,
+    hints: Mapping[str, ToolHint] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """One replay (``outcomes``: "allow" = spec §5.2 allow-all, "review" = the oracle-reviewer
     approval loop) with every probe injected: per probe name, the audit record
-    (``lag``, ``n_probe_calls`` and the :func:`lag_detail` series)."""
+    (``lag``, ``n_probe_calls`` and the :func:`lag_detail` series). ``hints``: the engine's tool
+    hints (e.g. ``dataset.load_schema_hints(traces)``, what a gate replay's engine gets); ``None``
+    builds the engine without any, as before the keyword existed."""
     raws, labels, _ = load_dir(traces)
     start = start_ms_of(raws)
     new_raws, ids = inject(raws, labels)
     ctl = control_ids(raws, labels)
-    rows = replay(
-        new_raws, labels, make_detector("engine", cfg=cfg), SplitSpec(), outcomes=outcomes
-    )
+    kw: dict[str, Any] = {"cfg": cfg} if hints is None else {"cfg": cfg, "hints": hints}
+    rows = replay(new_raws, labels, make_detector("engine", **kw), SplitSpec(), outcomes=outcomes)
     out: dict[str, dict[str, Any]] = {}
     for name, s in ids.items():
         d = lag_detail(rows, s, ctl[name], start, cfg.cal_delta)

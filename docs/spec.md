@@ -765,13 +765,13 @@ This amendment amends §6.8 (which allowed calls are learned from, and what the 
 With `learn_flagged = "hold"`, `update(e, outcome)` does the following, in this order.
 
 1. **Session count.** Every call, whatever its outcome, flag or score, is first counted in the agent's daily session counter (A2.3). With `hold_min_share = 0` this step does nothing.
-2. **Candidates.** The rule looks only at a call whose outcome is `ALLOWED` and whose own `score(e)` decided block or require_approval (§6.8 bands: `fused ≥ θ − δ`). The engine keeps the result of the latest `score` call only, by envelope id. A call that reaches `update` without that result is not a candidate (A2.5).
+2. **Candidates.** The rule looks only at a call whose outcome is `ALLOWED` and whose own `score(e)` put its fused score in the block or require_approval band of §6.8 on the agent's own threshold (`fused ≥ θ − δ`). The band is what counts, not the final decision of a trajectory stage; with the switches hold mode runs with, the two are the same (A2.11). The engine keeps the result of the latest `score` call only, by envelope id. A call that reaches `update` without that result is not a candidate (A2.5).
 3. **Warm-up.** If the agent's calibrator holds fewer than `hold_warm_n` scores (`n_scored`, read before anything moves), the call is learned as under `"all"`.
 4. **Recurrence.** Otherwise the call's pattern key (A2.2) is recorded in the agent's recurrence table for this session and day (A2.3).
 5. **Held.** If the key is still not accepted after this call's own record, the call is held:
    - No detector's `update` runs for it, the pooled priors (§6.10) and type inference (§6.2) do not see it, and its fused score is not pushed into the calibrator (`tests/core/test_engine_hold.py::test_held_call_moves_no_baseline`).
    - Velocity counts it as an attempt in the short call-count window, exactly as it counts a refused call: only when the velocity detector is enabled, `vel_count_attempts` is on (the default) and the count record of the (agent, tool) already exists, that is, some call of that tool was learned before. The attempt's minute is never earlier than the record's last minute. Otherwise velocity does not see the call at all. Its amount is never added to the windowed money sum (`tests/core/test_engine_hold.py::test_held_call_counts_in_velocity_window`, `tests/core/test_engine_hold.py::test_held_call_without_vel_count_attempts_moves_only_the_hold_record`, `tests/core/test_velocity.py::test_refused_attempts_ignored_when_switch_off_or_key_cold`).
-   - With `hold_cal = "theta"` the calibrator takes the threshold θ that decided the call, read at `score`, in place of the call's score, for the first call of each (session, key). The sample counts in `n_scored` like any other. With `"skip"` the calibrator takes nothing.
+   - With `hold_cal = "theta"` the calibrator takes the threshold θ that decided the call, read at `score`, in place of the call's score, for the first call of each (session, key). That θ is the agent's own threshold, the one the band of step 2 was taken on. The sample counts in `n_scored` like any other. With `"skip"` the calibrator takes nothing.
    - With `hold_nov_count = "id"`: if the key had no entry in the table before this call (never recorded, or evicted since), and the call's top hit is a novelty hit that is not a BOOL type violation, on a path typed ID, the path's novelty record counts one new singleton (`n_total`, `n_singletons` and `n_distinct` each plus one). The value itself is not learned and stays unseen. The count is never undone: not when the value is seen again, and a key that is accepted later, or dropped from the table and recorded again, is counted once more (decision 011, "Known approximations"). `"all"` does the same on paths typed ID or CATEGORICAL; `"off"` never counts. Without this count, holding every first sighting froze an identifier field's new-value rate and every new identifier was flagged (decision 011, revision 2).
 6. **Accepted.** If the key is accepted, by an earlier call or by this call's own record, the call is learned in full as under `"all"`, with one difference: with `hold_cal_est = "once"` the calibrator takes its fused score only if it is the first call of its (session, key); with `"all"` it takes the score of every such call. "First" counts held calls too, so a session whose first call of the key was held gives no fused-score sample from its later accepted calls (`tests/core/test_engine_hold.py::test_established_key_learns_detectors_and_one_cal_sample_per_session`).
 
@@ -781,7 +781,7 @@ With `learn_flagged = "hold"`, `update(e, outcome)` does the following, in this 
 
 ### A2.2 Pattern key
 
-The key is `tool | detector | field | value key`, built from the call's top detector hit: the per-detector score that is highest (the first wins ties, in the detector order magnitude, novelty, velocity, sequence and then each detector's own field order; NaN counts as 0). If no detector scores above 0 the key is `tool|none||`. The value key depends on the detector:
+The key is `tool | detector | field | value key`, built from the call's top detector hit: the per-detector score that is highest (the first wins ties, in the detector order magnitude, novelty, velocity, sequence and then each detector's own field order; NaN counts as 0). Only the four fused detectors of that order can name a key: a score the engine reports without fusing it is ignored (`tests/core/test_hold.py::test_top_hit_ignores_a_detector_that_is_not_fused`). If no detector scores above 0 the key is `tool|none||`. The value key depends on the detector:
 
 - **novelty:** the hash of the unseen value that the hit carries. No raw value enters the key.
 - **magnitude:** `floor(log2(1 + |x|))` of the observed value, with `-` in front for a negative value, `inf` for a non-finite value of either sign, `nan` for a value that is not a number, and `bool:` in front when the hit is a BOOL type violation.
@@ -819,6 +819,14 @@ The agent's current day only moves forward. A call dated before the current day 
 6. the session context, which is not detector state and is not withheld: a held call satisfies later prerequisites and transitions of its session; its identifiers count as seen for a later write; and its response's item count is learned when the call that immediately follows it in the session is learned, in the `__resp__.item_count` reference of the held call's tool and in the pooled prior (with the magnitude detector, its response signal and the pooled priors on). If that next call is itself held or refused, the response count is never learned;
 7. acceptance (A2.3): once the key is accepted, and for as long as it stays in the table, every later call under it is learned in full, with the calibrator rule of A2.1 step 6.
 
+Three further facts belong to route 6. They are documented, not guarded (decision 014, items 4 and 10), and none is a new route:
+
+- **The session record.** With `sessions` on (A2.11), a held call is a step of its session like every executed call: it is recorded in the session's flag window, call count, verdict and fused mass with the flags of its own score (`tests/core/test_engine_hold_trajectory.py::test_held_call_is_recorded_in_its_session_window`). The session record is not detector state, and no score, threshold or decision reads it while hold mode is on.
+- **`has_id_arg`.** A held call never sets the field of its tool's kind record that says the tool takes an identifier argument, because that field is written when the sequence detector learns the call. A tool whose every call is held is never known to take one.
+- **`has_item_count`.** The call that follows a held call, when it is learned, marks the held call's tool as one whose response carries an item count: the sequence detector's update of that call writes the mark, whether or not the magnitude detector learns the count itself.
+
+The sequence detector reads both fields of the tool's kind record to tell a read from a write when the tool's kind is not declared. What the trajectory switches then report for such a tool is computed from records that held calls starve or flip (decision 014, item 18). One case is recorded by a test: a read tool whose list-shaped responses arrive only on held calls that end their session keeps looking like a write, and with `sessions` on its later calls on unseen identifiers enter their session windows with flags that declared kinds would not give (`tests/core/test_engine_hold_trajectory.py::test_a_learned_tool_kind_that_held_calls_starve_adds_session_flags_declared_kinds_do_not`).
+
 The numbers are those of the route table in `docs/decisions/evidence/a2-gate/tdd-plan.md` section 6. For held calls that end their session, routes 1, 3 and 4 are the only ones that reach the state of the detectors, the priors and the calibrator, and routes 2 and 5 change the hold record only. A test checks this for six kinds of held call (`tests/core/test_engine_hold_routes.py::test_b3_held_calls_reach_protected_state_only_by_the_listed_routes`); for other kinds it rests on reading `Engine.update`. Route 6 is pinned by `tests/core/test_engine_hold_routes.py::test_route6_held_call_satisfies_later_prerequisites_and_transitions`, `tests/core/test_engine_hold_routes.py::test_route6_held_call_response_count_enters_the_reference_via_its_successor` and `tests/core/test_engine_hold_routes.py::test_route6_held_call_ids_count_as_present_for_a_later_write`.
 
 Three of these were in no governing document before the tests found them: the response item count and the identifiers of route 6, and the 16-session bound of route 3. The user accepted them as they are on 2026-11-27, as a statement of scope and not of safety. No route was measured for how much an attacker could gain from it.
@@ -830,11 +838,11 @@ With the switch on, these calls are learned exactly as under `"all"` (`tests/cor
 - **`APPROVED` calls.** An approval is a reviewer's label; §6.8 already pushes approved calls into the benign estimator. `BLOCKED` and `DENIED` calls are never learned, as before.
 - **Unflagged `ALLOWED` calls.** A fused score that is NaN decides allow and is never held.
 - **Calls of a cold agent** (step 3). During warm-up an executed flagged call does enter the baselines. The user scoped the rule to the warm period on 2026-11-27 "for now"; the cold period is a known gap and was not shown to be safe.
-- **Calls without their own score** (step 2): when calls overlap on one shared engine, when `score` raised or was never called for the call, when the process restarted between `score` and `update` (the kept result is process state, not store state), or on a second `update` of the same call. They are learned in full. `hold_stats()` counts the `ALLOWED` ones among them that a fresh score at `update` flags, as `learned_unscored`; that count is not a bound on missed holds.
+- **Calls without their own score** (step 2): when calls overlap on one shared engine, when `score` raised or was never called for the call, when the process restarted between `score` and `update` (the kept result is process state, not store state), or on a second `update` of the same call. They are learned in full. `hold_stats()` counts the `ALLOWED` ones among them that a fresh score at `update` flags, as `learned_unscored`, with `sessions` on as with it off (`tests/core/test_engine_hold_trajectory.py::test_learned_unscored_counts_with_the_session_gate_open`); that count is not a bound on missed holds.
 
 Under the oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic) no call is both flagged and allowed, so the switch changes no score there (`tests/core/test_engine_hold.py::test_review_protocol_bit_identical_under_hold`); with `hold_min_share` above 0 (the default) the daily session counter is still written, so the state records are not the same.
 
-`learn_flagged = "hold"` requires `cal_censor = "none"`: the engine refuses to start otherwise, because both rules replace a score by the threshold in the calibrator.
+`learn_flagged = "hold"` requires `cal_censor = "none"`: the engine refuses to start otherwise, because both rules replace a score by the threshold in the calibrator. It also refuses to start with most trajectory switches (A2.11).
 
 ### A2.6 Configuration summary
 
@@ -859,7 +867,7 @@ The `hold_*` defaults are the frozen candidate of decision 011. No point was eli
 - **§7 State.** One new record per agent, `hold:{agent}`: the keys with, for each, its sessions (up to `hold_min_sessions`), its qualifying days (up to `hold_min_days`), the accepted flag, the last 16 sessions, and the current day's count of sessions toward qualifying; and the agent's current day, that day's distinct sessions (up to 4096) and the previous day's total. The record is written by `state_dump` and restored by `state_load` like every other. Decision 011 states a partial bound for its size (the keys and their day counts); the size was not measured. State files written without the switch load unchanged, and the hold records stay in the store when the switch is turned off.
 - **Counters.** `Engine.hold_stats()` returns process counters, not store state: `held`, `learned_established`, `learned_cold`, `learned_unscored`, `cal_skipped_repeat`, `nov_counted`. They start at zero on construction and on `reset()`.
 - **§8 Goldens.** No golden changes: every pinned hash is for an engine with the switch off (`tests/core/test_engine_hold.py::test_default_all_keeps_every_golden`). One further hash pins the frozen candidate, with the warm-up off, on the CI dataset under spec §5.2 allow-all (`tests/core/test_engine_hold.py::test_frozen_hold_pins_its_scores_under_spec_allow_all_on_ci_dataset`).
-- **§6.11 Latency.** The budget is unchanged and is measured for the default engine. No latency figure is pinned for the engine with the switch on.
+- **§6.11 Latency.** The budget is unchanged. It is measured for the default engine and, by a second test with the same bound on the same stream, for the engine with the switch on together with the three trajectory switches of A2.11 and one tool declared destructive (`tests/perf/test_latency.py::test_score_p99_under_budget_with_hold_and_the_lifted_switches`). No latency figure is pinned for the switch on alone.
 
 ### A2.8 Unchanged
 
@@ -886,3 +894,32 @@ Decision 011 lists 14 open failures of the frozen candidate under "Open failures
 3. **Fresh seeds for any confirmation.** Default: none generated until a candidate is frozen for confirmation.
 4. **The cold period** (A2.5, "for now"). Default: left as it is.
 5. **A rule that does not trust the envelope's timestamp, and holding a call that has no score of its own.** Default: both left open and recorded (A2.9 items 5 and 6).
+
+### A2.11 Hold mode together with the trajectory switches
+
+Added on 2026-12-13 by the user's decision (`docs/decisions/014-hold-with-trajectory.md`). The trajectory switches are the nine `EngineConfig` switches of the trajectory features and the opt-in `vital` detector (`docs/feature-spec-trajectory-monitoring.md`); all are off by default, and this subsection changes no default.
+
+With `learn_flagged = "hold"` the engine starts with these three, in any combination:
+
+- `br_mode = "score"`, which reports a blast radius;
+- `escalate`, with no judge, which marks flagged calls that cannot be undone;
+- `sessions`, in shadow, which records each session's flags and reports a verdict.
+
+None of them changes a fused score, a threshold or a decision. So hold mode with them scores, decides and learns as hold mode alone, call for call, and the store differs only by the session records (`tests/core/test_engine_hold_trajectory.py::test_hold_with_lifted_switches_scores_and_learns_as_hold_alone_on_ci_dataset`). The decision is the band of step 2 (`tests/core/test_engine_hold_trajectory.py::test_hold_decision_is_the_band_of_the_agents_threshold_with_lifted_switches`). Under the oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic) the switch still changes no score (`tests/core/test_engine_hold_trajectory.py::test_review_protocol_bit_identical_under_hold_with_lifted_switches`).
+
+The engine refuses to start with `learn_flagged = "hold"` and any of the following, and the error names each one:
+
+- `br_mode = "modulate"`, `gate`, `session_enforce`, `authority`, `provisional`: each can change the decision of a call, and what hold mode does with a call whose decision a trajectory stage changed is not built;
+- `flow_ledger`, `seq_age_discount`: each changes scores, so hold mode with one of them is a different scoring candidate;
+- the `vital` detector, until the user decides T-30 (decision 010);
+- a judge, passed to the constructor or assigned later: a judge's allow is not a reviewer's label (`tests/core/test_engine_hold_trajectory.py::test_hold_refuses_a_judge`).
+
+Three rules hold for any combination that is allowed now or later (decision 014: items 1 and 7, and the rule of its Context section that no trajectory signal grants learning):
+
+- hold mode decides from the band of step 2, never from a trajectory stage's decision;
+- no trajectory signal (a blast radius, an escalation, a session's density, verdict or mass) grants, speeds up or releases learning;
+- a call that only a trajectory stage flags is learned as with the switch off.
+
+Every switch and every value of a mode switch is classified as allowed, refused or not a trajectory switch, and a test fails when one is added without a classification (`tests/core/test_engine_hold.py::test_every_switch_of_the_config_is_trajectory_or_listed_as_not`).
+
+None of this makes hold mode safer. The open failures of A2.9 stand as they are, and what the three switches report under hold mode is subject to the two tool-kind facts of A2.4.

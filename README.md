@@ -80,7 +80,15 @@ the oracle-reviewer approval loop (labels act as a perfect human reviewer → op
 `br_mode="modulate"` and `provisional` are net-negative as built, and all switches together raise
 the decision benign FPR from about 1% to about 12% (spec §5.2 allow-all).
 [Decision 010](docs/decisions/010-trajectory-defaults.md) proposes defaults per switch and lists
-the open user decisions (T-30, T-38, T-47, T-51). No default changes until the user decides.
+the open user decisions (T-30, T-38 and T-47; T-51 was decided on 2026-12-13). No default changes
+until the user decides.
+
+**Hold mode with trajectory switches.** The opt-in hold mode of spec Amendment A2
+(`learn_flagged="hold"`, off by default, experimental, not claimed to be poisoning-safe) now runs
+together with three trajectory switches: `br_mode="score"`, `escalate` without a judge, and
+`sessions` in shadow. The engine still refuses it with every other trajectory switch, with a judge
+and with the `vital` detector; [decision 014](docs/decisions/014-hold-with-trajectory.md) gives the
+reason for each. [docs/next-steps.md](docs/next-steps.md) lists what is open.
 
 ## How to build dataset/v1
 

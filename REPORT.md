@@ -94,7 +94,7 @@ The other switches:
 
 **Latency** (alternated A/B on seed 0, ratios to `engine`): every single switch is within ×1.15 at p99; `engine-traj` is ×1.37 / ×1.34 (p50 / p99). The `tests/perf/test_latency.py` every-switch case passes at p99 140.6 µs on mains power; on battery power it sits at the budget (010, Latency).
 
-**Recommendations** (010; none changes a default): `br_mode="score"` on (reporting only); `sessions` on in shadow once T-51 is decided, with vital once T-30 is decided; `authority` an on candidate for the user to decide; `flow_ledger` off or together with `gate`; everything else off.
+**Recommendations** (010; none changes a default): `br_mode="score"` on (reporting only); `sessions` on in shadow (T-51 was decided on 2026-12-13, decision 014), with vital once T-30 is decided; `authority` an on candidate for the user to decide; `flow_ledger` off or together with `gate`; everything else off.
 
 ## 4. Decisions waiting on you
 
@@ -105,7 +105,7 @@ Each is a T-row in `009-trajectory-clarifications.md`, with numbers in 010. None
 | **T-30** | Vital flags 3.85% of benign sessions (bar 1%), mostly task `repeat` iterations re-issuing the same call inside the loop window. | Count only contiguous repeats; demote task-repeat patterns; make polling an exemption |
 | **T-38** | F6's 25% exploration budget makes one abandoned branch raise `OFF_TRACK`: 822 calls in 792 sessions (642 benign) with `engine-traj`, seed 0. | Budget in calls; require ≥ 2 unresolved; clamp per-call mass |
 | **T-47** | The F8 ceiling does not cap session-overlay blocks: 11 cold-graded blocks after a halt on the bench (seed 0); bare-call blocks without schemas. | Grade the overlay by session regime; exempt vital-only halts; accept as a spec amendment |
-| **T-51** | Halted sessions are never evicted (T-15), including in shadow mode: 427 of 42,289 sessions in 90 days (seed 0). | Evict after a long TTL when not enforcing; keep strict with a cap and a metric |
+| **T-51** | Halted sessions were never evicted (T-15), including in shadow mode: 427 of 42,289 sessions in 90 days (seed 0, measured before the change). **Decided 2026-12-13** (decision 014): evicted after 24 idle hours when not enforcing. | Evict after a long TTL when not enforcing; keep strict with a cap and a metric |
 | 010 | Defaults: which switches, if any, to turn on. | As recommended above |
 
 ## 5. Decisions made without you
