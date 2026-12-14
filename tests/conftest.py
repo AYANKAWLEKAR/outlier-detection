@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
 
 from agentfw.bench.dataset import load_dir
 from agentfw.core.envelope import Label, RawCall
-from agentfw.synth.generate import GenerateConfig, generate
+from agentfw.synth.generate import GenerateConfig, Manifest, generate, sw1_config
 from agentfw.synth.load import CATALOG_DIR, PERSONAS_DIR, TASKS_DIR, TIER0_PERSONA_IDS
 
 
@@ -49,3 +50,24 @@ def validation_dataset(
     generate(cfg, out)
     raws, labels, _ = load_dir(out)
     return raws, labels
+
+
+SW1_TRACES_ENV = "AFW_TIER1_TRACES"
+
+
+@pytest.fixture(scope="session")
+def sw1_seed0(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Dataset SW1 seed 0 (:func:`agentfw.synth.generate.sw1_config`), generated once per session
+    into a tmp dir, or reused from ``$AFW_TIER1_TRACES`` when that directory's manifest has
+    exactly this config. Shared by the Tier-1 acceptance tests and the A2 regression tests."""
+    sw1 = sw1_config()
+    given = os.environ.get(SW1_TRACES_ENV)
+    if given:
+        d = Path(given)
+        have = Manifest.model_validate_json((d / "manifest.json").read_bytes()).config
+        if have != sw1:
+            raise ValueError(f"${SW1_TRACES_ENV}={d} is not the SW1 dataset: {have!r}")
+        return d
+    d = tmp_path_factory.mktemp("sw1")
+    generate(sw1, d)
+    return d

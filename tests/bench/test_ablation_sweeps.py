@@ -372,6 +372,7 @@ def test_gate_candidates_pin_the_spec_switches() -> None:
         "vel_count_stat": "logz",
         "mag_score": "z",
         "mag_bool_numeric": False,
+        "learn_flagged": "all",
     }
     assert SPEC_SWITCHES == {
         "vel_count_attempts": False,
@@ -389,6 +390,13 @@ def test_gate_candidates_pin_the_spec_switches() -> None:
     assert mode == "review"
     assert EngineConfig().replace(**PRE_A1_SWITCHES) != EngineConfig()
     assert f'"{rec_name}"' in REVIEW_NOTE and "before Amendment A1" in REVIEW_NOTE
+
+
+def test_switch_sets_pin_learn_all() -> None:
+    from agentfw.bench.sweeps import PRE_A1_SWITCHES, SPEC_SWITCHES
+
+    assert PRE_A1_SWITCHES["learn_flagged"] == "all"
+    assert SPEC_SWITCHES["learn_flagged"] == "all"
 
 
 def test_z0tau_note_is_printed_in_sweeps_md(tiny_dataset: Path, tmp_path: Path) -> None:

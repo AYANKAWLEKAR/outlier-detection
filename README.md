@@ -65,6 +65,31 @@ real LLM and sandbox accounts), so the Tier-2 numbers are not published yet;
 `tests/acceptance/test_tier2_exit.py` skips until it exists. The SW1 leaderboard is a synthetic
 stand-in, not the exit.
 
+**Trajectory monitoring status (waiting on the user).** The trajectory features (F1–F8 and F10
+of [docs/feature-spec-trajectory-monitoring.md](docs/feature-spec-trajectory-monitoring.md)) are
+built behind `EngineConfig` switches that are all off by default, so the default engine and every
+number above are unchanged. The generator now also writes `task_ids` and `response_meta.fp` into
+the traces, so a regenerated SW1 has traces sha `c497aa4fbbef`; with those two fields removed its
+`traces.jsonl` is byte for byte that of the dataset `a455b10c705d` named above. Reports, the
+leaderboard and the gate evidence name a dataset by its traces without those two fields
+([decision 013](docs/decisions/013-dataset-id-and-default-path-cost.md)), so SW1 keeps that id.
+`python -m agentfw.bench.trajectory` measures each switch on two seeds of SW1 extended by the
+runaway and splice families; the rendered report is
+[docs/trajectory-benchmark.md](docs/trajectory-benchmark.md). Under both spec §5.2 allow-all and
+the oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic),
+`br_mode="modulate"` and `provisional` are net-negative as built, and all switches together raise
+the decision benign FPR from about 1% to about 12% (spec §5.2 allow-all).
+[Decision 010](docs/decisions/010-trajectory-defaults.md) proposes defaults per switch and lists
+the open user decisions (T-30, T-38 and T-47; T-51 was decided on 2026-12-13). No default changes
+until the user decides.
+
+**Hold mode with trajectory switches.** The opt-in hold mode of spec Amendment A2
+(`learn_flagged="hold"`, off by default, experimental, not claimed to be poisoning-safe) now runs
+together with three trajectory switches: `br_mode="score"`, `escalate` without a judge, and
+`sessions` in shadow. The engine still refuses it with every other trajectory switch, with a judge
+and with the `vital` detector; [decision 014](docs/decisions/014-hold-with-trajectory.md) gives the
+reason for each. [docs/next-steps.md](docs/next-steps.md) lists what is open.
+
 ## How to build dataset/v1
 
 The public dataset is packaged from sandbox run directories. The live collection calls a real LLM

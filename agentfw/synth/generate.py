@@ -2,15 +2,17 @@
 
 Output files (all deterministic for a given config; the manifest carries no timestamps):
 ``traces.jsonl`` (``RawCall`` per line, sorted by ``(ts, session_id, seq_no)``), ``labels.jsonl``
-(one ``Label`` per envelope, same order) and ``manifest.json`` (config, sha256 per file, counts).
-Paths in the config are stored exactly as given.
+(one ``Label`` per envelope, same order), ``schemas.jsonl`` (one ``core.schemas`` row per catalog
+tool, sorted by tool id: a JSON Schema derived from the ``ArgSpec`` types, the catalog's MCP
+annotations, ``captured_at`` = ``start_ms``, the generation epoch) and ``manifest.json`` (config,
+sha256 per file, counts). Paths in the config are stored exactly as given.
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Literal
 
@@ -18,8 +20,10 @@ import numpy as np
 import orjson
 from pydantic import BaseModel, Field, ValidationError
 
-from agentfw.core.envelope import Label, RawCall
-from agentfw.synth.attacks import ATTACKS, AttackContext, inject
+from agentfw.core.envelope import JsonValue, Label, RawCall
+from agentfw.core.hints import ToolAnnotations
+from agentfw.core.schemas import ToolSchema
+from agentfw.synth.attacks import ATTACKS, AttackContext, donor_sessions, inject
 from agentfw.synth.dists import IdPool
 from agentfw.synth.load import (
     CATALOG_DIR,
@@ -31,9 +35,18 @@ from agentfw.synth.load import (
     validate_world,
 )
 from agentfw.synth.sampler import sample_persona_tagged, stable_hash
-from agentfw.synth.schema import Catalog, Persona
+from agentfw.synth.schema import ArgSpec, Catalog, Persona, ToolSpec
 
-__all__ = ["GenerateConfig", "Manifest", "generate", "main", "sw1_config", "topup_rng"]
+__all__ = [
+    "GenerateConfig",
+    "Manifest",
+    "generate",
+    "main",
+    "pre_trajectory_traces_sha",
+    "sw1_config",
+    "tool_schemas",
+    "topup_rng",
+]
 
 
 class GenerateConfig(BaseModel):
@@ -111,6 +124,10 @@ def _inject_attacks(
     if not cfg.families and cfg.magnitude_topup_rate == 0:  # the top-up needs no family (A1.4)
         return by_persona, {}, stats
     by_id = {p.agent_id: p for p in personas}
+    # ``splice`` donors (Task 2.4): the untouched sessions of other personas, built once per
+    # persona and only when splice is enabled; no RNG is drawn.
+    splice_on = "splice" in cfg.families
+    donors: dict[str, list[tuple[str, list[RawCall]]]] = {}
 
     def ctx_factory(
         agent: str, attack_id: str, persona_sessions: Sequence[list[RawCall]], idx: int
@@ -120,7 +137,11 @@ def _inject_attacks(
         pools = {
             n: IdPool(sp.prefix, sp.size, sp.s, pool_rng) for n, sp in sorted(p.id_pools.items())
         }
-        return AttackContext(catalog, p, pools, attack_id, persona_sessions, idx)
+        if splice_on and agent not in donors:
+            donors[agent] = donor_sessions(agent, by_id, by_persona)
+        return AttackContext(
+            catalog, p, pools, attack_id, persona_sessions, idx, donors=donors.get(agent, ())
+        )
 
     out, labels = inject(
         by_persona,
@@ -133,8 +154,71 @@ def _inject_attacks(
     return out, {lab.envelope_id: lab for lab in labels}, stats
 
 
-def _jsonl(rows: list[dict[str, object]]) -> bytes:
+_STRING: dict[str, JsonValue] = {"type": "string"}
+_EMAIL: dict[str, JsonValue] = {"type": "string", "format": "email"}
+
+
+def _arg_schema(a: ArgSpec) -> dict[str, JsonValue]:
+    """JSON Schema of one argument, from its ``ArgSpec`` type."""
+    match a.type:
+        case "numeric":
+            return {"type": "number"}
+        case "bool":
+            return {"type": "boolean"}
+        case "categorical":
+            vocab: list[JsonValue] = list(a.vocab) if a.vocab else []
+            return {"type": "string", "enum": vocab} if vocab else dict(_STRING)
+        case "email":
+            return dict(_EMAIL)
+        case "list_of_id":
+            return {"type": "array", "items": dict(_STRING)}
+        case "list_of_email":
+            return {"type": "array", "items": dict(_EMAIL)}
+        case "freetext_map":
+            return {"type": "object", "additionalProperties": dict(_STRING)}
+        case _:  # id, freetext
+            return dict(_STRING)
+
+
+def _input_schema(spec: ToolSpec) -> dict[str, JsonValue]:
+    props: dict[str, JsonValue] = {n: _arg_schema(a) for n, a in sorted(spec.args.items())}
+    return {"type": "object", "properties": props}
+
+
+def tool_schemas(catalog: Catalog, captured_at: int) -> list[ToolSchema]:
+    """One captured schema per catalog tool, sorted by tool id (F3)."""
+    return [
+        ToolSchema.capture(
+            tool,
+            _input_schema(spec),
+            ToolAnnotations() if spec.annotations is None else spec.annotations.to_core(),
+            captured_at,
+        )
+        for tool, spec in sorted(catalog.items())
+    ]
+
+
+def _jsonl(rows: Sequence[Mapping[str, object]]) -> bytes:
     return b"".join(orjson.dumps(r, option=orjson.OPT_SORT_KEYS) + b"\n" for r in rows)
+
+
+def pre_trajectory_traces_sha(lines: Iterable[bytes]) -> str:
+    """sha256 of the trace lines with ``task_ids`` and ``response_meta.fp`` removed, each row
+    written as the generator writes it (sorted keys).
+
+    Those two fields came with the trajectory work (a session's first call names its task ids, a
+    response carries its fingerprint). The dataset ids published before it (``matrix.json``,
+    decision 008, the leaderboard) are the sha256 of ``traces.jsonl`` without them, so this is the
+    id to compare with those: equal for a dataset written before the fields existed, and equal for
+    one written since exactly when nothing else in the traces changed."""
+    h = hashlib.sha256()
+    for ln in lines:
+        row = orjson.loads(ln)
+        row.pop("task_ids", None)
+        if row.get("response_meta"):
+            row["response_meta"].pop("fp", None)
+        h.update(orjson.dumps(row, option=orjson.OPT_SORT_KEYS) + b"\n")
+    return h.hexdigest()
 
 
 def generate(cfg: GenerateConfig, out_dir: Path) -> Manifest:
@@ -180,6 +264,7 @@ def generate(cfg: GenerateConfig, out_dir: Path) -> Manifest:
     blobs = {
         "traces.jsonl": _jsonl([c.model_dump(mode="json") for c in raws]),
         "labels.jsonl": _jsonl([lab.model_dump(mode="json") for lab in labels]),
+        "schemas.jsonl": _jsonl([s.to_row() for s in tool_schemas(catalog, cfg.start_ms)]),
     }
     for name, data in blobs.items():
         (out_dir / name).write_bytes(data)

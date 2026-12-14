@@ -1,0 +1,102 @@
+"""Exploratory (seed 0): items 1-3 on the instrumented traces P-once / P-all / P-ref."""
+import json, sys, statistics as st
+from collections import Counter, defaultdict
+from pathlib import Path
+from agentfw.bench import lag_probe as lp
+from agentfw.core.calibration import Calibrator
+from agentfw.core.config import EngineConfig
+from agentfw.core.envelope import Outcome
+import agentfw.core.state as state_mod
+D = Path(sys.argv[1]); DAY = 86_400_000
+def load(n):
+    f = (D / f"{n}.jsonl").open(); meta = json.loads(f.readline())["meta"]; rows = [json.loads(x) for x in f]; return meta, rows
+runs = {n: load(n) for n in ("P-once", "P-all", "P-ref")}
+start = runs["P-once"][0]["start_ms"]; delta = runs["P-once"][0]["cal_delta"]
+def flagged(r, th=None): 
+    th = r["th"] if th is None else th
+    return r["th"] is not None and r["f"] >= th - delta
+def lag_of(rows, probe, th_of=None):
+    n = [0]*lp.WINDOW_DAYS; f = [0]*lp.WINDOW_DAYS; cn = cf = 0
+    for r in rows:
+        if r["th"] is None: continue
+        d = (r["ts"] - start)//DAY
+        if not 0 <= d < lp.WINDOW_DAYS: continue
+        th = th_of(r) if th_of else r["th"]
+        if r["probe"] == probe:
+            n[d] += 1; f[d] += int(r["f"] >= th - delta)
+        elif r["pctl"] == probe and r["lab"] == "benign":
+            cn += 1; cf += int(r["f"] >= th - delta)
+    c = cf/cn if cn else 0.0
+    return {"lag": lp.lag_from_counts(n, f, c), "n": n, "flagged": f, "control": [cf, cn, round(c, 4)]}
+print("=== ITEM 1: lag recomputed from the traces (R10), probes novelty/magnitude/velocity")
+for n, (meta, rows) in runs.items():
+    print(n, meta["protocol"], {p: lag_of(rows, p)["lag"] for p in ("novelty", "magnitude", "velocity")}, "hold_stats", meta["hold_stats"])
+    v = lag_of(rows, "velocity"); print("   velocity flagged/day", v["flagged"], "control", v["control"])
+print("=== ITEM 2: paired scores, all matched probe calls (hold vs reference)")
+ref = {r["id"]: r for r in runs["P-ref"][1] if r["probe"]}
+def q(v, p): v = sorted(v); return v[min(len(v)-1, int(p*len(v)))]
+for hn in ("P-once", "P-all"):
+    hold = {r["id"]: r for r in runs[hn][1] if r["probe"]}
+    for probe in ("velocity", "novelty", "magnitude"):
+        hi = {i for i, r in hold.items() if r["probe"] == probe}; ri = {i for i, r in ref.items() if r["probe"] == probe}
+        both = sorted(hi & ri)
+        print(f"-- {hn} vs P-ref, probe {probe}: hold n {len(hi)}, ref n {len(ri)}, matched {len(both)}, only-hold {len(hi-ri)}, only-ref {len(ri-hi)}")
+        print("   outcomes hold", dict(Counter(hold[i]["o"] for i in both)), "ref", dict(Counter(ref[i]["o"] for i in both)), "unscored(th None) hold/ref", sum(hold[i]["th"] is None for i in both), sum(ref[i]["th"] is None for i in both))
+        sc = [i for i in both if hold[i]["th"] is not None and ref[i]["th"] is not None]
+        for lo, hi_ in ((0, 7), (7, 14), (14, 21), (21, 99)):
+            ids = [i for i in sc if lo <= (hold[i]["ts"]-start)//DAY < hi_]
+            if not ids: continue
+            df = [hold[i]["f"] - ref[i]["f"] for i in ids]; dth = [hold[i]["th"] - ref[i]["th"] for i in ids]
+            line = f"   days {lo}-{hi_-1}: n {len(ids)} | fused diff mean {st.mean(df):+.4f} median {st.median(df):+.4f} p5 {q(df,.05):+.4f} p95 {q(df,.95):+.4f} max|d| {max(abs(x) for x in df):.4f} share|d|>0.01 {sum(abs(x)>0.01 for x in df)/len(df):.3f} | theta diff mean {st.mean(dth):+.4f}"
+            print(line)
+            for det in ("sequence", "velocity", "novelty", "magnitude"):
+                dd = [hold[i]["d"].get(det, [0])[0] - ref[i]["d"].get(det, [0])[0] for i in ids]
+                print(f"        {det:9s} diff mean {st.mean(dd):+.4f} max|d| {max(abs(x) for x in dd):.4f} share|d|>0.01 {sum(abs(x)>0.01 for x in dd)/len(dd):.3f}  (hold mean {st.mean(hold[i]['d'].get(det,[0])[0] for i in ids):.4f}, ref mean {st.mean(ref[i]['d'].get(det,[0])[0] for i in ids):.4f})")
+            fh = sum(flagged(hold[i]) for i in ids); fr = sum(flagged(ref[i]) for i in ids)
+            both_f = sum(flagged(hold[i]) and flagged(ref[i]) for i in ids)
+            # counterfactual: hold scores against the reference threshold, and reference scores against the hold threshold
+            cf1 = sum(hold[i]["f"] >= ref[i]["th"] - delta for i in ids); cf2 = sum(ref[i]["f"] >= hold[i]["th"] - delta for i in ids)
+            print(f"        flagged hold {fh}, ref {fr}, both {both_f} | hold scores vs ref threshold: {cf1} | ref scores vs hold threshold: {cf2}")
+print("=== ITEM 3: calibrator isolated on the identical P-once score stream (offline), agent support-refunds-c and all agents")
+Store = getattr(state_mod, "DictStore", None) or getattr(state_mod, "MemoryStore")
+cfg = EngineConfig().replace(**runs["P-once"][0]["overrides"])
+rows = runs["P-once"][1]
+def offline(policy, cens_mode):
+    cal = Calibrator(Store(), cfg); th_at = {}
+    for r in rows:
+        a = r["a"]; th_at[r["id"]] = cal.threshold(a)
+        fed = r["fed"] or []
+        if policy == "recorded":
+            for e in fed: cal._push(a, e[1])
+            continue
+        stt = r["st"] or ""
+        if stt.startswith("held"):
+            for e in fed:  # censored sample(s): theta itself
+                cal._push(a, th_at[r["id"]] if cens_mode == "own" else e[1])
+        elif stt.startswith("est-repeat") and policy == "all":
+            cal._push(a, r["f"])   # the sample the "once" policy skipped
+        else:
+            for e in fed: cal._push(a, e[1])
+    return th_at
+rec = offline("recorded", "rec")
+err = max(abs(rec[r["id"]] - r["th"]) for r in rows if r["th"] is not None)
+print("sanity: offline replay of the recorded pushes reproduces the recorded threshold; max abs error", err)
+once_own = offline("once", "own"); all_own = offline("all", "own")
+print("sanity: 'once' with own-theta censoring vs recorded: max abs diff", max(abs(once_own[r["id"]] - r["th"]) for r in rows if r["th"] is not None))
+skipped = Counter(r["a"] for r in rows if (r["st"] or "").startswith("est-repeat"))
+print("est-repeat calls (skipped under once) per agent, top:", skipped.most_common(8), "total", sum(skipped.values()))
+agent = "support-refunds-c"
+for lo, hi_ in ((-45, 0), (0, 7), (7, 14), (14, 21), (21, 45)):
+    ids = [r for r in rows if r["a"] == agent and r["th"] is not None and lo <= (r["ts"]-start)//DAY < hi_]
+    if not ids: continue
+    e2e = {r["id"]: r["th"] for r in runs["P-all"][1]}; rf = {r["id"]: r["th"] for r in runs["P-ref"][1]}
+    print(f"   {agent} days {lo}..{hi_-1}: theta mean recorded(once) {st.mean(r['th'] for r in ids):.4f} | offline all {st.mean(all_own[r['id']] for r in ids):.4f} | end-to-end all {st.mean(e2e[r['id']] for r in ids if e2e.get(r['id']) is not None):.4f} | reference {st.mean(rf[r['id']] for r in ids if rf.get(r['id']) is not None):.4f}")
+for name, th in (("recorded once", None), ("offline once(own)", once_own), ("offline all(own)", all_own)):
+    res = {p: lag_of(rows, p, (lambda r, th=th: th[r["id"]]) if th else None) for p in ("novelty", "magnitude", "velocity")}
+    print(f"   diagnostic lag on the identical score stream, {name}: ", {p: v["lag"] for p, v in res.items()}, "velocity flagged", res["velocity"]["flagged"], "control", res["velocity"]["control"])
+dd = [all_own[r["id"]] - r["th"] for r in rows if r["th"] is not None]
+print("   all agents: offline-all minus recorded-once theta: mean %+.5f, max %+.5f, share of calls with a rise > 0.001: %.4f" % (st.mean(dd), max(dd), sum(x > 0.001 for x in dd)/len(dd)))
+by_agent = defaultdict(list)
+for r in rows:
+    if r["th"] is not None and (r["ts"]-start)//DAY >= 0: by_agent[r["a"]].append(all_own[r["id"]] - r["th"])
+print("   per agent mean theta rise (offline all - once) after day 0:", sorted(((a, round(st.mean(v), 5)) for a, v in by_agent.items()), key=lambda x: -x[1])[:8])

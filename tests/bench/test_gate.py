@@ -12,6 +12,7 @@ import pytest
 
 from agentfw.bench import gate as gate_mod
 from agentfw.bench.ablation import replay_detector
+from agentfw.bench.dataset import dataset_id
 from agentfw.bench.gate import (
     ENGINE_ROW,
     ORIGINAL_CRITERION_LABEL,
@@ -563,7 +564,9 @@ def test_dataset_census_reproduces_matrix_json_seed0() -> None:
         pytest.skip("traces/sw1-seed0 is not generated here (scripts/build_leaderboard.py does it)")
     m = orjson.loads(MATRIX_JSON.read_bytes())
     want_sha = {r["dataset_sha"] for r in m["rows"] if (r["dataset"], r["seed"]) == ("sw1", 0)}
-    sha = orjson.loads((SW1_SEED0 / "manifest.json").read_bytes())["files"]["traces.jsonl"][:12]
+    # matrix.json names a dataset by its published id (``dataset_id``, decision 013), which a
+    # dataset the current generator wrote shares with the one measured: checked, not skipped.
+    sha = dataset_id(SW1_SEED0)[:12]
     if {sha} != want_sha:
         pytest.skip(f"traces/sw1-seed0 is dataset {sha}, matrix.json seed 0 is {want_sha}")
     assert dataclasses.asdict(gate_mod.dataset_census(SW1_SEED0)) == m["census"]["0"]

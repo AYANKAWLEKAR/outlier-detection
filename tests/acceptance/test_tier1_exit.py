@@ -30,7 +30,6 @@ from ``matrix.json`` (spec A1.5 rules 1 and 4).
 from __future__ import annotations
 
 import math
-import os
 from pathlib import Path
 from typing import Any
 
@@ -38,7 +37,7 @@ import numpy as np
 import orjson
 import pytest
 
-from agentfw.bench.dataset import load_dir
+from agentfw.bench.dataset import dataset_id, load_dir
 from agentfw.bench.gate import (
     ORIGINAL_CRITERION_LABEL,
     MagnitudeCensus,
@@ -62,12 +61,11 @@ from agentfw.bench.replay import (
 )
 from agentfw.bench.run import run
 from agentfw.core.normalize import SessionTracker, normalize
-from agentfw.synth.generate import Manifest, generate, sw1_config
+from agentfw.synth.generate import Manifest, sw1_config
 from tests.perf.test_latency import P99_BUDGET_US
 
 pytestmark = pytest.mark.slow
 
-TRACES_ENV = "AFW_TIER1_TRACES"
 SW1 = sw1_config()
 PROTOCOLS: tuple[OutcomeMode, ...] = ("review", "allow")
 TARGETS = {
@@ -114,24 +112,14 @@ MATRIX = Path(__file__).resolve().parents[2] / "docs/decisions/evidence/a1-gate/
 COMPANIONS = (("sw1", "pre-a1"), ("sens", "a1"))
 
 
-def _sw1_dir(tmp: pytest.TempPathFactory) -> Path:
-    given = os.environ.get(TRACES_ENV)
-    if given:
-        d = Path(given)
-        have = Manifest.model_validate_json((d / "manifest.json").read_bytes()).config
-        if have != SW1:
-            raise ValueError(f"${TRACES_ENV}={d} is not the SW1 dataset: {have!r}")
-        return d
-    d = tmp.mktemp("sw1")
-    generate(SW1, d)
-    return d
-
-
 @pytest.fixture(scope="session")
-def tier1_runs(tmp_path_factory: pytest.TempPathFactory) -> dict[OutcomeMode, tuple[Path, Path]]:
+def tier1_runs(
+    tmp_path_factory: pytest.TempPathFactory, sw1_seed0: Path
+) -> dict[OutcomeMode, tuple[Path, Path]]:
     """Per protocol, (dataset dir, run dir): the default engine on one SW1 dataset, n_boot=0.
-    The oracle-reviewer run carries the ablation table; the allow-all run does not."""
-    traces = _sw1_dir(tmp_path_factory)
+    The oracle-reviewer run carries the ablation table; the allow-all run does not. The dataset
+    is the session's ``sw1_seed0`` fixture (tests/conftest.py)."""
+    traces = sw1_seed0
     out: dict[OutcomeMode, tuple[Path, Path]] = {}
     for mode in PROTOCOLS:
         out[mode] = (
@@ -252,7 +240,8 @@ _ALLOW_XFAIL = pytest.mark.xfail(
     strict=True,
     raises=AssertionError,
     reason="Tier-1 gate (Amendment A1) not met under spec §5.2 allow-all: the replay learns the "
-    "attack rows; see docs/decisions/008-tier1-gate.md; the oracle-reviewer approval loop (labels "
+    "attack rows; see docs/decisions/008-tier1-gate.md, and docs/decisions/011-a2-hold-flagged.md "
+    "for the opt-in change that did not close it; the oracle-reviewer approval loop (labels "
     "act as a perfect human reviewer → optimistic) result is test_tier1_exit[review]",
 )
 
@@ -435,21 +424,41 @@ def test_tier1_score_latency_p99(
 
 
 def test_tier1_dataset_is_the_measured_matrix_dataset(
-    tier1_reports: dict[OutcomeMode, dict[str, Any]],
+    tier1_reports: dict[OutcomeMode, dict[str, Any]], sw1_seed0: Path
 ) -> None:
-    """The SW1 dataset replayed here is the one ``matrix.json`` measured (seed-0 traces sha, read
-    from ``matrix.json`` only): the pins above and every published number describe this data."""
+    """The SW1 dataset replayed here is the one ``matrix.json`` measured (seed-0 dataset id, read
+    from ``matrix.json`` only): the pins above and every published number describe this data.
+
+    The id is the dataset's published one (``dataset.dataset_id``, decision 013): the sha256 of
+    the traces without ``task_ids`` and ``response_meta.fp``, the two fields the generator has
+    written since trajectory monitoring. Reports and the gate evidence record that id, so a
+    dataset written before the fields existed and one written since carry the same id, and any
+    other change to a single call changes it. The README names the sha of the file as written
+    beside it, which holds the two fields' bytes too."""
     want = {
         r["dataset_sha"]
         for r in orjson.loads(MATRIX.read_bytes())["rows"]
         if (r["dataset"], r["seed"]) == ("sw1", SW1.seed)
     }
     assert len(want) == 1, want
-    for mode, rep in tier1_reports.items():
-        got = str(rep["meta"]["dataset_sha"])[:12]
-        assert {got} == want, (
-            f"the SW1 traces sha {got} ({mode} run) is not matrix.json's sw1 seed-{SW1.seed} "
-            f"dataset_sha {want.pop()}: the generator output changed, so matrix.json and the docs "
-            "(README, writeup, decision 008, leaderboard) must be re-measured with "
-            "docs/decisions/evidence/a1-gate/run.sh"
+    pinned = next(iter(want))
+    core = dataset_id(sw1_seed0)
+    for mode, rep in tier1_reports.items():  # the reports name the directory they replayed
+        assert rep["meta"]["dataset_sha"] == core, mode
+    written = Manifest.model_validate_json((sw1_seed0 / "manifest.json").read_bytes()).files[
+        "traces.jsonl"
+    ]
+    assert core[:12] == pinned, (
+        f"the SW1 dataset id {core[:12]} (traces sha {written[:12]} as written) is not "
+        f"matrix.json's sw1 seed-{SW1.seed} dataset_sha {pinned}: the generator output changed, "
+        "so matrix.json and the docs (README, writeup, decision 008, leaderboard) must be "
+        "re-measured with docs/decisions/evidence/a1-gate/run.sh"
+    )
+    if written != core:  # written with the two fields: the README names that sha as well
+        readme = " ".join((MATRIX.parents[4] / "README.md").read_text().split())
+        assert f"traces sha `{written[:12]}`" in readme and f"dataset `{pinned}`" in readme, (
+            f"the README must name the regenerated traces sha {written[:12]} beside the published "
+            f"dataset {pinned}: task_ids or response_meta.fp changed in the generator (the calls "
+            "did not), so update the README sentence and re-run "
+            "python -m agentfw.bench.trajectory, which reads those fields"
         )

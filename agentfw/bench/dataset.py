@@ -9,9 +9,18 @@ import orjson
 import pyarrow.parquet as pq
 
 from agentfw.core.envelope import Label, RawCall
-from agentfw.synth.generate import GenerateConfig, Manifest
+from agentfw.core.hints import ToolHint
+from agentfw.core.schemas import hints_from_schemas, load_schemas
+from agentfw.synth.generate import GenerateConfig, Manifest, pre_trajectory_traces_sha
 
-__all__ = ["load_dir", "load_labels", "load_labels_list", "load_traces"]
+__all__ = [
+    "dataset_id",
+    "load_dir",
+    "load_labels",
+    "load_labels_list",
+    "load_schema_hints",
+    "load_traces",
+]
 
 
 def _rows(path: str | Path) -> list[dict[str, object]]:
@@ -56,6 +65,33 @@ def _packaged_manifest(raw: dict[str, Any]) -> Manifest:
     )
     counts = {"sessions": c["sessions"], "envelopes": c["actions"], "attacks": c["attacks"]}
     return Manifest(config=cfg, files=raw["files"], counts=counts)
+
+
+def load_schema_hints(d: str | Path) -> dict[str, ToolHint]:
+    """Engine hints from the dataset's ``schemas.jsonl`` (F3): annotations and ``has_schema`` per
+    captured tool, no kind or field hints. ``{}`` when the directory has no schemas file."""
+    p = Path(d) / "schemas.jsonl"
+    return hints_from_schemas(load_schemas(p), {}) if p.exists() else {}
+
+
+def dataset_id(d: str | Path) -> str:
+    """The id a dataset is published under: what reports record as ``meta.dataset_sha`` and what
+    the leaderboard, the gate evidence and the docs name (user decision 2026-12-12, decision 013).
+
+    For a synthetic dataset it is the sha256 of ``traces.jsonl`` without ``task_ids`` and
+    ``response_meta.fp`` (:func:`agentfw.synth.generate.pre_trajectory_traces_sha`). Those two
+    fields came with trajectory monitoring; without them the id of a dataset is the one the
+    committed documents carry (SW1 seed 0 stays ``a455b10c705d``), and for a dataset written
+    before the fields existed it is simply the file's sha256. The manifest keeps the sha256 of the
+    file as written. A packaged (recorded) dataset, or a directory without ``traces.jsonl``, is
+    named by the sha its manifest records."""
+    d = Path(d)
+    raw = orjson.loads((d / "manifest.json").read_bytes())
+    p = d / "traces.jsonl"
+    if "version" in raw or not p.exists():
+        return str(raw["files"]["traces.jsonl"])
+    with p.open("rb") as f:
+        return pre_trajectory_traces_sha(f)
 
 
 def load_dir(d: str | Path) -> tuple[list[RawCall], dict[str, Label], Manifest]:

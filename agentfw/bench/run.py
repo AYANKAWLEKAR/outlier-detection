@@ -1,10 +1,12 @@
 """Bench run CLI: replay a detector over a dataset and write scores + report.
 
-``dataset_sha`` is the sha256 of ``traces.jsonl`` as recorded in the dataset manifest. The replay
+``dataset_sha`` is the dataset's published id (``dataset.dataset_id``, decision 013): the sha256
+of ``traces.jsonl`` without the two trajectory fields, so it matches the committed docs. The replay
 protocol (``--outcomes``) defaults to the benchmark protocol, the oracle-reviewer approval loop
 (``BENCH_OUTCOMES``, user decision 2026-11-10, decision 008); ``--outcomes allow`` is spec §5.2
 allow-all. Baselines and the ablation table use the same protocol as the run; the report records
-it in ``extras.outcomes`` and labels it in its header.
+it in ``extras.outcomes`` and labels it in its header. An engine detector gets the dataset's
+``schemas.jsonl`` (when present) as hints (F3; ``registry.make_bench_detector``).
 """
 
 from __future__ import annotations
@@ -20,10 +22,10 @@ from typing import Any
 import orjson
 
 from agentfw.bench.ablation import run_ablation
-from agentfw.bench.dataset import load_dir
-from agentfw.bench.metrics import BOOTSTRAP_N, compute_all, gate_preview
+from agentfw.bench.dataset import dataset_id, load_dir
+from agentfw.bench.metrics import BOOTSTRAP_N, calibration_rows, compute_all, gate_preview
 from agentfw.bench.protocol import BatchFit
-from agentfw.bench.registry import make_detector
+from agentfw.bench.registry import make_bench_detector
 from agentfw.bench.replay import (
     BENCH_OUTCOMES,
     OUTCOME_MODES,
@@ -33,7 +35,14 @@ from agentfw.bench.replay import (
     replay,
     write_score_table,
 )
-from agentfw.bench.report import RunMeta, build_report, git_sha, render_markdown, update_readme
+from agentfw.bench.report import (
+    REPORT_DOC,
+    RunMeta,
+    build_report,
+    git_sha,
+    render_markdown,
+    update_readme,
+)
 from agentfw.bench.sampling import sample_counts, stratified_sample
 from agentfw.core.config import EngineConfig
 from agentfw.sandbox.llm import OpenAICompatClient
@@ -64,7 +73,7 @@ def run(
     ``extras.outcomes``.
     """
     raws, labels, manifest = load_dir(traces_dir)
-    det = make_detector(detector, **detector_kw)
+    det = make_bench_detector(detector, traces_dir, **detector_kw)
     seed = manifest.config.seed
     sample_ids: set[str] | None = None
     extras: dict[str, object] = {"outcomes": outcomes}
@@ -89,6 +98,12 @@ def run(
     if notes:
         extras["notes"] = notes
     rows = replay(raws, labels, det, split, sample_ids=sample_ids, outcomes=outcomes)
+    cal = calibration_rows(rows)
+    if cal:
+        extras["calibration"] = {
+            "n_calibration_rows": len(cal),
+            "calibration_agents": sorted({r.agent_id for r in cal}),
+        }
     out_dir.mkdir(parents=True, exist_ok=True)
     write_score_table(rows, out_dir / "scores.parquet")
     all_ = compute_all(rows, warm_only=False, n_boot=n_boot, seed=seed)
@@ -96,7 +111,7 @@ def run(
     meta = RunMeta(
         git_sha=git_sha(),
         seed=seed,
-        dataset_sha=manifest.files["traces.jsonl"],
+        dataset_sha=dataset_id(traces_dir),
         detector=detector,
         detector_config=_config_record(det, detector_kw),
         split=split,
@@ -135,8 +150,11 @@ def _config_record(det: object, kw: dict[str, Any]) -> dict[str, Any]:
     if callable(rec):
         return dict(rec())
     out: dict[str, Any] = {}
+    eff = getattr(det, "cfg", None)  # the config the engine ran with, presets applied (T-75)
+    if isinstance(eff, EngineConfig):
+        out["cfg"] = {f: _jsonable(x) for f, x in dataclasses.asdict(eff).items()}
     for k, v in kw.items():
-        if any(h in k.lower() for h in _SECRET_HINTS):
+        if any(h in k.lower() for h in _SECRET_HINTS) or (k == "cfg" and "cfg" in out):
             continue
         if isinstance(v, EngineConfig):
             out[k] = {f: _jsonable(x) for f, x in dataclasses.asdict(v).items()}
@@ -194,7 +212,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="replay protocol: review = oracle-reviewer approval loop (default; labels act as a "
         "perfect human reviewer, optimistic); allow = spec §5.2 allow-all",
     )
-    p.add_argument("--update-readme", action="store_true")
+    p.add_argument(
+        "--update-readme",
+        action="store_true",
+        help=f"rewrite the report block of {REPORT_DOC} (the block left the README, decision 012)",
+    )
     p.add_argument(
         "--ablations",
         type=lambda s: [v for v in s.split(",") if v],
@@ -217,7 +239,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         **kw,
     )
     if a.update_readme:
-        update_readme(Path("README.md"), (out / "report.md").read_text())
+        update_readme(REPORT_DOC, (out / "report.md").read_text())
     print(out)
 
 

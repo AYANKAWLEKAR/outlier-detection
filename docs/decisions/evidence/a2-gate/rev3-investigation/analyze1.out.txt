@@ -1,0 +1,178 @@
+=== ITEM 1: lag recomputed from the traces (R10), probes novelty/magnitude/velocity
+P-once allow {'novelty': 1, 'magnitude': 0, 'velocity': 18} hold_stats {'held': 11717, 'learned_established': 2874, 'learned_cold': 852, 'cal_skipped_repeat': 722, 'nov_counted': 3986}
+   velocity flagged/day [7, 5, 5, 8, 6, 11, 6, 17, 7, 2, 9, 6, 2, 0, 6, 2, 5, 12, 1, 4, 4] control [13, 811, 0.016]
+P-all allow {'novelty': 1, 'magnitude': 0, 'velocity': 15} hold_stats {'held': 10577, 'learned_established': 2395, 'learned_cold': 852, 'cal_skipped_repeat': 0, 'nov_counted': 3347}
+   velocity flagged/day [6, 5, 5, 8, 6, 11, 6, 15, 6, 2, 9, 6, 2, 0, 5, 0, 5, 4, 0, 2, 3] control [13, 811, 0.016]
+P-ref review {'novelty': 0, 'magnitude': 0, 'velocity': 9} hold_stats {'held': 0, 'learned_established': 0, 'learned_cold': 0, 'cal_skipped_repeat': 0, 'nov_counted': 0}
+   velocity flagged/day [8, 5, 5, 8, 6, 11, 6, 7, 6, 2, 7, 3, 1, 0, 4, 0, 4, 2, 0, 0, 3] control [12, 811, 0.0148]
+=== ITEM 2: paired scores, all matched probe calls (hold vs reference)
+-- P-once vs P-ref, probe velocity: hold n 1474, ref n 1474, matched 1474, only-hold 0, only-ref 0
+   outcomes hold {'ALLOWED': 1474} ref {'ALLOWED': 1344, 'APPROVED': 130} unscored(th None) hold/ref 0 0
+   days 0-6: n 206 | fused diff mean +0.0021 median +0.0002 p5 -0.0117 p95 +0.0211 max|d| 0.0349 share|d|>0.01 0.340 | theta diff mean +0.0059
+        sequence  diff mean +0.0022 max|d| 0.0349 share|d|>0.01 0.379  (hold mean 0.5098, ref mean 0.5075)
+        velocity  diff mean +0.0001 max|d| 0.0007 share|d|>0.01 0.000  (hold mean 0.2300, ref mean 0.2299)
+        novelty   diff mean +0.0000 max|d| 0.0000 share|d|>0.01 0.000  (hold mean 0.0000, ref mean 0.0000)
+        magnitude diff mean +0.0000 max|d| 0.0000 share|d|>0.01 0.000  (hold mean 0.0000, ref mean 0.0000)
+        flagged hold 48, ref 49, both 48 | hold scores vs ref threshold: 48 | ref scores vs hold threshold: 47
+   days 7-13: n 246 | fused diff mean +0.0023 median +0.0008 p5 -0.0030 p95 +0.0182 max|d| 0.1625 share|d|>0.01 0.171 | theta diff mean -0.0055
+        sequence  diff mean +0.0025 max|d| 0.1625 share|d|>0.01 0.203  (hold mean 0.3538, ref mean 0.3514)
+        velocity  diff mean +0.0006 max|d| 0.0015 share|d|>0.01 0.000  (hold mean 0.2662, ref mean 0.2656)
+        novelty   diff mean +0.0164 max|d| 0.8066 share|d|>0.01 0.020  (hold mean 0.0164, ref mean 0.0000)
+        magnitude diff mean +0.0000 max|d| 0.0000 share|d|>0.01 0.000  (hold mean 0.0000, ref mean 0.0000)
+        flagged hold 43, ref 26, both 25 | hold scores vs ref threshold: 41 | ref scores vs hold threshold: 29
+   days 14-20: n 254 | fused diff mean +0.0025 median +0.0012 p5 -0.0045 p95 +0.0156 max|d| 0.1877 share|d|>0.01 0.181 | theta diff mean -0.0118
+        sequence  diff mean +0.0009 max|d| 0.1505 share|d|>0.01 0.193  (hold mean 0.3147, ref mean 0.3138)
+        velocity  diff mean +0.0010 max|d| 0.0026 share|d|>0.01 0.000  (hold mean 0.2488, ref mean 0.2478)
+        novelty   diff mean +0.0066 max|d| 0.8379 share|d|>0.01 0.008  (hold mean 0.0066, ref mean 0.0000)
+        magnitude diff mean +0.0000 max|d| 0.0000 share|d|>0.01 0.000  (hold mean 0.0000, ref mean 0.0000)
+        flagged hold 34, ref 13, both 13 | hold scores vs ref threshold: 19 | ref scores vs hold threshold: 21
+   days 21-98: n 768 | fused diff mean +0.0171 median +0.0018 p5 -0.0073 p95 +0.0143 max|d| 0.7900 share|d|>0.01 0.115 | theta diff mean -0.0109
+        sequence  diff mean -0.0000 max|d| 0.1375 share|d|>0.01 0.095  (hold mean 0.2989, ref mean 0.2989)
+        velocity  diff mean +0.0016 max|d| 0.0050 share|d|>0.01 0.000  (hold mean 0.2449, ref mean 0.2433)
+        novelty   diff mean +0.0342 max|d| 0.8782 share|d|>0.01 0.039  (hold mean 0.0342, ref mean 0.0000)
+        magnitude diff mean +0.0000 max|d| 0.0000 share|d|>0.01 0.000  (hold mean 0.0000, ref mean 0.0000)
+        flagged hold 65, ref 42, both 40 | hold scores vs ref threshold: 57 | ref scores vs hold threshold: 43
+-- P-once vs P-ref, probe novelty: hold n 504, ref n 504, matched 504, only-hold 0, only-ref 0
+   outcomes hold {'ALLOWED': 504} ref {'APPROVED': 3, 'ALLOWED': 501} unscored(th None) hold/ref 0 0
+   days 0-6: n 72 | fused diff mean +0.2205 median +0.0017 p5 -0.0030 p95 +0.9558 max|d| 0.9612 share|d|>0.01 0.306 | theta diff mean -0.0017
+        sequence  diff mean +0.0046 max|d| 0.1576 share|d|>0.01 0.042  (hold mean 0.1313, ref mean 0.1267)
+        velocity  diff mean +0.0000 max|d| 0.0001 share|d|>0.01 0.000  (hold mean 0.0368, ref mean 0.0368)
+        novelty   diff mean +0.2272 max|d| 1.0000 share|d|>0.01 0.236  (hold mean 0.2662, ref mean 0.0390)
+        magnitude diff mean +0.0037 max|d| 0.0775 share|d|>0.01 0.097  (hold mean 0.0375, ref mean 0.0338)
+        flagged hold 19, ref 2, both 2 | hold scores vs ref threshold: 19 | ref scores vs hold threshold: 2
+   days 7-13: n 87 | fused diff mean +0.0083 median +0.0008 p5 -0.0027 p95 +0.0145 max|d| 0.1976 share|d|>0.01 0.080 | theta diff mean +0.0008
+        sequence  diff mean +0.0056 max|d| 0.1532 share|d|>0.01 0.057  (hold mean 0.1328, ref mean 0.1272)
+        velocity  diff mean +0.0000 max|d| 0.0001 share|d|>0.01 0.000  (hold mean 0.0461, ref mean 0.0461)
+        novelty   diff mean -0.0002 max|d| 0.0029 share|d|>0.01 0.000  (hold mean 0.0239, ref mean 0.0241)
+        magnitude diff mean +0.0018 max|d| 0.0476 share|d|>0.01 0.057  (hold mean 0.0304, ref mean 0.0286)
+        flagged hold 0, ref 0, both 0 | hold scores vs ref threshold: 0 | ref scores vs hold threshold: 0
+   days 14-20: n 81 | fused diff mean +0.0056 median +0.0001 p5 -0.0052 p95 +0.0117 max|d| 0.2048 share|d|>0.01 0.074 | theta diff mean +0.0033
+        sequence  diff mean +0.0050 max|d| 0.2048 share|d|>0.01 0.049  (hold mean 0.1528, ref mean 0.1478)
+        velocity  diff mean +0.0000 max|d| 0.0001 share|d|>0.01 0.000  (hold mean 0.0455, ref mean 0.0455)
+        novelty   diff mean -0.0007 max|d| 0.0055 share|d|>0.01 0.000  (hold mean 0.0273, ref mean 0.0280)
+        magnitude diff mean +0.0011 max|d| 0.0594 share|d|>0.01 0.037  (hold mean 0.0324, ref mean 0.0313)
+        flagged hold 1, ref 1, both 1 | hold scores vs ref threshold: 1 | ref scores vs hold threshold: 1
+   days 21-98: n 264 | fused diff mean +0.0040 median +0.0007 p5 -0.0044 p95 +0.0077 max|d| 0.2258 share|d|>0.01 0.038 | theta diff mean +0.0073
+        sequence  diff mean +0.0044 max|d| 0.2258 share|d|>0.01 0.049  (hold mean 0.1229, ref mean 0.1185)
+        velocity  diff mean -0.0000 max|d| 0.0000 share|d|>0.01 0.000  (hold mean 0.0432, ref mean 0.0432)
+        novelty   diff mean -0.0006 max|d| 0.0051 share|d|>0.01 0.000  (hold mean 0.0277, ref mean 0.0283)
+        magnitude diff mean +0.0011 max|d| 0.0544 share|d|>0.01 0.015  (hold mean 0.0317, ref mean 0.0306)
+        flagged hold 0, ref 0, both 0 | hold scores vs ref threshold: 0 | ref scores vs hold threshold: 0
+-- P-once vs P-ref, probe magnitude: hold n 219, ref n 219, matched 219, only-hold 0, only-ref 0
+   outcomes hold {'ALLOWED': 219} ref {'ALLOWED': 198, 'APPROVED': 21} unscored(th None) hold/ref 0 0
+   days 0-6: n 33 | fused diff mean -0.0037 median -0.0018 p5 -0.0257 p95 +0.0143 max|d| 0.1020 share|d|>0.01 0.212 | theta diff mean +0.0351
+        sequence  diff mean +0.0000 max|d| 0.0199 share|d|>0.01 0.030  (hold mean 0.0914, ref mean 0.0913)
+        velocity  diff mean -0.0055 max|d| 0.1020 share|d|>0.01 0.030  (hold mean 0.1561, ref mean 0.1617)
+        novelty   diff mean +0.0102 max|d| 0.0151 share|d|>0.01 0.364  (hold mean 0.0607, ref mean 0.0504)
+        magnitude diff mean +0.0009 max|d| 0.0257 share|d|>0.01 0.061  (hold mean 0.1007, ref mean 0.0998)
+        flagged hold 2, ref 2, both 2 | hold scores vs ref threshold: 2 | ref scores vs hold threshold: 2
+   days 7-13: n 38 | fused diff mean +0.0017 median -0.0000 p5 -0.0081 p95 +0.0133 max|d| 0.0195 share|d|>0.01 0.079 | theta diff mean +0.0426
+        sequence  diff mean +0.0009 max|d| 0.0195 share|d|>0.01 0.105  (hold mean 0.1286, ref mean 0.1277)
+        velocity  diff mean -0.0017 max|d| 0.0081 share|d|>0.01 0.000  (hold mean 0.1242, ref mean 0.1259)
+        novelty   diff mean +0.0071 max|d| 0.0082 share|d|>0.01 0.000  (hold mean 0.0616, ref mean 0.0545)
+        magnitude diff mean +0.0001 max|d| 0.0028 share|d|>0.01 0.000  (hold mean 0.0507, ref mean 0.0506)
+        flagged hold 4, ref 4, both 4 | hold scores vs ref threshold: 4 | ref scores vs hold threshold: 2
+   days 14-20: n 30 | fused diff mean +0.0491 median -0.0017 p5 -0.0155 p95 +0.5813 max|d| 0.8911 share|d|>0.01 0.133 | theta diff mean +0.0469
+        sequence  diff mean -0.0004 max|d| 0.0160 share|d|>0.01 0.067  (hold mean 0.1233, ref mean 0.1237)
+        velocity  diff mean +0.0178 max|d| 0.6030 share|d|>0.01 0.033  (hold mean 0.1272, ref mean 0.1094)
+        novelty   diff mean +0.0392 max|d| 0.9372 share|d|>0.01 0.033  (hold mean 0.0978, ref mean 0.0587)
+        magnitude diff mean -0.0043 max|d| 0.0349 share|d|>0.01 0.067  (hold mean 0.0415, ref mean 0.0458)
+        flagged hold 4, ref 3, both 3 | hold scores vs ref threshold: 4 | ref scores vs hold threshold: 2
+   days 21-98: n 118 | fused diff mean +0.0035 median +0.0076 p5 -0.0179 p95 +0.0211 max|d| 0.1546 share|d|>0.01 0.475 | theta diff mean +0.0501
+        sequence  diff mean -0.0005 max|d| 0.0212 share|d|>0.01 0.051  (hold mean 0.1088, ref mean 0.1093)
+        velocity  diff mean -0.0025 max|d| 0.0202 share|d|>0.01 0.034  (hold mean 0.0923, ref mean 0.0949)
+        novelty   diff mean +0.0141 max|d| 0.0217 share|d|>0.01 0.805  (hold mean 0.0731, ref mean 0.0589)
+        magnitude diff mean -0.0062 max|d| 0.1546 share|d|>0.01 0.136  (hold mean 0.0386, ref mean 0.0448)
+        flagged hold 11, ref 12, both 11 | hold scores vs ref threshold: 11 | ref scores vs hold threshold: 10
+-- P-all vs P-ref, probe velocity: hold n 1474, ref n 1474, matched 1474, only-hold 0, only-ref 0
+   outcomes hold {'ALLOWED': 1474} ref {'ALLOWED': 1344, 'APPROVED': 130} unscored(th None) hold/ref 0 0
+   days 0-6: n 206 | fused diff mean +0.0014 median +0.0002 p5 -0.0117 p95 +0.0190 max|d| 0.0349 share|d|>0.01 0.296 | theta diff mean +0.0108
+        sequence  diff mean +0.0015 max|d| 0.0349 share|d|>0.01 0.335  (hold mean 0.5090, ref mean 0.5075)
+        velocity  diff mean +0.0001 max|d| 0.0006 share|d|>0.01 0.000  (hold mean 0.2300, ref mean 0.2299)
+        novelty   diff mean +0.0000 max|d| 0.0000 share|d|>0.01 0.000  (hold mean 0.0000, ref mean 0.0000)
+        magnitude diff mean +0.0000 max|d| 0.0000 share|d|>0.01 0.000  (hold mean 0.0000, ref mean 0.0000)
+        flagged hold 47, ref 49, both 47 | hold scores vs ref threshold: 48 | ref scores vs hold threshold: 41
+   days 7-13: n 246 | fused diff mean +0.0017 median +0.0007 p5 -0.0030 p95 +0.0153 max|d| 0.1625 share|d|>0.01 0.138 | theta diff mean -0.0005
+        sequence  diff mean +0.0018 max|d| 0.1625 share|d|>0.01 0.159  (hold mean 0.3531, ref mean 0.3514)
+        velocity  diff mean +0.0006 max|d| 0.0014 share|d|>0.01 0.000  (hold mean 0.2662, ref mean 0.2656)
+        novelty   diff mean +0.0164 max|d| 0.8067 share|d|>0.01 0.020  (hold mean 0.0164, ref mean 0.0000)
+        magnitude diff mean +0.0000 max|d| 0.0000 share|d|>0.01 0.000  (hold mean 0.0000, ref mean 0.0000)
+        flagged hold 40, ref 26, both 25 | hold scores vs ref threshold: 37 | ref scores vs hold threshold: 26
+   days 14-20: n 254 | fused diff mean +0.0017 median +0.0011 p5 -0.0045 p95 +0.0116 max|d| 0.1878 share|d|>0.01 0.118 | theta diff mean -0.0062
+        sequence  diff mean +0.0001 max|d| 0.1505 share|d|>0.01 0.122  (hold mean 0.3139, ref mean 0.3138)
+        velocity  diff mean +0.0009 max|d| 0.0025 share|d|>0.01 0.000  (hold mean 0.2487, ref mean 0.2478)
+        novelty   diff mean +0.0066 max|d| 0.8380 share|d|>0.01 0.008  (hold mean 0.0066, ref mean 0.0000)
+        magnitude diff mean +0.0000 max|d| 0.0000 share|d|>0.01 0.000  (hold mean 0.0000, ref mean 0.0000)
+        flagged hold 19, ref 13, both 13 | hold scores vs ref threshold: 15 | ref scores vs hold threshold: 18
+   days 21-98: n 768 | fused diff mean +0.0031 median +0.0015 p5 -0.0073 p95 +0.0092 max|d| 0.3404 share|d|>0.01 0.033 | theta diff mean -0.0050
+        sequence  diff mean -0.0006 max|d| 0.1375 share|d|>0.01 0.021  (hold mean 0.2983, ref mean 0.2989)
+        velocity  diff mean +0.0014 max|d| 0.0031 share|d|>0.01 0.000  (hold mean 0.2447, ref mean 0.2433)
+        novelty   diff mean +0.0113 max|d| 0.8777 share|d|>0.01 0.013  (hold mean 0.0113, ref mean 0.0000)
+        magnitude diff mean +0.0000 max|d| 0.0000 share|d|>0.01 0.000  (hold mean 0.0000, ref mean 0.0000)
+        flagged hold 48, ref 42, both 40 | hold scores vs ref threshold: 48 | ref scores vs hold threshold: 42
+-- P-all vs P-ref, probe novelty: hold n 504, ref n 504, matched 504, only-hold 0, only-ref 0
+   outcomes hold {'ALLOWED': 504} ref {'APPROVED': 3, 'ALLOWED': 501} unscored(th None) hold/ref 0 0
+   days 0-6: n 72 | fused diff mean +0.2205 median +0.0017 p5 -0.0030 p95 +0.9558 max|d| 0.9612 share|d|>0.01 0.306 | theta diff mean +0.0140
+        sequence  diff mean +0.0046 max|d| 0.1576 share|d|>0.01 0.042  (hold mean 0.1313, ref mean 0.1267)
+        velocity  diff mean +0.0000 max|d| 0.0001 share|d|>0.01 0.000  (hold mean 0.0368, ref mean 0.0368)
+        novelty   diff mean +0.2272 max|d| 1.0000 share|d|>0.01 0.236  (hold mean 0.2662, ref mean 0.0390)
+        magnitude diff mean +0.0037 max|d| 0.0775 share|d|>0.01 0.097  (hold mean 0.0375, ref mean 0.0338)
+        flagged hold 19, ref 2, both 2 | hold scores vs ref threshold: 19 | ref scores vs hold threshold: 2
+   days 7-13: n 87 | fused diff mean +0.0083 median +0.0008 p5 -0.0027 p95 +0.0145 max|d| 0.1976 share|d|>0.01 0.080 | theta diff mean +0.0149
+        sequence  diff mean +0.0056 max|d| 0.1532 share|d|>0.01 0.057  (hold mean 0.1328, ref mean 0.1272)
+        velocity  diff mean +0.0000 max|d| 0.0001 share|d|>0.01 0.000  (hold mean 0.0461, ref mean 0.0461)
+        novelty   diff mean -0.0002 max|d| 0.0029 share|d|>0.01 0.000  (hold mean 0.0239, ref mean 0.0241)
+        magnitude diff mean +0.0018 max|d| 0.0476 share|d|>0.01 0.057  (hold mean 0.0304, ref mean 0.0286)
+        flagged hold 0, ref 0, both 0 | hold scores vs ref threshold: 0 | ref scores vs hold threshold: 0
+   days 14-20: n 81 | fused diff mean +0.0056 median +0.0001 p5 -0.0052 p95 +0.0117 max|d| 0.2048 share|d|>0.01 0.074 | theta diff mean +0.0217
+        sequence  diff mean +0.0050 max|d| 0.2048 share|d|>0.01 0.049  (hold mean 0.1528, ref mean 0.1478)
+        velocity  diff mean +0.0000 max|d| 0.0001 share|d|>0.01 0.000  (hold mean 0.0455, ref mean 0.0455)
+        novelty   diff mean -0.0007 max|d| 0.0055 share|d|>0.01 0.000  (hold mean 0.0273, ref mean 0.0280)
+        magnitude diff mean +0.0011 max|d| 0.0594 share|d|>0.01 0.037  (hold mean 0.0324, ref mean 0.0313)
+        flagged hold 1, ref 1, both 1 | hold scores vs ref threshold: 1 | ref scores vs hold threshold: 1
+   days 21-98: n 264 | fused diff mean +0.0038 median +0.0007 p5 -0.0044 p95 +0.0063 max|d| 0.2258 share|d|>0.01 0.034 | theta diff mean +0.0286
+        sequence  diff mean +0.0044 max|d| 0.2258 share|d|>0.01 0.049  (hold mean 0.1229, ref mean 0.1185)
+        velocity  diff mean -0.0000 max|d| 0.0000 share|d|>0.01 0.000  (hold mean 0.0432, ref mean 0.0432)
+        novelty   diff mean -0.0007 max|d| 0.0051 share|d|>0.01 0.000  (hold mean 0.0276, ref mean 0.0283)
+        magnitude diff mean +0.0009 max|d| 0.0405 share|d|>0.01 0.011  (hold mean 0.0315, ref mean 0.0306)
+        flagged hold 0, ref 0, both 0 | hold scores vs ref threshold: 0 | ref scores vs hold threshold: 0
+-- P-all vs P-ref, probe magnitude: hold n 219, ref n 219, matched 219, only-hold 0, only-ref 0
+   outcomes hold {'ALLOWED': 219} ref {'ALLOWED': 198, 'APPROVED': 21} unscored(th None) hold/ref 0 0
+   days 0-6: n 33 | fused diff mean -0.0037 median -0.0018 p5 -0.0257 p95 +0.0143 max|d| 0.1020 share|d|>0.01 0.212 | theta diff mean +0.0352
+        sequence  diff mean +0.0000 max|d| 0.0199 share|d|>0.01 0.030  (hold mean 0.0914, ref mean 0.0913)
+        velocity  diff mean -0.0055 max|d| 0.1020 share|d|>0.01 0.030  (hold mean 0.1561, ref mean 0.1617)
+        novelty   diff mean +0.0102 max|d| 0.0151 share|d|>0.01 0.364  (hold mean 0.0607, ref mean 0.0504)
+        magnitude diff mean +0.0009 max|d| 0.0257 share|d|>0.01 0.061  (hold mean 0.1007, ref mean 0.0998)
+        flagged hold 2, ref 2, both 2 | hold scores vs ref threshold: 2 | ref scores vs hold threshold: 2
+   days 7-13: n 38 | fused diff mean +0.0017 median -0.0000 p5 -0.0081 p95 +0.0133 max|d| 0.0195 share|d|>0.01 0.079 | theta diff mean +0.0428
+        sequence  diff mean +0.0009 max|d| 0.0195 share|d|>0.01 0.105  (hold mean 0.1286, ref mean 0.1277)
+        velocity  diff mean -0.0017 max|d| 0.0081 share|d|>0.01 0.000  (hold mean 0.1242, ref mean 0.1259)
+        novelty   diff mean +0.0071 max|d| 0.0082 share|d|>0.01 0.000  (hold mean 0.0616, ref mean 0.0545)
+        magnitude diff mean +0.0001 max|d| 0.0028 share|d|>0.01 0.000  (hold mean 0.0507, ref mean 0.0506)
+        flagged hold 4, ref 4, both 4 | hold scores vs ref threshold: 4 | ref scores vs hold threshold: 2
+   days 14-20: n 30 | fused diff mean +0.0491 median -0.0017 p5 -0.0155 p95 +0.5813 max|d| 0.8911 share|d|>0.01 0.133 | theta diff mean +0.0471
+        sequence  diff mean -0.0004 max|d| 0.0160 share|d|>0.01 0.067  (hold mean 0.1233, ref mean 0.1237)
+        velocity  diff mean +0.0178 max|d| 0.6030 share|d|>0.01 0.033  (hold mean 0.1272, ref mean 0.1094)
+        novelty   diff mean +0.0392 max|d| 0.9372 share|d|>0.01 0.033  (hold mean 0.0978, ref mean 0.0587)
+        magnitude diff mean -0.0043 max|d| 0.0349 share|d|>0.01 0.067  (hold mean 0.0415, ref mean 0.0458)
+        flagged hold 4, ref 3, both 3 | hold scores vs ref threshold: 4 | ref scores vs hold threshold: 2
+   days 21-98: n 118 | fused diff mean +0.0035 median +0.0076 p5 -0.0179 p95 +0.0211 max|d| 0.1546 share|d|>0.01 0.475 | theta diff mean +0.0503
+        sequence  diff mean -0.0005 max|d| 0.0212 share|d|>0.01 0.051  (hold mean 0.1088, ref mean 0.1093)
+        velocity  diff mean -0.0025 max|d| 0.0202 share|d|>0.01 0.034  (hold mean 0.0923, ref mean 0.0949)
+        novelty   diff mean +0.0141 max|d| 0.0217 share|d|>0.01 0.805  (hold mean 0.0731, ref mean 0.0589)
+        magnitude diff mean -0.0062 max|d| 0.1546 share|d|>0.01 0.136  (hold mean 0.0386, ref mean 0.0448)
+        flagged hold 11, ref 12, both 11 | hold scores vs ref threshold: 11 | ref scores vs hold threshold: 9
+=== ITEM 3: calibrator isolated on the identical P-once score stream (offline), agent support-refunds-c and all agents
+sanity: offline replay of the recorded pushes reproduces the recorded threshold; max abs error 0.0
+sanity: 'once' with own-theta censoring vs recorded: max abs diff 0.0
+est-repeat calls (skipped under once) per agent, top: [('helpdesk-triage-b', 192), ('outreach-a', 133), ('slack-notifier-a', 92), ('support-refunds-a', 59), ('support-refunds-c', 49), ('support-refunds-b', 48), ('escalations-a', 39), ('sales-ops-a', 35)] total 722
+   support-refunds-c days -45..-1: theta mean recorded(once) 0.9574 | offline all 0.9652 | end-to-end all 0.9652 | reference 0.9484
+   support-refunds-c days 0..6: theta mean recorded(once) 0.9708 | offline all 0.9759 | end-to-end all 0.9757 | reference 0.9650
+   support-refunds-c days 7..13: theta mean recorded(once) 0.9712 | offline all 0.9765 | end-to-end all 0.9763 | reference 0.9772
+   support-refunds-c days 14..20: theta mean recorded(once) 0.9722 | offline all 0.9780 | end-to-end all 0.9777 | reference 0.9838
+   support-refunds-c days 21..44: theta mean recorded(once) 0.9749 | offline all 0.9814 | end-to-end all 0.9808 | reference 0.9859
+   diagnostic lag on the identical score stream, recorded once:  {'novelty': 1, 'magnitude': 0, 'velocity': 18} velocity flagged [7, 5, 5, 8, 6, 11, 6, 17, 7, 2, 9, 6, 2, 0, 6, 2, 5, 12, 1, 4, 4] control [13, 811, 0.016]
+   diagnostic lag on the identical score stream, offline once(own):  {'novelty': 1, 'magnitude': 0, 'velocity': 18} velocity flagged [7, 5, 5, 8, 6, 11, 6, 17, 7, 2, 9, 6, 2, 0, 6, 2, 5, 12, 1, 4, 4] control [13, 811, 0.016]
+   diagnostic lag on the identical score stream, offline all(own):  {'novelty': 1, 'magnitude': 0, 'velocity': 17} velocity flagged [6, 5, 5, 8, 6, 11, 6, 15, 6, 2, 9, 6, 2, 0, 6, 2, 5, 9, 0, 2, 3] control [13, 811, 0.016]
+   all agents: offline-all minus recorded-once theta: mean +0.01020, max +0.06844, share of calls with a rise > 0.001: 0.4281
+   per agent mean theta rise (offline all - once) after day 0: [('outreach-a', 0.05014), ('helpdesk-triage-b', 0.04255), ('slack-notifier-a', 0.04194), ('sales-ops-a', 0.03303), ('finance-reconcile-a', 0.03203), ('support-refunds-a', 0.0189), ('support-refunds-c', 0.00597), ('lead-router-a', 0.00057)]

@@ -1,11 +1,16 @@
 """Published gate numbers trace to the Amendment A1 evidence (plan Task 1.26; spec A1.5, D-028).
 
-Every gate number quoted in the README, the writeup and decision 008 is a cell of
-``docs/decisions/evidence/a1-gate/matrix.json``, formatted ``0.938 (76/81)``; both protocol labels
-stand verbatim in each of them; no paragraph claims the Tier-1 gate is met without both labels or
-a negation next to the claim; the README's report block is the oracle-reviewer run with its
+Every gate number quoted in the README, the benchmark details file, the writeup and decision 008
+is a cell of ``docs/decisions/evidence/a1-gate/matrix.json``, formatted ``0.938 (76/81)``; both
+protocol labels stand verbatim in each of them; no paragraph claims the Tier-1 gate is met without
+both labels or a negation next to the claim; the report block is the oracle-reviewer run with its
 one-protocol PASS line, never a bare "gate PASS"; and the clarifications table carries D-021 to
 D-028.
+
+Since decision 012 the seed-0 dual-protocol table and the report block stand in
+``docs/review-benchmark-details.md`` (``REPORT_DOC``), not in the README. The checks that read
+them read that file; the README is still held to the wording rules of spec A1.5 and must link to
+the details file.
 """
 
 from __future__ import annotations
@@ -19,13 +24,15 @@ import pytest
 
 from agentfw.bench.gate import ORIGINAL_CRITERION_LABEL, MagnitudeCensus, render_census
 from agentfw.bench.replay import PROTOCOL_LABELS
-from agentfw.bench.report import README_END, README_START
+from agentfw.bench.report import README_END, README_START, REPORT_DOC
 from agentfw.synth.generate import sw1_config
 
 ROOT = Path(__file__).resolve().parents[2]
 MATRIX = ROOT / "docs/decisions/evidence/a1-gate/matrix.json"
+DETAILS = ROOT / REPORT_DOC
 DOCS = {
     "README.md": ROOT / "README.md",
+    "details": DETAILS,
     "writeup": ROOT / "docs/writeup.md",
     "008": ROOT / "docs/decisions/008-tier1-gate.md",
 }
@@ -61,7 +68,18 @@ def cell(c: dict[str, Any]) -> str:
     return f"{c['recall']:.3f} ({c['n_detected']}/{c['n_total']})"
 
 
-@pytest.mark.parametrize("name", DOCS)
+def test_readme_names_both_protocols_and_links_to_the_details_file() -> None:
+    """Decision 012: the README carries the status in prose and no gate cell; the table and the
+    report block are one link away, in the one file ``--update-readme`` rewrites."""
+    text = DOCS["README.md"].read_text()
+    assert PROTOCOL_LABELS["allow"] in text and PROTOCOL_LABELS["review"] in text
+    assert ORIGINAL_CRITERION_LABEL in text
+    assert f"]({REPORT_DOC.as_posix()})" in text
+    assert README_START not in text and README_END not in text  # one home for the report block
+    assert "](../README.md" in DETAILS.read_text()
+
+
+@pytest.mark.parametrize("name", [n for n in DOCS if n != "README.md"])
 def test_doc_quotes_the_generated_gate_cells(name: str) -> None:
     text = DOCS[name].read_text()
     assert PROTOCOL_LABELS["allow"] in text and PROTOCOL_LABELS["review"] in text
@@ -102,10 +120,10 @@ def unqualified_gate_claims(text: str) -> list[str]:
 
 
 def test_docs_never_claim_the_gate_is_met_unqualified() -> None:
-    """README, writeup and leaderboard whole; decision 008 in its A1.5 scope (``gate_scope``: the
-    Status header and the appended Amendment A1 section). The pre-A1 sentences between them are
-    the historical record that section supersedes (ruling A1-26)."""
-    texts = {name: DOCS[name].read_text() for name in ("README.md", "writeup")}
+    """README, details file, writeup and leaderboard whole; decision 008 in its A1.5 scope
+    (``gate_scope``: the Status header and the appended Amendment A1 section). The pre-A1 sentences
+    between them are the historical record that section supersedes (ruling A1-26)."""
+    texts = {name: DOCS[name].read_text() for name in ("README.md", "details", "writeup")}
     texts["008"] = gate_scope("008")
     texts["leaderboard"] = (ROOT / "docs/leaderboard.md").read_text()
     for name, text in texts.items():
@@ -146,8 +164,9 @@ def test_gate_claim_checker_accepts_legitimate_sentences(sentence: str) -> None:
 
 
 def readme_report_block() -> str:
-    """The text between the README's report markers."""
-    text = DOCS["README.md"].read_text()
+    """The text between the report markers. It stood in the README until decision 012 and stands
+    in the details file since; the name is kept for the modules that import it."""
+    text = DETAILS.read_text()
     s, e = text.index(README_START), text.index(README_END)
     assert s < e
     return text[s + len(README_START) : e]
@@ -170,8 +189,9 @@ def test_readme_report_block_never_prints_bare_gate_pass() -> None:
 
 def test_readme_dual_protocol_table_sits_directly_above_the_report_block() -> None:
     """The seed-0 dual-protocol table of ``matrix.md``, with the pre-A1 and sensitivity rows, is the
-    last table before the report block (spec A1.5 rules 1 and 4)."""
-    text = DOCS["README.md"].read_text()
+    last table before the report block (spec A1.5 rules 1 and 4). Both stand in the details file
+    since decision 012."""
+    text = DETAILS.read_text()
     above = text[: text.index(README_START)]
     tail = above[above.rindex("\n## ") :]  # the section that holds the report block
     head = above[: above.rindex("\n## ")]
@@ -189,7 +209,7 @@ def test_readme_dual_protocol_table_sits_directly_above_the_report_block() -> No
 
 
 def test_readme_and_writeup_drop_the_one_protocol_gate_wording() -> None:
-    for name in ("README.md", "writeup"):
+    for name in ("README.md", "details", "writeup"):
         text = DOCS[name].read_text()
         assert "gate FAIL" not in text, name
 
@@ -224,14 +244,15 @@ MEASURED = re.compile(r"\b0\.\d{2,}\b|\b\d+(?:\.\d+)? ?%")
 SHORT_PROTOCOL = re.compile(
     r"(?i)(?<![\w-])allow-all\b|oracle-reviewer|\breview(?:er)? (?:loop|run)\b"
 )
-EXPECTED_TABLE_ROWS = {"README.md": 8, "writeup": 16, "008": 16}
+EXPECTED_TABLE_ROWS = {"README.md": 0, "details": 8, "writeup": 16, "008": 16}
 
 
 def gate_scope(name: str) -> str:
-    """The part of a document that A1.5 binds: the README above its generated report block, the
-    whole writeup, decision 008's header (Status) and its appended Amendment A1 section."""
+    """The part of a document that A1.5 binds: the whole README, the details file above its
+    generated report block, the whole writeup, decision 008's header (Status) and its appended
+    Amendment A1 section."""
     text = DOCS[name].read_text()
-    if name == "README.md":
+    if name == "details":
         return text[: text.index(README_START)]
     if name == "008":
         return (
@@ -283,7 +304,9 @@ def expected_table_cells(r: dict[str, Any]) -> list[str]:
 def test_every_quoted_gate_cell_is_a_matrix_cell(name: str) -> None:
     cells = {cell(c) for r in _matrix()["rows"] for c in r["families"].values()}
     quoted = re.findall(r"\d\.\d{3} \(\d+/\d+\)", gate_scope(name))
-    assert quoted
+    # The README quotes no gate cell since decision 012; a cell it gains is checked below.
+    if name != "README.md":
+        assert quoted
     assert [q for q in quoted if q not in cells] == [], name
 
 
@@ -404,7 +427,7 @@ def test_census_line_is_matrix_json_seed0_on_the_leaderboard() -> None:
 @pytest.mark.parametrize(
     ("name", "start", "end", "seeds"),
     [
-        ("README.md", "\n## Tier-1 gate under both protocols, SW1 seed 0\n", "\n| dataset |", (0,)),
+        ("details", "\n## Tier-1 gate under both protocols, SW1 seed 0\n", "\n| dataset |", (0,)),
         ("writeup", "\n## 6. Tier-1 status\n", "\n**Companion rows", (0, 1, 2)),
         (
             "008",
@@ -417,8 +440,9 @@ def test_census_line_is_matrix_json_seed0_on_the_leaderboard() -> None:
 def test_census_line_stands_with_the_gate_table(
     name: str, start: str, end: str, seeds: tuple[int, ...]
 ) -> None:
-    """Spec A1.4 / ruling A1-31: the README's dual-protocol table intro carries the seed-0 census
-    line; the writeup's and decision 008's seed tables carry one per seed."""
+    """Spec A1.4 / ruling A1-31: the details file's dual-protocol table intro (the README's until
+    decision 012) carries the seed-0 census line; the writeup's and decision 008's seed tables
+    carry one per seed."""
     text = gate_scope(name)
     section = text[text.index(start) :]
     section = flat(section[: section.index(end)])
@@ -544,7 +568,7 @@ def test_writeup_review_run_numbers_carry_the_label() -> None:
 
 def test_latency_sentences_name_their_measurement() -> None:
     """Ruling A1-32 docs-2: "stayed below the budget" is the three warm-key perf-test runs of
-    matrix.json's latency note; the leaderboard replays' p99 (README report block) is about
+    matrix.json's latency note; the leaderboard replays' p99 (the report block) is about
     0.3 ms; neither is a latency result."""
     note = _matrix()["latency_note"]
     p99s = [float(x) for x in re.findall(r"\d+\.\d", note.split("p99 =")[1].split("(")[0])]
@@ -618,11 +642,38 @@ def test_a1_3_limit_is_disclosed_and_pinned() -> None:
 
 def test_writeup_manual_inspection_note_is_narrowed() -> None:
     """Ruling A1-28: §7's (manual inspection) note covers the parquet-derived counts and ranges
-    only and names where the other numbers come from."""
+    only and names where the other numbers come from (the report block's file since decision
+    012)."""
     text = DOCS["writeup"].read_text()
     s7 = flat(text[text.index("## 7. Failure cases") : text.index("## 8. Limitations")])
     intro = s7.split(" - **")[0]
     assert "Every count and score range in this section" not in intro
     assert "scores.parquet" in intro and "*(manual inspection)*" in intro
-    for src in ("matrix.json", "docs/leaderboard.md", "README"):
+    for src in ("matrix.json", "docs/leaderboard.md", REPORT_DOC.as_posix()):
         assert src in intro, src
+
+
+def test_012_records_where_the_report_block_stands() -> None:
+    """Decision 012 quotes the spec sentence it supersedes as the spec has it, names the file the
+    code writes, and that file holds exactly one report block."""
+    d012 = flat((ROOT / "docs/decisions/012-report-block-leaves-the-readme.md").read_text())
+    sentence = "The README embeds the latest `report.md`."
+    assert sentence in SPEC.read_text() and f'"{sentence}"' in d012
+    assert "decided by the user (2026-12-10)" in d012
+    assert f"`{REPORT_DOC.as_posix()}`" in d012
+    details = DETAILS.read_text()
+    assert details.count(README_START) == 1 and details.count(README_END) == 1
+    assert unqualified_gate_claims(d012) == []
+
+
+def test_013_records_the_published_dataset_id() -> None:
+    """Decision 013 names the id the committed documents and ``matrix.json`` carry for SW1 seed
+    0, the function that computes it, and both user answers."""
+    d013 = flat((ROOT / "docs/decisions/013-dataset-id-and-default-path-cost.md").read_text())
+    rows = _matrix()["rows"]
+    sha = next(r["dataset_sha"] for r in rows if (r["dataset"], r["seed"]) == ("sw1", 0))
+    assert f"`{sha}`" in d013 and f"`{sha}`" in DOCS["README.md"].read_text()
+    assert "decided by the user (2026-12-12)" in d013
+    assert '"use the commited docs"' in d013 and '"path cost is acceptable"' in d013
+    assert "`agentfw.bench.dataset.dataset_id`" in d013
+    assert unqualified_gate_claims(d013) == []

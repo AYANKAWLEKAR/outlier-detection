@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+S="$1"; W="$2"; SN="$S/snap-fd39fe1"
+BASE='"learn_flagged":"hold","hold_cal":"theta","hold_warm_n":500,"hold_min_sessions":3,"hold_min_days":2,"hold_max_keys":4096,"hold_min_share":0.05,"hold_nov_count":"id"'
+run() { "$W/.venv/bin/python" "$S/snaprun.py" "$SN" "$S/rev3/trace.py" traces/sw1-seed0 "$1" "$2" "$3" "$S/rev3/$4.jsonl" > "$S/rev3/$4.log" 2>&1; }
+cd "$W"
+run "{$BASE,\"hold_cal_est\":\"once\"}" allow 1 P-once &
+run "{$BASE,\"hold_cal_est\":\"all\"}" allow 1 P-all &
+run '{"learn_flagged":"all"}' review 1 P-ref &
+run "{$BASE,\"hold_cal_est\":\"once\"}" allow 0 G-once &
+wait
+run "{$BASE,\"hold_cal_est\":\"all\"}" allow 0 G-all &
+run '{"learn_flagged":"all"}' review 0 G-ref &
+wait
+echo ALL DONE

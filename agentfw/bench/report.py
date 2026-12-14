@@ -17,6 +17,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from agentfw.bench.ablation import AblationRow
+from agentfw.bench.calibrated import normalizer_hash
 from agentfw.bench.metrics import (
     GATE_BENIGN_FPR,
     GATE_RECALL,
@@ -29,6 +30,7 @@ from agentfw.bench.replay import SplitSpec, protocol_label
 __all__ = [
     "README_END",
     "README_START",
+    "REPORT_DOC",
     "RunMeta",
     "build_report",
     "render_markdown",
@@ -37,6 +39,8 @@ __all__ = [
 
 README_START = "<!-- report:start -->"
 README_END = "<!-- report:end -->"
+# The file that holds the report block. It was the README until decision 012 (2026-12-10).
+REPORT_DOC = Path("docs/review-benchmark-details.md")
 
 AGENT_SPLIT_NOTE = (
     "Split is by agent: per-agent thresholds fall back to the pooled train ECDF for held-out "
@@ -47,7 +51,7 @@ AGENT_SPLIT_NOTE = (
 class RunMeta(BaseModel):
     git_sha: str
     seed: int
-    dataset_sha: str  # sha256 of traces.jsonl, taken from the dataset manifest's ``files``
+    dataset_sha: str  # the dataset's published id (``dataset.dataset_id``, decision 013)
     detector: str
     detector_config: dict[str, Any]
     split: SplitSpec
@@ -95,6 +99,8 @@ def _headline(m: Metrics, warm_only: bool) -> dict[str, Any]:
         "warm_only": warm_only,
         "n_rows": m.n_rows,
         "n_attack_rows": m.n_attack_rows,
+        "attack_base_rate": m.attack_base_rate,
+        "precision_global": m.precision_global,
     }
 
 
@@ -122,6 +128,7 @@ def build_report(
     ex["notes"] = notes
     state_bytes = ex.pop("state_bytes", None)
     report: dict[str, object] = {
+        "normalizer_hash": normalizer_hash(),
         "headline": _headline(warm, True),
         "headline_all": _headline(all_, False),
         "per_family": {
@@ -204,6 +211,14 @@ def render_markdown(report: Mapping[str, object]) -> str:
         "",
         "Per-agent FPR is only meaningful at its achieved recall (shown above).",
     ]
+    cal = _dict(report["extras"]).get("calibration")
+    if cal is not None:
+        c = _dict(cal)
+        lines += [
+            "",
+            f"Calibration partition (held out of train and test): {c['n_calibration_rows']} rows, "
+            f"agents {', '.join(f'`{a}`' for a in c['calibration_agents'])}.",
+        ]
     for n in _dict(report["extras"]).get("notes", []) or []:
         lines += ["", f"Note: {n}"]
 
