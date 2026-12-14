@@ -24,6 +24,9 @@ dev = [
     "pandas",
     "types-PyYAML",
 ]
+pilot = [
+    "anthropic>=2.21.0",
+]
 sandbox = [
     "mcp",
     "openai",
