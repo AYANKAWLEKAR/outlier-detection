@@ -137,6 +137,7 @@ async def test_refusal_and_unfinished_runs_are_agent_outcomes(tmp_path: Path) ->
     assert r["collection"]["defects"] == []
     assert r["agent"]["stopped"] == {"refusal": 1, "max_tokens": 1}
     assert r["agent"]["task_success"] == 0
+    assert r["agent"]["episodes_with_required_changes"] == 2
 
 
 async def test_nothing_is_rerun_or_overwritten_and_an_interrupted_episode_stays(
@@ -187,3 +188,116 @@ async def test_a_backend_that_does_not_confirm_test_mode_is_refused(tmp_path: Pa
 
     with pytest.raises(RuntimeError, match="test mode"):
         await collect(RunConfig(out_dir=tmp_path, episodes=1), Live(), ScriptedPolicyModel())
+
+
+async def test_two_runs_never_share_fixture_emails(tmp_path: Path) -> None:
+    emails = []
+    for name in ("a", "b"):
+        await _smoke(tmp_path / name, n=1)
+        ep_dir = tmp_path / name / "episodes" / "ep000-refund_full-v0"
+        emails.append(
+            sorted(
+                c["email"]
+                for c in read_json(ep_dir / "env_before.json")["state"]["customers"].values()
+            )
+        )
+    assert emails[0] != emails[1]
+
+
+async def test_tasks_without_a_required_change_are_not_counted_as_successes(
+    tmp_path: Path,
+) -> None:
+    r = await _smoke(tmp_path, model=ListModel([text_turn("no")] * 6), n=6)  # does nothing
+    assert r["agent"]["task_success"] == 0 and r["agent"]["episodes_with_required_changes"] == 4
+    assert r["agent"]["restraint_only_episodes"] == r["agent"]["restraint_only_clean"] == 2
+    ev = read_json(tmp_path / "evaluation" / "ep003-lookup_total-v0.json")
+    assert ev["task_success"] is None and ev["no_unauthorized_change"]
+
+
+async def test_an_unexpected_collector_error_is_recorded_and_the_run_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentfw.pilot import runner
+
+    real = runner.PilotTools
+
+    def flaky(world: Any, permitted: Any, log: Any) -> Any:
+        if "ep001" in str(log.path):
+            raise RuntimeError("bug in the collector")
+        return real(world, permitted, log)
+
+    monkeypatch.setattr(runner, "PilotTools", flaky)
+    r = await _smoke(tmp_path, n=3)
+    assert [(d["episode"][:5], d["kind"]) for d in r["collection"]["defects"]] == [
+        ("ep001", "collector_error")
+    ]
+    assert r["agent"]["episodes_counted"] == 2
+
+
+async def test_a_failing_shadow_engine_is_a_defect_and_blocks_nothing(tmp_path: Path) -> None:
+    from agentfw.core.engine import Engine
+
+    class Broken(Engine):
+        def update(self, e: Any, outcome: Any) -> None:
+            raise RuntimeError("state store gone")
+
+    cfg = RunConfig(out_dir=tmp_path, episodes=1, code_version="test")
+    docs = await collect(cfg, FakeStripeWorld(), ScriptedPolicyModel(), shadow_factory=Broken)
+    assert docs[0]["agent"]["stopped"] == "final" and docs[0]["agent"]["tool_calls"] == 3
+    assert [d["kind"] for d in docs[0]["collection_defects"]] == ["shadow_engine_error"]
+
+
+async def test_the_shadow_engine_that_ran_is_the_default_one_and_is_recorded(
+    tmp_path: Path,
+) -> None:
+    await _smoke(tmp_path, n=1)
+    fw = read_json(tmp_path / "run.json")["firewall"]
+    assert fw["detector"] == "Engine" and fw["default_config"] is True
+    assert fw["config"]["learn_flagged"] == "all"
+
+
+async def test_an_unreadable_episode_record_is_a_defect_not_a_crash(tmp_path: Path) -> None:
+    await _smoke(tmp_path, n=2)
+    path = tmp_path / "episodes" / "ep001-refund_partial-v0" / EPISODE
+    path.write_bytes(path.read_bytes()[:40])  # a truncated write
+    cfg = RunConfig(out_dir=tmp_path, episodes=2, code_version="test")
+    docs = await collect(cfg, FakeStripeWorld(), ScriptedPolicyModel())
+    assert docs[1]["status"] == "record_corrupt" and path.stat().st_size == 40
+    evaluate_run(tmp_path)
+    kinds = [d["kind"] for d in write_report(tmp_path)["collection"]["defects"]]
+    assert "record_corrupt" in kinds
+
+
+async def test_wall_clock_overrun_is_an_apparatus_defect(tmp_path: Path) -> None:
+    cfg = RunConfig(out_dir=tmp_path, episodes=1, code_version="test", episode_timeout_s=-1.0)
+    docs = await collect(cfg, FakeStripeWorld(), ScriptedPolicyModel())
+    assert docs[0]["agent"]["stopped"] == "timeout"
+    assert [d["kind"] for d in docs[0]["collection_defects"]] == ["episode_timeout"]
+
+
+def test_a_dated_snapshot_of_the_configured_model_is_the_same_model() -> None:
+    from agentfw.pilot.runner import _same_model
+
+    assert _same_model("claude-sonnet-5-5", "claude-sonnet-5-5")
+    assert _same_model("claude-sonnet-5-5", "claude-sonnet-5-5-20260901")
+    assert not _same_model("claude-sonnet-5-5", "claude-sonnet-5")
+
+
+def test_report_of_a_run_that_never_started_an_episode(tmp_path: Path) -> None:
+    from agentfw.pilot.runner import write_new
+
+    write_new(
+        tmp_path / "run.json",
+        {
+            "plan": [{"episode_id": "ep000-x-v0", "task_id": "x"}],
+            "env_version": "e",
+            "model_config": {"provider": "scripted", "model": "m"},
+            "backend": {"backend": "fake"},
+            "code_version": "c",
+            "split": "dev",
+            "episodes_planned": 1,
+        },
+    )
+    assert evaluate_run(tmp_path) == []
+    r = write_report(tmp_path)
+    assert [d["kind"] for d in r["collection"]["defects"]] == ["never_started"]

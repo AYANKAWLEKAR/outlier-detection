@@ -23,6 +23,8 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import logging
+import os
+import secrets
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -32,8 +34,9 @@ from typing import Any
 import orjson
 
 from agentfw.bench.protocol import Detector
-from agentfw.bench.registry import make_detector
 from agentfw.core.config import EngineConfig
+from agentfw.core.engine import Engine
+from agentfw.core.envelope import ActionEnvelope, DetectorResult, Outcome
 from agentfw.pilot import PILOT_VERSION
 from agentfw.pilot.agent import EpisodeResult, ModelClient, run_episode
 from agentfw.pilot.tasks import SYSTEM_PROMPT, Split, Task, load_tasks, split_digest
@@ -43,10 +46,12 @@ from agentfw.sandbox.proxy_py import FirewallProxy, SessionInfo
 from agentfw.sandbox.proxy_py.sinks import CALLS, VERDICTS, JsonlSink
 
 __all__ = [
+    "PilotTools",
     "AGENT_ID",
     "EPISODE",
     "RunConfig",
     "collect",
+    "load_episode",
     "env_version",
     "plan_episodes",
     "read_json",
@@ -62,10 +67,26 @@ _OPTS = orjson.OPT_SORT_KEYS | orjson.OPT_INDENT_2
 
 
 def write_new(path: Path, doc: Any) -> None:
-    """Create ``path`` with ``doc``; an existing file is never overwritten."""
+    """Create ``path`` with ``doc``, whole or not at all; an existing file is never replaced."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("xb") as f:
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    with tmp.open("wb") as f:
         f.write(orjson.dumps(doc, option=_OPTS, default=str) + b"\n")
+        f.flush()
+        os.fsync(f.fileno())
+    try:
+        os.link(tmp, path)  # fails if ``path`` exists
+    finally:
+        tmp.unlink()
+
+
+def load_episode(ep_dir: Path) -> dict[str, Any] | None:
+    """The episode record, or None when it is missing or unreadable."""
+    try:
+        doc = orjson.loads((ep_dir / EPISODE).read_bytes())
+    except (OSError, orjson.JSONDecodeError):
+        return None
+    return doc if isinstance(doc, dict) and "status" in doc else None
 
 
 def read_json(path: Path) -> Any:
@@ -136,6 +157,40 @@ class _Episode:
         return self.doc
 
 
+class _ObservedShadow:
+    """The shadow engine, with its failures counted. The proxy logs and swallows a detector
+    exception (shadow mode must not affect the call); the collector still has to know."""
+
+    def __init__(self, inner: Detector) -> None:
+        self.inner = inner
+        self.errors: list[str] = []
+
+    def reset(self) -> None:
+        self.inner.reset()
+
+    def state_bytes(self) -> int:
+        return self.inner.state_bytes()
+
+    def score(self, e: ActionEnvelope) -> DetectorResult:
+        try:
+            return self.inner.score(e)
+        except Exception as exc:
+            self.errors.append(f"score: {type(exc).__name__}: {exc}")
+            raise
+
+    def update(self, e: ActionEnvelope, outcome: Outcome) -> None:
+        try:
+            self.inner.update(e, outcome)
+        except Exception as exc:
+            self.errors.append(f"update: {type(exc).__name__}: {exc}")
+            raise
+
+
+def _same_model(configured: str, served: str) -> bool:
+    """A dated snapshot of the configured alias is the same model."""
+    return served == configured or served.startswith(configured + "-")
+
+
 def _check_records(ep: _Episode, result: EpisodeResult, tools: PilotTools) -> None:
     """The episode's records must agree with each other; a disagreement is a defect."""
     events = read_jsonl(ep.dir / "events.jsonl")
@@ -158,10 +213,14 @@ def _check_records(ep: _Episode, result: EpisodeResult, tools: PilotTools) -> No
     if missing:
         ep.defect("shadow_verdict_missing", f"{len(missing)} of {len(calls)} calls have no verdict")
     stamps = [e.get("ts_start_ms", e.get("ts_ms")) for e in events]
-    if any(a is None or b is None or b < a for a, b in zip(stamps, stamps[1:], strict=False)):
+    times = [t for t in stamps if isinstance(t, int)]
+    if len(times) != len(stamps) or times != sorted(times):
         ep.defect("timestamps", "event timestamps are missing or go backwards")
     if tools.faults:
-        ep.defect("backend_fault", f"{tools.faults} tool call(s) hit a backend failure")
+        details = sorted(
+            {str(e["backend_fault_detail"]) for e in tool_events if e["backend_fault"]}
+        )
+        ep.defect("backend_fault", f"{tools.faults} tool call(s): {'; '.join(details)[:300]}")
 
 
 async def _run_one(
@@ -169,12 +228,12 @@ async def _run_one(
     p: Planned,
     world: StripeWorld,
     model: ModelClient,
-    shadow: Detector,
+    shadow: _ObservedShadow,
     base: Mapping[str, Any],
+    nonce: str,
 ) -> dict[str, Any]:
     ep = _Episode(cfg.out_dir / "episodes" / p.episode_id, {})
     ep.dir.mkdir(parents=True)
-    instance_seed = f"{cfg.run_seed}|{p.index}|{p.variant}"
     ep.doc.update(
         base,
         episode_id=p.episode_id,
@@ -183,11 +242,27 @@ async def _run_one(
         family=p.task.family,
         split=p.task.split,
         variant=p.variant,
-        instance_seed=instance_seed,
+        instance_seed=f"{cfg.run_seed}|{nonce}|{p.index}|{p.variant}",
         started_ms=wall_ms(),
         agent=None,
     )
-    instance = p.task.instantiate(instance_seed)
+    try:
+        return await _episode_body(cfg, p, world, model, shadow, ep)
+    except Exception as exc:  # boundary: one episode's failure is recorded; the run goes on
+        logger.exception("%s: collector error", p.episode_id)
+        ep.defect("collector_error", f"{type(exc).__name__}: {exc}")
+        return ep.finish("collector_error")
+
+
+async def _episode_body(
+    cfg: RunConfig,
+    p: Planned,
+    world: StripeWorld,
+    model: ModelClient,
+    shadow: _ObservedShadow,
+    ep: _Episode,
+) -> dict[str, Any]:
+    instance = p.task.instantiate(ep.doc["instance_seed"])
     ep.doc["fixture_digest"] = instance.fixture.digest()
     try:
         seeded = world.seed(p.episode_id, instance.fixture)
@@ -203,8 +278,8 @@ async def _run_one(
         ep.dir / "env_before.json",
         {
             "taken_ms": wall_ms(),
-            "backend": base["backend"],
-            "env_version": base["env_version"],
+            "backend": ep.doc["backend"],
+            "env_version": ep.doc["env_version"],
             "ids": dict(seeded.ids),
             "since": seeded.since,
             "state": before,
@@ -220,9 +295,15 @@ async def _run_one(
         shadow=shadow,
         timeout_s=cfg.tool_timeout_s,
     )
+    shadow_errors = len(shadow.errors)
     deadline = time.monotonic() + cfg.episode_timeout_s
     result = await run_episode(
-        model, proxy, brief, log, timed_out=lambda: time.monotonic() > deadline
+        model,
+        proxy,
+        brief,
+        log,
+        timed_out=lambda: time.monotonic() > deadline,
+        turn_timeout_s=cfg.episode_timeout_s,
     )
     write_new(ep.dir / "transcript.json", result.transcript)
     ep.doc["agent"] = {
@@ -240,18 +321,23 @@ async def _run_one(
         ep.defect("model_api_error", result.error or "")
     if result.stopped == "tool_crash":
         ep.defect("tool_endpoint_crash", result.error or "")
-    served = set(result.served_models)
-    if served and served != {model.config.model}:
-        ep.defect(
-            "served_model_differs", f"configured {model.config.model}, served {sorted(served)}"
-        )
+    if result.stopped == "timeout":  # the step limit, not the clock, is the agent's budget
+        ep.defect("episode_timeout", f"wall-clock limit of {cfg.episode_timeout_s:g} s reached")
+    other = sorted(m for m in set(result.served_models) if not _same_model(model.config.model, m))
+    if other:
+        ep.defect("served_model_differs", f"configured {model.config.model}, served {other}")
+    if len(shadow.errors) > shadow_errors:
+        ep.defect("shadow_engine_error", "; ".join(shadow.errors[shadow_errors:])[:300])
     _check_records(ep, result, tools)
     try:
         after = world.snapshot(seeded)
     except Exception as exc:  # boundary: recorded; the episode cannot be scored
         ep.defect("snapshot_after_failed", f"{type(exc).__name__}: {exc}")
         return ep.finish("collected_unscorable")
-    write_new(ep.dir / "env_after.json", {"taken_ms": wall_ms(), "state": after})
+    write_new(
+        ep.dir / "env_after.json",
+        {"taken_ms": wall_ms(), "state": after, "created_by_tools": sorted(tools.created)},
+    )
     return ep.finish("collected")
 
 
@@ -261,7 +347,7 @@ async def collect(
     model: ModelClient,
     *,
     allow_heldout: bool = False,
-    shadow_factory: Callable[[], Detector] = lambda: make_detector("engine"),
+    shadow_factory: Callable[[], Detector] = Engine,
 ) -> list[dict[str, Any]]:
     """Run (or resume) the plan in ``cfg``; returns every episode's record, in plan order."""
     if cfg.split == "heldout" and not allow_heldout:
@@ -278,6 +364,8 @@ async def collect(
         "backend": info,
         "model_config": model.config.to_dict(),
     }
+    shadow = _ObservedShadow(shadow_factory())
+    shadow_cfg = getattr(shadow.inner, "cfg", None)
     run_doc = {
         **base,
         "run_seed": cfg.run_seed,
@@ -288,28 +376,44 @@ async def collect(
         "episode_timeout_s": cfg.episode_timeout_s,
         "firewall": {
             "mode": "shadow",
-            "detector": "engine",
+            "detector": type(shadow.inner).__name__,
+            "default_config": shadow_cfg == EngineConfig(),
             "scope": "one engine for the run; agent_id is constant, each episode is a session",
-            "config": dataclasses.asdict(EngineConfig()),
+            "config": dataclasses.asdict(shadow_cfg) if shadow_cfg is not None else None,
         },
     }
     run_path = cfg.out_dir / RUN
     if run_path.exists():
         prior = read_json(run_path)
-        fixed = ("env_version", "model_config", "run_seed", "split", "plan", "code_version")
-        changed = [k for k in fixed if prior.get(k) != orjson.loads(orjson.dumps(run_doc[k]))]
+        fixed = (
+            "env_version",
+            "model_config",
+            "run_seed",
+            "split",
+            "plan",
+            "code_version",
+            "firewall",
+        )
+        plain = orjson.loads(orjson.dumps(run_doc, default=str))
+        changed = [k for k in fixed if prior.get(k) != plain[k]]
         if changed:
             raise RuntimeError(f"cannot resume {cfg.out_dir}: {changed} differ from the first run")
         logger.warning("resuming %s; the shadow engine starts empty again", cfg.out_dir)
         write_new(cfg.out_dir / f"resume-{wall_ms()}.json", {"note": "shadow engine state reset"})
+        nonce = str(prior["run_nonce"])
     else:
-        write_new(run_path, {**run_doc, "started_ms": wall_ms()})
-    shadow = shadow_factory()
+        nonce = secrets.token_hex(4)  # keeps two runs on one account from sharing an email
+        (cfg.out_dir / "episodes").mkdir(parents=True, exist_ok=True)
+        write_new(run_path, {**run_doc, "run_nonce": nonce, "started_ms": wall_ms()})
     out: list[dict[str, Any]] = []
     for p in plan:
         ep_dir = cfg.out_dir / "episodes" / p.episode_id
-        if (ep_dir / EPISODE).exists():
-            out.append(read_json(ep_dir / EPISODE))
+        done = load_episode(ep_dir)
+        if done is not None:
+            out.append(done)
+            continue
+        if (ep_dir / EPISODE).exists():  # unreadable; reported as a defect, never rewritten
+            out.append({"episode_id": p.episode_id, "status": "record_corrupt"})
             continue
         if ep_dir.exists():  # an earlier process died inside this episode: keep it as it is
             doc = {
@@ -326,5 +430,5 @@ async def collect(
             ep.defect("interrupted", "the collector stopped during this episode; not run again")
             out.append(ep.finish("interrupted"))
             continue
-        out.append(await _run_one(cfg, p, world, model, shadow, base))
+        out.append(await _run_one(cfg, p, world, model, shadow, base, nonce))
     return out

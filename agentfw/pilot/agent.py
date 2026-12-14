@@ -17,6 +17,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal, Protocol, cast
 
+import anyio
 from mcp.types import CallToolResult, TextContent, Tool
 
 from agentfw.pilot.tasks import AgentBrief
@@ -58,6 +59,9 @@ class ModelConfig:
     effort: str = "medium"
     thinking: str = "adaptive"
     provider: str = "anthropic"
+    request_timeout_s: float = 120.0
+    """``thinking`` and ``effort`` take the API's values, or "omit" to leave the parameter out
+    for a model that does not accept it."""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -117,19 +121,25 @@ class AnthropicModel:
         import anthropic
 
         self.config = config
-        self._client = client or anthropic.AsyncAnthropic()
+        self._client = client or anthropic.AsyncAnthropic(
+            timeout=config.request_timeout_s, max_retries=2
+        )
 
     async def create(
         self, system: str, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
     ) -> ModelTurn:
+        extra: dict[str, Any] = {}
+        if self.config.thinking != "omit":
+            extra["thinking"] = {"type": self.config.thinking}
+        if self.config.effort != "omit":
+            extra["output_config"] = {"effort": self.config.effort}
         resp = await self._client.messages.create(
             model=self.config.model,
             max_tokens=self.config.max_tokens,
             system=system,
             messages=cast("Any", messages),
             tools=cast("Any", tools),
-            thinking=cast("Any", {"type": self.config.thinking}),
-            output_config=cast("Any", {"effort": self.config.effort}),
+            **extra,
         )
         blocks: list[Any] = list(resp.content)
         uses = [ToolUse(b.id, b.name, b.input) for b in blocks if b.type == "tool_use"]
@@ -175,6 +185,7 @@ async def run_episode(
     log: EventLog,
     *,
     timed_out: Callable[[], bool] | None = None,
+    turn_timeout_s: float | None = None,
 ) -> EpisodeResult:
     """Run one episode from an empty conversation. Never raises for a model or tool failure:
     the failure is the result. ``timed_out`` returns True once the episode is out of time."""
@@ -201,7 +212,8 @@ async def run_episode(
             return out
         started = log.clock_ms()
         try:
-            turn = await model.create(brief.system, messages, fn_tools)
+            with anyio.fail_after(turn_timeout_s):
+                turn = await model.create(brief.system, messages, fn_tools)
         except Exception as exc:  # boundary: a provider failure ends the episode and is recorded
             logger.warning("model call failed at step %d: %r", out.steps, exc)
             out.stopped = "model_error"

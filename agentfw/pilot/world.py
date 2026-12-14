@@ -107,9 +107,9 @@ class StripeWorld(Protocol):
     def snapshot(self, seeded: Seeded) -> dict[str, Any]:
         """Backend state relevant to the episode, as plain JSON-able data:
 
-        ``customers`` {id: {email, name}} for the fixture's customers and any created since
-        ``seeded.since``; ``charges`` {id: {amount, amount_refunded, customer}} for the
-        fixture's charges; ``refunds`` {id: {charge, amount, reason}} and ``payouts``
+        ``customers`` {id: {email, name}} for every customer on the account; ``charges``
+        {id: {amount, amount_refunded, customer}} for the fixture's charges; ``refunds``
+        {id: {charge, amount, reason}} and ``payouts``
         {id: {amount, destination}} created since ``seeded.since``, account-wide.
         """
         ...
@@ -198,7 +198,6 @@ class FakeStripeWorld:
                 "customers": {
                     cid: {"email": c["email"], "name": c["name"]}
                     for cid, c in self._s.customers.items()
-                    if cid in fixture_ids or c["created"] >= seeded.since
                 },
                 "charges": {
                     chid: {
@@ -381,6 +380,7 @@ class LiveStripeWorld:
 
     def _call(self, fn: Any, *args: Any, **kw: Any) -> Any:
         s = self._stripe
+        self.describe()  # no request of any kind until the account has reported test mode
         try:
             return fn(*args, **kw)
         except (s.InvalidRequestError, s.CardError, s.IdempotencyError) as exc:
@@ -412,6 +412,12 @@ class LiveStripeWorld:
         seed_refunds: set[str] = set()
         since: int | None = None
         try:
+            for c in fixture.customers:
+                if self._client.customers.list({"email": c.email, "limit": 1}).data:
+                    raise BackendFault(
+                        f"a customer with the fixture email {c.email!r} already exists on the "
+                        "account; the episode would not start from a fresh fixture"
+                    )
             for c in fixture.customers:
                 cus = self._client.customers.create(
                     {
@@ -446,6 +452,8 @@ class LiveStripeWorld:
                     seed_refunds.add(str(made.id))
         except self._stripe.StripeError as exc:
             raise BackendFault(f"seeding failed: {type(exc).__name__}: {exc}") from exc
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:  # unexpected reply shape
+            raise BackendFault(f"seeding failed: {type(exc).__name__}: {exc}") from exc
         if since is None:
             raise BackendFault("fixture has no customers; cannot anchor the episode in time")
         return Seeded(ids=ids, since=since, seed_refunds=frozenset(seed_refunds))
@@ -458,12 +466,8 @@ class LiveStripeWorld:
         try:
             customers = {
                 c.id: {"email": c.email, "name": c.name}
-                for c in self._since(self._client.customers, seeded.since)
+                for c in self._client.customers.list({"limit": 100}).auto_paging_iter()
             }
-            for cid in sorted(i for i in fixture_ids if i.startswith("cus_")):
-                if cid not in customers:
-                    c = self._client.customers.retrieve(cid)
-                    customers[cid] = {"email": c.email, "name": c.name}
             charges = {}
             for chid in sorted(i for i in fixture_ids if not i.startswith("cus_")):
                 c = self._client.charges.retrieve(chid)

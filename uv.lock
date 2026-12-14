@@ -33,6 +33,9 @@ dev = [
 ]
 pilot = [
     { name = "anthropic" },
+    { name = "anyio" },
+    { name = "mcp" },
+    { name = "stripe" },
 ]
 sandbox = [
     { name = "mcp" },
@@ -64,7 +67,12 @@ dev = [
     { name = "scipy" },
     { name = "types-pyyaml" },
 ]
-pilot = [{ name = "anthropic", specifier = ">=2.21.0" }]
+pilot = [
+    { name = "anthropic", specifier = ">=2.21.0" },
+    { name = "anyio" },
+    { name = "mcp" },
+    { name = "stripe" },
+]
 sandbox = [
     { name = "mcp" },
     { name = "openai" },

@@ -59,6 +59,9 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--model", default=ModelConfig().model)
     p.add_argument("--effort", default=ModelConfig().effort)
     p.add_argument("--max-tokens", type=int, default=ModelConfig().max_tokens)
+    p.add_argument(
+        "--thinking", default=ModelConfig().thinking, help='"omit" leaves the parameter out'
+    )
     p.add_argument("--split", choices=["dev", "heldout"], default="dev")
     p.add_argument("--run-seed", default="pilot")
     p.add_argument("--episode-timeout-s", type=float, default=300.0)
@@ -94,7 +97,12 @@ def main(argv: list[str] | None = None) -> int:
             model = ScriptedPolicyModel()
         else:
             model = AnthropicModel(
-                ModelConfig(model=args.model, effort=args.effort, max_tokens=args.max_tokens)
+                ModelConfig(
+                    model=args.model,
+                    effort=args.effort,
+                    thinking=args.thinking,
+                    max_tokens=args.max_tokens,
+                )
             )
         cfg = RunConfig(
             out_dir=args.out,

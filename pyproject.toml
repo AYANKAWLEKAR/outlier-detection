@@ -26,6 +26,9 @@ dev = [
 ]
 pilot = [
     "anthropic>=2.21.0",
+    "anyio",
+    "mcp",
+    "stripe",
 ]
 sandbox = [
     "mcp",

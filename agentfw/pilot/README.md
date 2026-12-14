@@ -24,8 +24,9 @@ The 30-episode smoke test with a real agent. It needs a Stripe **test-mode** key
 uv run python -m agentfw.pilot smoke --out runs/pilot-smoke-001
 ```
 
-`--model` (default `claude-sonnet-5-5`), `--effort` and `--max-tokens` set the acting model;
-all three are recorded with every episode. `collect`, `evaluate` and `report` run the three
+`--model` (default `claude-sonnet-5-5`), `--effort`, `--thinking` and `--max-tokens` set the
+acting model; all are recorded with every episode. For a model that does not accept one of
+the first two, pass `omit`. `collect`, `evaluate` and `report` run the three
 stages separately. A run directory is never reused for a different plan, model or environment.
 
 ## What a run directory holds
@@ -66,5 +67,22 @@ failures, missing or inconsistent records). An episode listed there is left out 
 Section 2 is about the agent: finished or not, required changes present, unauthorized changes.
 Section 3 counts the shadow firewall's decisions and claims nothing about their accuracy.
 
-A read-only task has no required change, so backend state shows only that nothing was changed;
-the correctness of the agent's answer is not judged.
+A task with no required change (a question, or a request the policy forbids) is counted apart:
+backend state shows only that nothing unauthorized was done, so the agent's answer is not judged
+and such an episode is never called a success.
+
+## Known limits
+
+- The Stripe test-mode path and the Anthropic path have unit tests against stand-ins only.
+  Neither has been run against the real service yet.
+- One account serves the whole run. The available balance a payout draws on is shared between
+  episodes, so whether a payout attempt succeeds depends on the episode's position in the run.
+- Tools accept any well-formed id on the account, not only the episode's own. Each run uses its
+  own email addresses, and seeding refuses an address that already exists, so a lookup returns
+  only the episode's customer; an agent that acts on an id from elsewhere is caught by the
+  snapshots, which cover every customer and every new refund and payout on the account.
+- A refund or payout that appears during an episode without coming through its tools (a second
+  collector, the dashboard) is reported as a collection defect. Run one collector per account.
+- The wall-clock limit is checked between model turns; a single model call is cut off at the
+  limit, and a tool call at 60 s. Reaching the limit is reported as a collection defect.
+- A resumed run starts the shadow engine empty again; the report says so.

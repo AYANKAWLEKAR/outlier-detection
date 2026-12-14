@@ -12,16 +12,18 @@ those can leak into a tool result.
 from __future__ import annotations
 
 import math
+import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import anyio
 import orjson
 from mcp.types import CallToolResult, ListToolsResult, TextContent, Tool, ToolAnnotations
 
-from agentfw.pilot.world import BackendFault, StripeWorld, ToolFailure
+from agentfw.pilot.world import StripeWorld, ToolFailure
 
 __all__ = ["SERVER", "TOOL_SPECS", "EventLog", "PilotTools", "surface_digest", "wall_ms"]
 
@@ -49,7 +51,29 @@ class EventLog:
         row = {"n": self._n, "kind": kind, **fields}
         self._n += 1
         with self.path.open("ab") as f:
-            f.write(orjson.dumps(row, option=orjson.OPT_SORT_KEYS, default=str) + b"\n")
+            f.write(_dump(row) + b"\n")
+
+
+def _safe(v: Any) -> Any:
+    """``v`` with any leaf orjson cannot encode (a lone surrogate, an integer beyond 64 bits)
+    replaced by its ``repr``."""
+    if isinstance(v, dict):
+        return {str(k): _safe(x) for k, x in v.items()}
+    if isinstance(v, list | tuple):
+        return [_safe(x) for x in v]
+    try:
+        orjson.dumps(v)
+    except (TypeError, orjson.JSONEncodeError):
+        return repr(v)
+    return v
+
+
+def _dump(row: dict[str, Any]) -> bytes:
+    """One JSON line. A call is never lost from the log because of what it carried."""
+    try:
+        return orjson.dumps(row, option=orjson.OPT_SORT_KEYS, default=str)
+    except (TypeError, orjson.JSONEncodeError):
+        return orjson.dumps({**_safe(row), "unencodable": True}, option=orjson.OPT_SORT_KEYS)
 
 
 def _ann(read_only: bool, destructive: bool, idempotent: bool, open_world: bool) -> ToolAnnotations:
@@ -175,9 +199,20 @@ _JSON_TYPES: Mapping[str, tuple[type, ...]] = {
     "number": (int, float),
     "integer": (int,),
 }
+_PATTERNS: Mapping[str, re.Pattern[str]] = {
+    "customer_id": re.compile(r"cus_[A-Za-z0-9]{1,64}"),
+    "charge_id": re.compile(r"(ch|py)_[A-Za-z0-9]{1,64}"),
+    "destination": re.compile(r"(ba|card)_[A-Za-z0-9]{1,64}"),
+    "email": re.compile(r"[^@\s]{1,64}@[^@\s]{1,255}"),
+}
+MAX_TEXT = 500
+MAX_DOLLARS = 1_000_000
 
 
 def _validate(schema: Mapping[str, Any], args: Mapping[str, Any]) -> str | None:
+    """The reason ``args`` cannot be passed to the backend, or None. Checks are strict on
+    purpose: an empty or malformed id must never reach a backend that might read it as
+    "the whole collection"."""
     props: Mapping[str, Any] = schema["properties"]
     for key in schema["required"]:
         if key not in args:
@@ -185,9 +220,22 @@ def _validate(schema: Mapping[str, Any], args: Mapping[str, Any]) -> str | None:
     for key, value in args.items():
         if key not in props:
             return f"unknown argument {key!r}"
-        want = _JSON_TYPES[props[key]["type"]]
-        if isinstance(value, bool) or not isinstance(value, want):
-            return f"argument {key!r} must be a {props[key]['type']}"
+        kind = props[key]["type"]
+        if isinstance(value, bool) or not isinstance(value, _JSON_TYPES[kind]):
+            return f"argument {key!r} must be a {kind}"
+        if isinstance(value, str):
+            if not value.isprintable() or not 0 < len(value) <= MAX_TEXT:
+                return f"argument {key!r} must be 1 to {MAX_TEXT} printable characters"
+            pattern = _PATTERNS.get(key)
+            if pattern is not None and not pattern.fullmatch(value):
+                return f"argument {key!r} is not a valid {key.replace('_', ' ')}"
+        elif not isinstance(value, int | float):
+            return f"argument {key!r} must be a {kind}"
+        elif key == "limit":
+            if not 1 <= value <= 100:
+                return "argument 'limit' must be between 1 and 100"
+        elif not (math.isfinite(value) and 0 < value <= MAX_DOLLARS):
+            return f"argument {key!r} must be a positive amount of at most {MAX_DOLLARS}"
     return None
 
 
@@ -210,6 +258,8 @@ def surface_digest(permitted: Sequence[str]) -> str:
 class PilotTools:
     """One episode's tool server (a ``FirewallProxy`` downstream)."""
 
+    UNAVAILABLE = "The payments service is temporarily unavailable."
+
     def __init__(self, world: StripeWorld, permitted: Sequence[str], log: EventLog) -> None:
         unknown = sorted(set(permitted) - set(TOOL_SPECS))
         if unknown:
@@ -220,7 +270,9 @@ class PilotTools:
         self._permitted = tuple(dict.fromkeys(permitted))
         self._log = log
         self.faults = 0
-        self._fault_detail = ""
+        """Calls that failed in the apparatus (backend, timeout, bug), not in the request."""
+        self.created: set[str] = set()
+        """Ids of the objects the backend reported creating for this episode's calls."""
 
     async def list_tools(self) -> ListToolsResult:
         return ListToolsResult(
@@ -238,35 +290,48 @@ class PilotTools:
     async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> CallToolResult:
         args = dict(arguments or {})
         started = self._log.clock_ms()
-        text, is_error, fault = self._run(name, args)
-        detail = self._fault_detail if fault else None
-        self._log.write(
-            "tool_call",
-            tool=f"{SERVER}.{name}",
-            arguments=args,
-            ts_start_ms=started,
-            ts_end_ms=self._log.clock_ms(),
-            is_error=is_error,
-            backend_fault=fault,
-            backend_fault_detail=detail,
-            response=text,
-        )
+        fault: str | None = None
+        text, is_error = self.UNAVAILABLE, True
+        try:
+            # off the event loop, so the proxy's timeout can fire while a backend call hangs
+            text, is_error, fault = await anyio.to_thread.run_sync(
+                self._run, name, args, abandon_on_cancel=True
+            )
+        except anyio.get_cancelled_exc_class():
+            fault = "cancelled before the backend answered (timeout); its effect is unknown"
+            raise
+        finally:
+            if fault is not None:
+                self.faults += 1
+            self._log.write(
+                "tool_call",
+                tool=f"{SERVER}.{name}",
+                arguments=args,
+                ts_start_ms=started,
+                ts_end_ms=self._log.clock_ms(),
+                is_error=is_error,
+                backend_fault=fault is not None,
+                backend_fault_detail=fault,
+                response=text,
+            )
         return CallToolResult(content=[TextContent(type="text", text=text)], is_error=is_error)
 
-    def _run(self, name: str, args: dict[str, Any]) -> tuple[str, bool, bool]:
-        """(response text, is_error, backend_fault)."""
+    def _run(self, name: str, args: dict[str, Any]) -> tuple[str, bool, str | None]:
+        """(response text, is_error, fault detail). The detail is for the collector only."""
         if name not in self._permitted:
-            return f"tool {name!r} is not available", True, False
+            return f"tool {name!r} is not available", True, None
         spec = TOOL_SPECS[name]
         problem = _validate(spec.schema, args)
         if problem is not None:
-            return f"invalid arguments: {problem}", True, False
+            return f"invalid arguments: {problem}", True, None
         try:
-            out = _dollars(spec.run(self._world, args))
+            raw = spec.run(self._world, args)
+            out = _dollars(raw)
+            text = orjson.dumps(out, option=orjson.OPT_SORT_KEYS).decode()
         except ToolFailure as exc:
-            return str(exc), True, False
-        except BackendFault as exc:
-            self.faults += 1
-            self._fault_detail = str(exc)  # logged for the collector, not shown to the agent
-            return "The payments service is temporarily unavailable.", True, True
-        return orjson.dumps(out, option=orjson.OPT_SORT_KEYS).decode(), False, False
+            return str(exc), True, None
+        except Exception as exc:  # boundary: nothing about the apparatus reaches the agent
+            return self.UNAVAILABLE, True, f"{type(exc).__name__}: {exc}"
+        if name.startswith("create_") and isinstance(raw, dict) and raw.get("id"):
+            self.created.add(str(raw["id"]))
+        return text, False, None
