@@ -106,16 +106,8 @@ def _modes(**xfails: str) -> list[Any]:
     return [pytest.param(m, marks=_xfail(xfails[m])) if m in xfails else m for m in PROTOCOLS]
 
 
-_F2 = (
-    "F2 bar unmet (T-30, pending user decision): benign vital false-flag rate 3.85% (seed 0) / "
-    "3.63% (seed 1), bar 1%; task repeat iterations re-issue the same call inside the loop window"
-)
-
-
-@pytest.mark.parametrize(
-    ("mode", "seed"),
-    [pytest.param(m, s, marks=_xfail(_F2)) for m in PROTOCOLS for s in SEEDS],
-)
+# F2 is met since T-30, option (a) (decision 015): 0.005% (seed 0) / 0.007% (seed 1), bar 1%.
+@pytest.mark.parametrize(("mode", "seed"), [(m, s) for m in PROTOCOLS for s in SEEDS])
 def test_f2_benign_vital_false_flag_rate_at_most_1pct(
     report: dict[str, Any], mode: OutcomeMode, seed: int
 ) -> None:

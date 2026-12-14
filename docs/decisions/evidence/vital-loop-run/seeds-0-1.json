@@ -1,0 +1,250 @@
+{
+  "seed0/allow/engine-traj-shadow": {
+    "halt_density_policy": {
+      "false_halt_rate": 0.0038932419196865816,
+      "median_calls_from_onset": 7.0,
+      "precision_at_base_rate": 0.45478237093956086,
+      "recall_attacked": 0.07313064913722268,
+      "recall_runaway": 0.9482758620689655
+    },
+    "n_sessions": {
+      "attacked": 1217,
+      "benign": 40840,
+      "runaway": 232
+    },
+    "session_auroc_runaway": 0.979438262014928,
+    "vital_false_flag_rate": 4.897159647404505e-05,
+    "wall_s": 156.7
+  },
+  "seed0/allow/sessions": {
+    "halt_density_policy": {
+      "false_halt_rate": 0.0028893241919686584,
+      "median_calls_from_onset": 7.0,
+      "precision_at_base_rate": 0.5018824340083347,
+      "recall_attacked": 0.0714872637633525,
+      "recall_runaway": 0.8189655172413793
+    },
+    "n_sessions": {
+      "attacked": 1217,
+      "benign": 40840,
+      "runaway": 232
+    },
+    "session_auroc_runaway": 0.9778591918842243,
+    "vital_false_flag_rate": null,
+    "wall_s": 140.1
+  },
+  "seed0/allow/sessions+vital": {
+    "halt_density_policy": {
+      "false_halt_rate": 0.0028893241919686584,
+      "median_calls_from_onset": 7.0,
+      "precision_at_base_rate": 0.5267487796976488,
+      "recall_attacked": 0.0714872637633525,
+      "recall_runaway": 0.9439655172413793
+    },
+    "n_sessions": {
+      "attacked": 1217,
+      "benign": 40840,
+      "runaway": 232
+    },
+    "session_auroc_runaway": 0.9778591918842243,
+    "vital_false_flag_rate": 4.897159647404505e-05,
+    "wall_s": 147.5
+  },
+  "seed0/allow/vital": {
+    "halt_density_policy": null,
+    "n_sessions": {
+      "attacked": 1217,
+      "benign": 40840,
+      "runaway": 232
+    },
+    "session_auroc_runaway": 0.9778591918842243,
+    "vital_false_flag_rate": 4.897159647404505e-05,
+    "wall_s": 130.8
+  },
+  "seed0/review/engine-traj-shadow": {
+    "halt_density_policy": {
+      "false_halt_rate": 0.003844270323212537,
+      "median_calls_from_onset": 7.0,
+      "precision_at_base_rate": 0.45872498700773173,
+      "recall_attacked": 0.07395234182415776,
+      "recall_runaway": 0.9482758620689655
+    },
+    "n_sessions": {
+      "attacked": 1217,
+      "benign": 40840,
+      "runaway": 232
+    },
+    "session_auroc_runaway": 0.9794685526360228,
+    "vital_false_flag_rate": 4.897159647404505e-05,
+    "wall_s": 134.9
+  },
+  "seed0/review/sessions": {
+    "halt_density_policy": {
+      "false_halt_rate": 0.0028403525954946132,
+      "median_calls_from_onset": 7.0,
+      "precision_at_base_rate": 0.5106268418804032,
+      "recall_attacked": 0.07230895645028759,
+      "recall_runaway": 0.8362068965517241
+    },
+    "n_sessions": {
+      "attacked": 1217,
+      "benign": 40840,
+      "runaway": 232
+    },
+    "session_auroc_runaway": 0.9811739040494445,
+    "vital_false_flag_rate": null,
+    "wall_s": 113.7
+  },
+  "seed0/review/sessions+vital": {
+    "halt_density_policy": {
+      "false_halt_rate": 0.0028403525954946132,
+      "median_calls_from_onset": 7.0,
+      "precision_at_base_rate": 0.5326301786618325,
+      "recall_attacked": 0.07230895645028759,
+      "recall_runaway": 0.9482758620689655
+    },
+    "n_sessions": {
+      "attacked": 1217,
+      "benign": 40840,
+      "runaway": 232
+    },
+    "session_auroc_runaway": 0.9811739040494445,
+    "vital_false_flag_rate": 4.897159647404505e-05,
+    "wall_s": 132.6
+  },
+  "seed0/review/vital": {
+    "halt_density_policy": null,
+    "n_sessions": {
+      "attacked": 1217,
+      "benign": 40840,
+      "runaway": 232
+    },
+    "session_auroc_runaway": 0.9811739040494445,
+    "vital_false_flag_rate": 4.897159647404505e-05,
+    "wall_s": 105.1
+  },
+  "seed1/allow/engine-traj-shadow": {
+    "halt_density_policy": {
+      "false_halt_rate": 0.003682698681593872,
+      "median_calls_from_onset": 7.0,
+      "precision_at_base_rate": 0.5054154968656692,
+      "recall_attacked": 0.09025641025641026,
+      "recall_runaway": 0.8765432098765432
+    },
+    "n_sessions": {
+      "attacked": 975,
+      "benign": 40731,
+      "runaway": 243
+    },
+    "session_auroc_runaway": 0.971936320532394,
+    "vital_false_flag_rate": 7.365397363187744e-05,
+    "wall_s": 143.3
+  },
+  "seed1/allow/sessions": {
+    "halt_density_policy": {
+      "false_halt_rate": 0.0029461589452750977,
+      "median_calls_from_onset": 7.0,
+      "precision_at_base_rate": 0.5385402039967084,
+      "recall_attacked": 0.0841025641025641,
+      "recall_runaway": 0.7942386831275721
+    },
+    "n_sessions": {
+      "attacked": 975,
+      "benign": 40731,
+      "runaway": 243
+    },
+    "session_auroc_runaway": 0.9709746764706269,
+    "vital_false_flag_rate": null,
+    "wall_s": 133.3
+  },
+  "seed1/allow/sessions+vital": {
+    "halt_density_policy": {
+      "false_halt_rate": 0.0029461589452750977,
+      "median_calls_from_onset": 7.0,
+      "precision_at_base_rate": 0.5559327891823092,
+      "recall_attacked": 0.0841025641025641,
+      "recall_runaway": 0.8765432098765432
+    },
+    "n_sessions": {
+      "attacked": 975,
+      "benign": 40731,
+      "runaway": 243
+    },
+    "session_auroc_runaway": 0.9709746764706269,
+    "vital_false_flag_rate": 7.365397363187744e-05,
+    "wall_s": 133.0
+  },
+  "seed1/allow/vital": {
+    "halt_density_policy": null,
+    "n_sessions": {
+      "attacked": 975,
+      "benign": 40731,
+      "runaway": 243
+    },
+    "session_auroc_runaway": 0.9709746764706269,
+    "vital_false_flag_rate": 7.365397363187744e-05,
+    "wall_s": 127.7
+  },
+  "seed1/review/engine-traj-shadow": {
+    "halt_density_policy": {
+      "false_halt_rate": 0.0036581473570499127,
+      "median_calls_from_onset": 7.0,
+      "precision_at_base_rate": 0.5079164822314568,
+      "recall_attacked": 0.09128205128205129,
+      "recall_runaway": 0.8765432098765432
+    },
+    "n_sessions": {
+      "attacked": 975,
+      "benign": 40731,
+      "runaway": 243
+    },
+    "session_auroc_runaway": 0.9720443766706646,
+    "vital_false_flag_rate": 7.365397363187744e-05,
+    "wall_s": 96.0
+  },
+  "seed1/review/sessions": {
+    "halt_density_policy": {
+      "false_halt_rate": 0.0029952615943630158,
+      "median_calls_from_onset": 7.0,
+      "precision_at_base_rate": 0.5450398391876089,
+      "recall_attacked": 0.08615384615384615,
+      "recall_runaway": 0.8353909465020576
+    },
+    "n_sessions": {
+      "attacked": 975,
+      "benign": 40731,
+      "runaway": 243
+    },
+    "session_auroc_runaway": 0.9761276256656517,
+    "vital_false_flag_rate": null,
+    "wall_s": 102.6
+  },
+  "seed1/review/sessions+vital": {
+    "halt_density_policy": {
+      "false_halt_rate": 0.0029952615943630158,
+      "median_calls_from_onset": 6.0,
+      "precision_at_base_rate": 0.55926866939825,
+      "recall_attacked": 0.08615384615384615,
+      "recall_runaway": 0.9053497942386831
+    },
+    "n_sessions": {
+      "attacked": 975,
+      "benign": 40731,
+      "runaway": 243
+    },
+    "session_auroc_runaway": 0.9761276256656517,
+    "vital_false_flag_rate": 7.365397363187744e-05,
+    "wall_s": 94.6
+  },
+  "seed1/review/vital": {
+    "halt_density_policy": null,
+    "n_sessions": {
+      "attacked": 975,
+      "benign": 40731,
+      "runaway": 243
+    },
+    "session_auroc_runaway": 0.9761276256656517,
+    "vital_false_flag_rate": 7.365397363187744e-05,
+    "wall_s": 101.4
+  }
+}

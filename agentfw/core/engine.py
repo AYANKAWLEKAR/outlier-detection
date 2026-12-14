@@ -259,7 +259,7 @@ _TRAJECTORY_SWITCHES = (
 )
 #: The (switch, value) pairs hold mode (``learn_flagged="hold"``) runs with: none of them changes
 #: a score, a threshold, a decision or what is learned. Every other value of a trajectory switch
-#: that is not off is refused at start-up, like the ``vital`` detector and an injected judge
+#: that is not off is refused at start-up, like an injected judge; ``vital`` is allowed (T-30)
 #: (``docs/decisions/014-hold-with-trajectory.md``).
 _HOLD_LIFTED: frozenset[tuple[str, object]] = frozenset(
     {("br_mode", "score"), ("escalate", True), ("sessions", True)}
@@ -387,15 +387,14 @@ class Engine:
             # that can change the decision (a modulated θ, a gate block, a provisional allow, a
             # ceiling, a session block, a judge's tie-break) is refused because what hold does
             # with such a call is not built; ``flow_ledger`` and ``seq_age_discount`` because
-            # they move scores, which makes a different scoring candidate; ``vital`` until T-30
-            # is decided. Every refused item is named, no other switch.
+            # they move scores, which makes a different scoring candidate. ``vital`` runs with hold
+            # since T-30 was decided (contiguous-run loop rule): its scores are never fused and
+            # never name the hold key (``hold.top_hit``). Every refused item is named.
             refused = [
                 f"{n}={v!r}"
                 for n in _TRAJECTORY_SWITCHES
                 if _switch_on(n, v := getattr(cfg, n)) and (n, v) not in _HOLD_LIFTED
             ]
-            if VITAL in enabled:
-                refused.append(f"enabled={VITAL!r}")
             if judge is not None:
                 refused.append("a judge")
             if refused:

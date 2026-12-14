@@ -95,7 +95,7 @@ With `learn_flagged="hold"`:
 | `br_mode="score"` | runs | reports the blast radius; changes no score, threshold or decision |
 | `escalate`, no judge | runs | marks irreversible flagged calls; without a judge it changes no decision |
 | `sessions` (shadow) | runs | records and reports session flags and verdicts; blocks nothing |
-| `vital` detector | refused | until T-30 is decided (item 17) |
+| `vital` detector | allowed since decision 015 | T-30 decided on 2026-12-14 (item 17) |
 | a judge | refused | its allow would be learned as if it were a label (items 8, 9) |
 | `authority`, `provisional` | refused | they allow band-flagged calls (item 8) |
 | `br_mode="modulate"` | refused | net-negative as built (decision 010); no safe calibrator sample |

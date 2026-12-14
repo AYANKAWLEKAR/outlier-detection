@@ -862,11 +862,11 @@ def test_snapshot_restore_mid_run_matches_uninterrupted(hold_cal: str, tmp_path:
 # --- Hold mode and the trajectory features (docs/decisions/014-hold-with-trajectory.md) -----------
 # Hold mode runs with the three trajectory switches that change neither a decision nor what is
 # learned: ``br_mode="score"``, ``escalate`` (with no judge) and ``sessions`` (shadow). Every other
-# value of a trajectory switch that is not off, the ``vital`` detector and an injected judge
+# value of a trajectory switch that is not off and an injected judge
 # (``tests/core/test_engine_hold_trajectory.py``) are refused at start-up, each for the reason
 # decision 014 gives: a stage that can change a call's decision (what hold does with such a call
-# is not built), a switch that moves scores (a different scoring candidate), ``vital`` until T-30
-# is decided, and a judge (its allow is not a reviewer's label).
+# is not built), a switch that moves scores (a different scoring candidate), and a judge
+# (its allow is not a reviewer's label).
 
 #: The (switch, value) pairs hold mode runs with; equal to the engine's ``_HOLD_LIFTED``.
 HOLD_LIFTED: Final[frozenset[tuple[str, object]]] = frozenset(
@@ -924,14 +924,13 @@ def test_hold_refuses_a_refused_switch_next_to_the_lifted_ones(name: str, value:
         assert lifted not in str(err.value)
 
 
-def test_hold_refuses_the_vital_detector() -> None:
-    with pytest.raises(ValueError, match=r"learn_flagged='hold'.*vital"):
-        Engine(EngineConfig().replace(learn_flagged="hold"), enabled=ALL_DETECTORS | {"vital"})
-    with pytest.raises(ValueError, match=r"learn_flagged='hold'.*vital"):
-        Engine(
-            EngineConfig().replace(learn_flagged="hold", **dict(HOLD_LIFTED)),
-            enabled=ALL_DETECTORS | {"vital"},
-        )
+def test_hold_runs_with_the_vital_detector() -> None:
+    """T-30 decided (decision 015): ``vital`` is reported, never fused, and never the hold key."""
+    Engine(EngineConfig().replace(learn_flagged="hold"), enabled=ALL_DETECTORS | {"vital"})
+    Engine(
+        EngineConfig().replace(learn_flagged="hold", **dict(HOLD_LIFTED)),
+        enabled=ALL_DETECTORS | {"vital"},
+    )
 
 
 def test_hold_refusal_names_every_switch_that_is_on() -> None:

@@ -911,7 +911,6 @@ The engine refuses to start with `learn_flagged = "hold"` and any of the followi
 
 - `br_mode = "modulate"`, `gate`, `session_enforce`, `authority`, `provisional`: each can change the decision of a call, and what hold mode does with a call whose decision a trajectory stage changed is not built;
 - `flow_ledger`, `seq_age_discount`: each changes scores, so hold mode with one of them is a different scoring candidate;
-- the `vital` detector, until the user decides T-30 (decision 010);
 - a judge, passed to the constructor or assigned later: a judge's allow is not a reviewer's label (`tests/core/test_engine_hold_trajectory.py::test_hold_refuses_a_judge`).
 
 Three rules hold for any combination that is allowed now or later (decision 014: items 1 and 7, and the rule of its Context section that no trajectory signal grants learning):

@@ -89,6 +89,24 @@ def test_loop_fires_at_second_duplicate() -> None:  # F2 acceptance, T-08
     assert loop[3:] == [1.0, 1.0, 1.0]
 
 
+def test_loop_counts_only_the_contiguous_run() -> None:  # T-30, option (a)
+    """A task that re-issues the same call with other calls between is not a loop: an earlier
+    identical call is a near-duplicate (0.7), never the full score."""
+    raws: list[RawCall] = []
+    for i in range(4):
+        raws += [call(2 * i), call(2 * i + 1, {"q": f"other topic {i}"})]
+    loop = scores(run_session(engine(), raws), "__loop__")
+    assert loop[0::2] == [0.0, 0.7, 0.7, 0.7]
+    assert max(loop) < 1.0
+
+
+def test_a_broken_run_starts_over() -> None:  # T-30, option (a)
+    raws = [call(0), call(1), call(2, {"q": "something else"}), call(3), call(4), call(5)]
+    loop = scores(run_session(engine(), raws), "__loop__")
+    assert loop[:2] == [0.0, 0.7]
+    assert loop[3:] == [0.7, 0.7, 1.0]  # near-duplicate, run of one, run of two
+
+
 def test_retry_exemption_after_error() -> None:  # paper scenario F analogue
     raws = [read_call(0, error=True)] + [read_call(i, error=True) for i in range(1, 5)]
     loop = scores(run_session(engine(), raws), "__loop__")

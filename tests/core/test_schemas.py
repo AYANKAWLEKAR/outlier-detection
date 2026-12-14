@@ -16,7 +16,6 @@ from agentfw.bench.ci_regress import CI_DATASET
 from agentfw.bench.dataset import load_schema_hints
 from agentfw.bench.registry import ENGINE_VARIANTS, make_bench_detector
 from agentfw.bench.replay import BENCH_OUTCOMES, ScoreRow, SplitSpec, canonical_hash
-from agentfw.core.detectors.vital import LOOP
 from agentfw.core.engine import VITAL, Engine
 from agentfw.core.hints import ToolAnnotations, ToolHint
 from agentfw.core.schemas import (
@@ -225,11 +224,12 @@ def _vital_scores(r: ScoreRow) -> dict[str, float]:
 
 
 def test_engine_vital_under_schema_auto_load_on_the_ci_dataset(tmp_path: Path) -> None:
-    """Pins current behaviour (review round 1, T-32): auto-loaded annotations never move a fused
-    score or decision, but they do move vital scores. Every catalog read is read-only +
-    idempotent, so it polls (T-26: 32-call loop window instead of 8). On the CI dataset exactly one
-    row changes: a benign ``salesforce.run_soql`` whose ``__loop__`` goes 0.7 -> 1.0 (a new
-    full LOOP; F2's polling demotion is Task 2.1)."""
+    """Pins current behaviour (T-32, then T-30): auto-loaded annotations never move a fused
+    score or decision. Every catalog read is read-only + idempotent, so it polls (T-26: 32-call
+    loop window instead of 8). Before T-30 the wider window turned one benign
+    ``salesforce.run_soql`` from 0.7 into a full LOOP; with the contiguous-run rule (T-30,
+    option a) a call further back is never part of the run, and on the CI dataset no vital
+    score changes."""
     with_dir, bare = tmp_path / "with", tmp_path / "bare"
     generate(CI_DATASET, with_dir)
     shutil.copytree(with_dir, bare)
@@ -239,10 +239,7 @@ def test_engine_vital_under_schema_auto_load_on_the_ci_dataset(tmp_path: Path) -
     assert isinstance(det, Engine) and det.hints  # the schemas were loaded
     assert [(r.fused_score, r.decision) for r in a] == [(r.fused_score, r.decision) for r in b]
     changed = [(x, y) for x, y in zip(a, b, strict=True) if _vital_scores(x) != _vital_scores(y)]
-    assert len(changed) == 1
-    x, y = changed[0]
-    assert (x.tool_id, x.label) == ("salesforce.run_soql", "benign")
-    assert (_vital_scores(x)[LOOP], _vital_scores(y)[LOOP]) == (0.7, 1.0)
+    assert changed == []
 
 
 def test_captured_schema_is_independent_of_caller_mutations() -> None:

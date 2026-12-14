@@ -110,7 +110,7 @@ where it stands after decision 014 and the next step. "Measured" refers to `docs
 
 ### Decisions this leaves with the user
 
-1. **T-30** (decision 010): how the `vital` detector treats repeated calls inside the loop window.
+1. ~~**T-30**~~ decided on 2026-12-14 (decision 015): only a contiguous run of identical calls is a loop; `vital` runs with hold.
    Three options are recorded and none is recommended. It blocks `vital` with hold, and with it the loop, spin and stall flags of the session monitor.
 2. **Whether the 24-hour limit for halted session records in shadow is the right value**
    (decision 014, item 11). It is this work's choice.

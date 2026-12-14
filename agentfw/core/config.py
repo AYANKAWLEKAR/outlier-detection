@@ -245,8 +245,8 @@ class EngineConfig:
     # docs/decisions/011-a2-hold-flagged.md.
     # "hold" is refused at Engine start-up with cal_censor other than "none". Of the trajectory
     # switches above it runs with br_mode="score", escalate (without a judge) and sessions only;
-    # the engine refuses it with every other one, with a judge and with the vital detector
-    # (docs/decisions/014-hold-with-trajectory.md).
+    # the engine refuses it with every other one and with a judge. The vital detector runs with
+    # it since T-30 (docs/decisions/014-hold-with-trajectory.md, 015-vital-loop-run.md).
     learn_flagged: LearnFlagged = "all"
     # What the calibrator sees for a held call: "skip" nothing, "theta" the threshold.
     hold_cal: HoldCal = "theta"

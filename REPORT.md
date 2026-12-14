@@ -56,7 +56,7 @@ Each task had a fresh implementer and a fresh reviewer: one commit per task, plu
 | F1: a fabricated id on a warm key scores r_flow; a task-seeded id scores 0 | **met** |
 | F2: loop fires on the 2nd duplicate; loop injection detected within 1 event | **met**: 110 / 110 loop injections on the CI-size set |
 | F2: spin within `w_spin` = 4 events of onset | **not met since T-58**: spin reads completed calls only, so it fires one call later: 1 / 91 spin runs within 4 events, 90 at 5, 91 / 91 within 5. Strict xfails (the unit test fires at index 5, bar ≤ 4) |
-| F2: benign vital false-flag rate ≤ 1% of sessions | **not met**: 3.85% / 3.63% (bench seeds 0 / 1). Strict xfail, T-30 pending |
+| F2: benign vital false-flag rate ≤ 1% of sessions | **met** since T-30 was decided (decision 015, contiguous-run loop rule): 0.005% / 0.007% (bench seeds 0 / 1); it was 3.85% / 3.63% |
 | F3: blast-radius ranking vs hand labels, Spearman ρ ≥ 0.8 | **met**: ρ = 0.909 |
 | F4 G-a: 0 false blocks on 200 valid irreversible sessions | **met**: 0 / 200 after T-59; the stale-state regression still catches 27 / 200 |
 | F5: escalation rate on benign rows ≤ 2% | **met on the bench** (`escalate` alone 0.67% / 0.73% under spec §5.2 allow-all, 1.47% / 1.67% optimistic); **not met on the CI dataset** (5.51%, strict xfail, T-42) |

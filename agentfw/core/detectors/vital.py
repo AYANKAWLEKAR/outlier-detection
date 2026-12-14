@@ -11,12 +11,15 @@ response does not exist yet when a proxy scores it, so it is never read (T-58).
 Each call gets three scores, fields ``__loop__``, ``__spin__`` and ``__stall__``:
 
 * **Loop.** The window is the last ``vital_w_loop`` ring entries (``vital_w_loop_polling`` when
-  the tool's annotations declare it read-only and idempotent: polling is expected there). Exact
-  ``call_fp`` matches in the window score 0.7 for the first and 1.0 from the second on (T-08).
+  the tool's annotations declare it read-only and idempotent: polling is expected there). Only
+  the contiguous run counts (T-30, option a): the unbroken run of exact ``call_fp`` matches
+  ending at the previous call scores 0.7 at length one and 1.0 from length two on (T-08). A
+  task that re-issues the same call with other calls in between is not a loop.
   Retry exemption: when the most recent match errored, the call scores 0 while the run of
-  errored matches (most recent first) is at most ``vital_r_max``. With no exact match, a call
-  of the same tool whose arg-token Jaccard is >= ``vital_jaccard`` is a near-duplicate: 0.7,
-  or 0 when that call errored (a corrected retry).
+  errored matches (most recent first) is at most ``vital_r_max``. With no such run, a call
+  of the same tool anywhere in the window whose arg-token Jaccard is >= ``vital_jaccard`` (an
+  earlier identical call included) is a near-duplicate: 0.7, or 0 when that call errored (a
+  corrected retry).
 * **Spin.** Over the last ``vital_w_spin`` completed calls (0 while there are fewer): 1.0 when
   each has a fingerprinted response with ``delta_i < vital_spin_di`` and none errored; else 0.
   Like stall, it lags the call that completes the window by one call (T-58).
@@ -72,7 +75,12 @@ class VitalDetector:
         cfg = self._cfg
         w = cfg.vital_w_loop_polling if self._polling(e.tool_id) else cfg.vital_w_loop
         window = e.recent[-w:]
-        matches = [rc for rc in reversed(window) if rc.call_fp == e.call_fp]
+        # T-30 (a): only the unbroken run of identical calls ending at the previous call counts.
+        matches: list[RecentCall] = []
+        for rc in reversed(window):
+            if rc.call_fp != e.call_fp:
+                break
+            matches.append(rc)
         ev: dict[str, object] = {"window": w, "observed": len(matches), "exempt": False}
         if matches:
             run = 0
