@@ -180,13 +180,17 @@ buy, and none is started.
 - Both protocols reported together under their fixed labels; one seed supports no default.
 - No real Stripe, Salesforce, Slack or LLM calls and no credentials.
 
-### 3.4 Questions for the user before a design
+### 3.4 Design questions: answered by the user on 2026-12-14
 
-1. Does "the combined protocols" mean the combined engine (hold mode with trajectory switches)
-   measured under the two existing protocols, or also a new protocol between them (3.2, point 6)?
-2. Which of 3.2 comes first? The cheapest order that keeps old numbers comparable is 1, then 2,
-   then 3 at a freeze.
-3. May a new dataset change the generator's defaults (and so SW1's bytes for new seeds), or must
-   SW1 stay reproducible byte for byte beside it?
-4. Is T-30 decided first, so that `vital` can be part of the combined engine the benchmark is
-   designed for?
+Recorded in `docs/decisions/016-combined-benchmark-scope.md`.
+
+1. **"The combined protocols" means the combined engine** (hold mode with the trajectory
+   switches), measured under the two existing protocols. A protocol between them (3.2, point 6)
+   is not part of this work.
+2. **Order: 3.2 point 1, then point 2, then point 3 at a freeze.** Declared tool kinds first, then
+   one benchmark for the combined engine, then fresh seeds once a candidate and its evaluation
+   protocol are frozen. Points 4 to 7 are not scheduled.
+3. **The SW1 generator is maintained as it is.** SW1 stays reproducible byte for byte; the new
+   benchmark is a separate configuration beside it and changes no generator default.
+4. **T-30 is decided** (decision 015): `vital` runs with hold and can be part of the combined
+   engine the benchmark is designed for.
