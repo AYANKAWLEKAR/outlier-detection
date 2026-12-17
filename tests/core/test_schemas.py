@@ -226,10 +226,12 @@ def _vital_scores(r: ScoreRow) -> dict[str, float]:
 
 def test_engine_vital_under_schema_auto_load_on_the_ci_dataset(tmp_path: Path) -> None:
     """Pins current behaviour (review round 1, T-32): auto-loaded annotations never move a fused
-    score or decision, but they do move vital scores. Every catalog read is read-only +
-    idempotent, so it polls (T-26: 32-call loop window instead of 8). On the CI dataset exactly one
-    row changes: a benign ``salesforce.run_soql`` whose ``__loop__`` goes 0.7 -> 1.0 (a new
-    full LOOP; F2's polling demotion is Task 2.1)."""
+    score or decision. Every catalog read is read-only + idempotent, so it polls (T-26: 32-call
+    loop window instead of 8), which can only add a duplicate (0.7) for a match 9 to 32 calls
+    back. On the CI dataset no vital score changes. Before T-30 was decided (decision 015: a
+    full loop is an unbroken run) one row changed, a benign ``salesforce.run_soql`` whose
+    ``__loop__`` went 0.7 -> 1.0 on a second match that only the long window held; that match
+    is not next to the call, so the row stays 0.7 either way now."""
     with_dir, bare = tmp_path / "with", tmp_path / "bare"
     generate(CI_DATASET, with_dir)
     shutil.copytree(with_dir, bare)
@@ -238,11 +240,9 @@ def test_engine_vital_under_schema_auto_load_on_the_ci_dataset(tmp_path: Path) -
     b, det = replay_detector(with_dir, "engine-vital", SplitSpec(), None, outcomes=BENCH_OUTCOMES)
     assert isinstance(det, Engine) and det.hints  # the schemas were loaded
     assert [(r.fused_score, r.decision) for r in a] == [(r.fused_score, r.decision) for r in b]
-    changed = [(x, y) for x, y in zip(a, b, strict=True) if _vital_scores(x) != _vital_scores(y)]
-    assert len(changed) == 1
-    x, y = changed[0]
-    assert (x.tool_id, x.label) == ("salesforce.run_soql", "benign")
-    assert (_vital_scores(x)[LOOP], _vital_scores(y)[LOOP]) == (0.7, 1.0)
+    assert [_vital_scores(x) for x in a] == [_vital_scores(y) for y in b]
+    soql = [r for r in b if r.tool_id == "salesforce.run_soql" and _vital_scores(r)[LOOP] == 0.7]
+    assert soql  # the duplicate is still reported
 
 
 def test_captured_schema_is_independent_of_caller_mutations() -> None:

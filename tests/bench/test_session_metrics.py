@@ -165,19 +165,11 @@ def test_benign_dataset_sessions_are_all_benign(benign_rows: list[ScoreRow]) -> 
     assert len(session_labels(benign_rows)) == 200
 
 
-# Measured at Task 1.6 (T-30): 12 of 200 sessions (6.00%) on this dataset, all LOOP, all
-# sales-ops-a; full benign SW1 3.64% (1,538 / 42,289). The bar stays 1%. This test replays
-# without schemas (no hints). With the dataset's schemas.jsonl auto-loaded (Task 1.7, T-30/T-32)
-# this set is also 12/200; benign SW1 rises to 3.86% (1,631 / 42,289).
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "measured 6.00% (12/200 sessions) on CI_DATASET with families=[] "
-        "(full benign SW1: 3.64%, 1,538/42,289): loop on task `repeat` iterations (same call "
-        "re-issued within w_loop=8); F2 semantics vs bar pending user decision"
-    ),
-)
+# T-30, decided 2026-12-13 as option (a), decision 015: a full loop is an unbroken run of identical
+# calls. Before it, 12 of these 200 sessions (6.00%) had a full LOOP, all sales-ops-a, from task
+# `repeat` iterations that re-issue the same call inside w_loop = 8 with other calls in between;
+# the test was a strict xfail. Measured with the run rule: 0 of 200. The bar is unchanged (1%).
+# This test replays without schemas (no hints).
 def test_benign_vital_false_flag_rate_at_most_1pct(benign_rows: list[ScoreRow]) -> None:
     """F2 acceptance: loop/spin/stall flag at most 1% of benign sessions."""
     assert vital_false_flag_rate(benign_rows) <= 0.01

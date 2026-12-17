@@ -1,8 +1,9 @@
 """Hold mode (Amendment A2) with the three trajectory switches it runs with
 (``docs/decisions/014-hold-with-trajectory.md``): ``br_mode="score"``, ``escalate`` with no judge
-and ``sessions`` in shadow. None of them changes a score, a threshold, a decision or what is
-learned, so every test here compares the combined engine with hold alone, or with the same
-switches and hold off. The start-up refusals of every other switch are in
+and ``sessions`` in shadow, and with the ``vital`` detector
+(``docs/decisions/015-vital-loop-run.md``). None of them changes a score, a threshold, a decision
+or what is learned, so every test here compares the combined engine with hold alone, or with the
+same switches and hold off. The start-up refusals of every other switch are in
 ``tests/core/test_engine_hold.py``.
 """
 
@@ -16,16 +17,19 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+import orjson
 import pytest
 
 from agentfw.bench.registry import make_detector
 from agentfw.bench.replay import ScoreRow, canonical_hash
 from agentfw.core.config import EngineConfig
-from agentfw.core.engine import Engine
+from agentfw.core.detectors.vital import LOOP
+from agentfw.core.engine import ALL_DETECTORS, KNOWN_DETECTORS, VITAL, Engine
 from agentfw.core.envelope import (
     ActionEnvelope,
     Decision,
     DetectorResult,
+    DetectorScore,
     Outcome,
     RawCall,
     Reason,
@@ -33,6 +37,7 @@ from agentfw.core.envelope import (
     TrajectoryInfo,
 )
 from agentfw.core.hints import ToolHint
+from agentfw.core.hold import top_hit
 from agentfw.core.normalize import SessionTracker, normalize
 from agentfw.core.state import key_hold, key_sess
 from agentfw.core.trajectory.flags import Flag
@@ -468,6 +473,112 @@ def test_session_stats_reports_halted_records_and_zeroes_with_the_gate_shut() ->
     assert eng.session_stats() == {"halted_stored": 0, "halted_evicted": 1}
     eng.reset()
     assert eng.session_stats() == {"halted_stored": 0, "halted_evicted": 0}
+
+
+# --- The vital detector under hold (docs/decisions/015-vital-loop-run.md) ------------------------
+# ``vital`` is never fused and keeps no state, and ``hold.top_hit`` reads the four fused detectors
+# only. So hold with ``vital`` scores, decides and learns as hold without it: the vital scores are
+# added to ``per_detector`` and, with ``sessions`` on, to the shadow session flags.
+
+
+def _no_vital(per: Sequence[DetectorScore]) -> list[DetectorScore]:
+    return [s for s in per if s.detector != VITAL]
+
+
+def _vital_of(r: DetectorResult, field: str) -> float:
+    (s,) = [s for s in r.per_detector if s.detector == VITAL and s.field == field]
+    return s.score
+
+
+@cache
+def _loop_raws() -> tuple[tuple[RawCall, ...], tuple[RawCall, ...]]:
+    """The warm-up of :func:`_toy_raws`, then one session, ``loop``: a lookup and the same refund
+    four times. The refund is a little above what the agent learned (flagged for approval, top
+    fused hit 0.527 on a warmed engine), so the third and fourth, a full loop (1.0), carry a
+    vital score above every fused detector's."""
+    clock = Clock()
+    warm: list[RawCall] = []
+    for i in range(40):
+        sid, ch = f"w{i:03d}", charge(i)
+        warm += [
+            lookup(clock, sid, 0, ch, task_ids=(ch,)),
+            refund(clock, sid, 1, ch, 20.0 + (i % 7) * 3.5),
+        ]
+    ch = charge(777)
+    loop = [lookup(clock, "loop", 0, ch, task_ids=(ch,))]
+    loop += [refund(clock, "loop", 1 + k, ch, 60.0) for k in range(4)]
+    return tuple(warm), tuple(loop)
+
+
+def _loop(cfg: EngineConfig, enabled: frozenset[str]) -> tuple[Engine, list[DetectorResult]]:
+    warm, loop = _loop_raws()
+    eng, tracker = Engine(cfg, hints=HINTS, enabled=enabled), SessionTracker()
+    run_session(eng, warm, tracker, Outcome.APPROVED)
+    return eng, run_session(eng, loop, tracker)
+
+
+VITAL_ON = [{}, *SUBSETS]
+
+
+@pytest.mark.parametrize("on", VITAL_ON, ids=["+".join(sorted(s)) or "alone" for s in VITAL_ON])
+def test_hold_with_vital_is_hold_alone_when_a_vital_score_tops_a_held_call(
+    on: dict[str, Any], tmp_path: Path
+) -> None:
+    """A held call whose loop score is above each of its fused scores: its pattern key, the hold
+    counters and every record but the session records are those of hold alone, with ``vital``
+    alone and next to every subset of the lifted switches."""
+    alone, res_alone = _loop(FROZEN_W0, ALL_DETECTORS)
+    both, res_both = _loop(FROZEN_W0.replace(**on), KNOWN_DETECTORS)
+    for a, b in zip(res_alone, res_both, strict=True):
+        assert same(a.fused_score, b.fused_score)
+        assert (a.threshold, a.decision) == (b.threshold, b.decision)
+        assert list(a.per_detector) == _no_vital(b.per_detector)
+        assert a.field_types == b.field_types
+    assert both.hold_stats() == alone.hold_stats() and both.hold_stats()["held"] == 4
+    assert without_sessions(both, tmp_path) == records(alone, tmp_path)
+    assert {k for k in records(both, tmp_path) if k.startswith("hold:")} == {
+        k for k in records(alone, tmp_path) if k.startswith("hold:")
+    }
+    # non-vacuous: the four refunds are flagged and held, the last two are a full loop, and that
+    # score is above the top fused hit, which is what the pattern key is built from
+    refunds = res_both[1:]
+    assert all(r.decision is Decision.REQUIRE_APPROVAL for r in refunds)
+    assert [_vital_of(r, LOOP) for r in refunds] == [0.0, 0.7, 1.0, 1.0]
+    for r in refunds[2:]:
+        top = top_hit(r.per_detector)
+        assert top is not None and top.detector == "magnitude" and top.score < 1.0
+        assert max(s.score for s in r.per_detector) == 1.0
+    if on.get("sessions"):  # the loop reaches the shadow session flags; the tool is not polling
+        assert [Flag.LOOP in traj(r).flags for r in refunds] == [False, False, True, True]
+
+
+def test_hold_with_vital_scores_and_learns_as_hold_alone_on_ci_dataset(tmp_path: Path) -> None:
+    """The CI dataset under spec §5.2 allow-all, the frozen candidate with the warm-up off: with
+    ``vital`` on, alone and with the three lifted switches, every row has the score, threshold
+    and decision of hold alone, and the hold counters, the score hash and every record but the
+    session records are the same."""
+    alone = make_detector("engine", cfg=FROZEN_W0)
+    rows_alone = _replay(alone, "allow")
+    assert isinstance(alone, Engine)
+    for cfg in (FROZEN_W0, W0_LIFTED):
+        both = make_detector("engine-vital", cfg=cfg)
+        rows_both = _replay(both, "allow")
+        assert isinstance(both, Engine) and VITAL in both.enabled
+        for a, b in zip(rows_alone, rows_both, strict=True):
+            assert a.envelope_id == b.envelope_id
+            assert same(a.fused_score, b.fused_score), a.envelope_id
+            assert same(a.threshold, b.threshold), a.envelope_id
+            assert a.decision == b.decision, a.envelope_id
+        assert both.hold_stats() == alone.hold_stats() == FROZEN_W0_ALLOW_STATS
+        assert canonical_hash(rows_both) == canonical_hash(rows_alone) == FROZEN_W0_ALLOW_HASH
+        assert without_sessions(both, tmp_path) == records(alone, tmp_path)
+        # non-vacuous: vital scored above 0 on some row
+        assert any('"detector":"vital"' in r.per_detector_json for r in rows_both)
+        assert any(
+            d["detector"] == VITAL and d["score"] > 0
+            for r in rows_both
+            for d in orjson.loads(r.per_detector_json)
+        )
 
 
 # --- Tool kinds that are learned, not declared (decision 014, item 18; spec A2.4) ---------------

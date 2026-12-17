@@ -11,12 +11,17 @@ response does not exist yet when a proxy scores it, so it is never read (T-58).
 Each call gets three scores, fields ``__loop__``, ``__spin__`` and ``__stall__``:
 
 * **Loop.** The window is the last ``vital_w_loop`` ring entries (``vital_w_loop_polling`` when
-  the tool's annotations declare it read-only and idempotent: polling is expected there). Exact
-  ``call_fp`` matches in the window score 0.7 for the first and 1.0 from the second on (T-08).
-  Retry exemption: when the most recent match errored, the call scores 0 while the run of
-  errored matches (most recent first) is at most ``vital_r_max``. With no exact match, a call
-  of the same tool whose arg-token Jaccard is >= ``vital_jaccard`` is a near-duplicate: 0.7,
-  or 0 when that call errored (a corrected retry).
+  the tool's annotations declare it read-only and idempotent: polling is expected there). An
+  exact ``call_fp`` match anywhere in the window scores 0.7. The score is 1.0 only for an
+  unbroken run: the two calls right before this one are both exact matches, so the third
+  identical call in a row is the first full loop (T-08 as amended by T-30, decision 015). A task
+  that iterates a cycle of calls repeats each of them with the others in between, which is a
+  duplicate (0.7) and never a full loop; so is a loop that alternates two or more calls, which
+  this rule does not see as one. Retry exemption: when the most recent match errored, the call
+  scores 0 while the run of errored matches (most recent first, over every match in the window)
+  is at most ``vital_r_max``. With no exact match, a call of the same tool whose arg-token
+  Jaccard is >= ``vital_jaccard`` is a near-duplicate: 0.7, or 0 when that call errored (a
+  corrected retry).
 * **Spin.** Over the last ``vital_w_spin`` completed calls (0 while there are fewer): 1.0 when
   each has a fingerprinted response with ``delta_i < vital_spin_di`` and none errored; else 0.
   Like stall, it lags the call that completes the window by one call (T-58).
@@ -43,6 +48,7 @@ __all__ = ["LOOP", "NAME", "SPIN", "STALL", "VitalDetector"]
 NAME = "vital"
 LOOP, SPIN, STALL = "__loop__", "__spin__", "__stall__"
 _DUP_FIRST = 0.7
+_FULL_RUN = 2  # exact matches right before the call that make it a full loop (T-30)
 
 
 def _jaccard(a: frozenset[int], b: frozenset[int]) -> float:
@@ -73,7 +79,19 @@ class VitalDetector:
         w = cfg.vital_w_loop_polling if self._polling(e.tool_id) else cfg.vital_w_loop
         window = e.recent[-w:]
         matches = [rc for rc in reversed(window) if rc.call_fp == e.call_fp]
-        ev: dict[str, object] = {"window": w, "observed": len(matches), "exempt": False}
+        # T-30 (a): the matches right before this call with nothing in between. Only this run
+        # makes a full loop; ``observed`` stays the count of matches anywhere in the window.
+        unbroken = 0
+        for rc in reversed(window):
+            if rc.call_fp != e.call_fp:
+                break
+            unbroken += 1
+        ev: dict[str, object] = {
+            "window": w,
+            "observed": len(matches),
+            "run": unbroken,
+            "exempt": False,
+        }
         if matches:
             run = 0
             for rc in matches:
@@ -83,7 +101,7 @@ class VitalDetector:
             if 0 < run <= cfg.vital_r_max:
                 ev["exempt"] = True
                 return 0.0, ev
-            return (_DUP_FIRST if len(matches) == 1 else 1.0), ev
+            return (1.0 if unbroken >= _FULL_RUN else _DUP_FIRST), ev
         toks = arg_tokens(e.flat_args) if e.arg_tokens is None else e.arg_tokens
         best: RecentCall | None = None
         best_j = 0.0

@@ -862,11 +862,12 @@ def test_snapshot_restore_mid_run_matches_uninterrupted(hold_cal: str, tmp_path:
 # --- Hold mode and the trajectory features (docs/decisions/014-hold-with-trajectory.md) -----------
 # Hold mode runs with the three trajectory switches that change neither a decision nor what is
 # learned: ``br_mode="score"``, ``escalate`` (with no judge) and ``sessions`` (shadow). Every other
-# value of a trajectory switch that is not off, the ``vital`` detector and an injected judge
+# value of a trajectory switch that is not off and an injected judge
 # (``tests/core/test_engine_hold_trajectory.py``) are refused at start-up, each for the reason
 # decision 014 gives: a stage that can change a call's decision (what hold does with such a call
-# is not built), a switch that moves scores (a different scoring candidate), ``vital`` until T-30
-# is decided, and a judge (its allow is not a reviewer's label).
+# is not built), a switch that moves scores (a different scoring candidate), and a judge (its
+# allow is not a reviewer's label). The ``vital`` detector was refused until T-30 was decided and
+# runs with hold since (``docs/decisions/015-vital-loop-run.md``).
 
 #: The (switch, value) pairs hold mode runs with; equal to the engine's ``_HOLD_LIFTED``.
 HOLD_LIFTED: Final[frozenset[tuple[str, object]]] = frozenset(
@@ -924,14 +925,18 @@ def test_hold_refuses_a_refused_switch_next_to_the_lifted_ones(name: str, value:
         assert lifted not in str(err.value)
 
 
-def test_hold_refuses_the_vital_detector() -> None:
-    with pytest.raises(ValueError, match=r"learn_flagged='hold'.*vital"):
-        Engine(EngineConfig().replace(learn_flagged="hold"), enabled=ALL_DETECTORS | {"vital"})
-    with pytest.raises(ValueError, match=r"learn_flagged='hold'.*vital"):
-        Engine(
-            EngineConfig().replace(learn_flagged="hold", **dict(HOLD_LIFTED)),
-            enabled=ALL_DETECTORS | {"vital"},
-        )
+def test_hold_runs_with_the_vital_detector() -> None:
+    """Decision 015: ``vital`` is not a refused item, alone or next to the lifted switches. A
+    refused switch next to it still refuses the configuration, and the message does not name
+    ``vital``. What the combination scores and learns is in
+    ``tests/core/test_engine_hold_trajectory.py``."""
+    with_vital = ALL_DETECTORS | {"vital"}
+    hold = EngineConfig().replace(learn_flagged="hold")
+    Engine(hold, enabled=with_vital)
+    Engine(hold.replace(**dict(HOLD_LIFTED)), enabled=with_vital)
+    with pytest.raises(ValueError, match=r"learn_flagged='hold'.*\bgate\b") as err:
+        Engine(hold.replace(gate=True), enabled=with_vital)
+    assert "vital" not in str(err.value)
 
 
 def test_hold_refusal_names_every_switch_that_is_on() -> None:
@@ -980,8 +985,9 @@ def test_every_switch_of_the_config_is_trajectory_or_listed_as_not() -> None:
     switch other than off (``True`` for a bool, every other mode of a mode field) is listed here as
     lifted (:data:`HOLD_LIFTED`, the engine's ``_HOLD_LIFTED``) or refused (:data:`HOLD_REFUSED`),
     never both, and the engine agrees: a lifted pair builds under hold, a refused one raises. So a
-    switch or a mode value added later fails here until it is classified. ``vital``, which the
-    engine refuses by name, is the only detector beyond the v1 four. A switch of another kind (a
+    switch or a mode value added later fails here until it is classified. ``vital``, which runs
+    with hold (decision 015), is the only detector beyond the v1 four, so a detector added later
+    fails here until it is decided too. A switch of another kind (a
     count or a rate where 0 is off) is not seen here: every trajectory switch so far is a bool or
     a mode."""
     import dataclasses

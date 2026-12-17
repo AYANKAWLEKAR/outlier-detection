@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 from pathlib import Path
 from typing import Any
 
@@ -99,6 +100,70 @@ def test_retry_exemption_ends_at_a_successful_duplicate() -> None:
     raws = [read_call(0, error=True), read_call(1), read_call(2)]
     loop = scores(run_session(engine(), raws), "__loop__")
     assert loop == [0.0, 0.0, 1.0]  # the retry is exempt; its success is the latest match
+
+
+# T-30, option (a) (decision 015): a full loop is an unbroken run. The call scores 1.0 only when
+# the two calls right before it are exact matches; a match anywhere else in the window is 0.7.
+OTHER = {"q": "closed tickets", "limit": 10}
+THIRD = {"q": "pending tickets", "limit": 10}
+
+
+def test_a_full_loop_needs_an_unbroken_run() -> None:
+    raws = [call(i) if i % 2 == 0 else call(i, OTHER) for i in range(8)]  # A B A B A B A B
+    loop = scores(run_session(engine(), raws), "__loop__")
+    assert loop == [0.0, 0.0, 0.7, 0.7, 0.7, 0.7, 0.7, 0.7]
+
+
+def test_a_task_that_repeats_a_cycle_of_calls_is_never_a_full_loop() -> None:
+    cycle = [None, OTHER, THIRD]  # the benign shape of T-30: the same three calls, iterated
+    raws = [call(i, cycle[i % 3]) for i in range(12)]
+    loop = scores(run_session(engine(), raws), "__loop__")
+    assert loop[:3] == [0.0, 0.0, 0.0]
+    assert loop[3:] == [0.7] * 9
+
+
+def test_one_other_call_breaks_the_run_and_two_more_matches_rebuild_it() -> None:
+    raws = [call(0), call(1), call(2, OTHER), call(3), call(4), call(5)]  # A A B A A A
+    loop = scores(run_session(engine(), raws), "__loop__")
+    assert loop == [0.0, 0.7, 0.0, 0.7, 0.7, 1.0]
+
+
+def test_the_run_is_counted_inside_the_loop_window() -> None:
+    eng = engine(cfg=EngineConfig(vital_w_loop=1))
+    loop = scores(run_session(eng, [call(i) for i in range(4)]), "__loop__")
+    assert loop == [0.0, 0.7, 0.7, 0.7]  # a one-call window never holds a run of two
+
+
+def test_the_retry_exemption_reads_every_match_in_the_window() -> None:
+    # errored A, another call, errored A, then A: two errored matches, most recent first
+    raws = [read_call(0, error=True), call(1, OTHER), read_call(2, error=True), read_call(3)]
+    loop = scores(run_session(engine(), raws), "__loop__")
+    assert loop == [0.0, 0.0, 0.0, 0.0]
+
+
+def _old_loop(fps: list[int], w: int) -> list[float]:
+    """The rule before T-30 was decided, for calls that never error: any two matches in the
+    window are a full loop."""
+    out = []
+    for i, fp in enumerate(fps):
+        n = sum(1 for prev in fps[max(0, i - w) : i] if prev == fp)
+        out.append(0.0 if n == 0 else 0.7 if n == 1 else 1.0)
+    return out
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_the_run_rule_only_lowers_a_full_loop_to_a_duplicate(seed: int) -> None:
+    """Against the rule it replaced: equal everywhere, except that a full loop without an
+    unbroken run of two matches is now 0.7. Nothing is raised, nothing else is lowered."""
+    rng = random.Random(seed)
+    kinds = [rng.randrange(3) for _ in range(40)]
+    args = [{"q": f"topic number {k} about something else {k}", "limit": 10 + k} for k in kinds]
+    got = scores(run_session(engine(), [call(i, a) for i, a in enumerate(args)]), "__loop__")
+    old = _old_loop(kinds, EngineConfig().vital_w_loop)
+    assert old.count(1.0) > 0
+    for i, (g, o) in enumerate(zip(got, old, strict=True)):
+        unbroken = i >= 2 and kinds[i - 1] == kinds[i] == kinds[i - 2]
+        assert g == (o if o < 1.0 or unbroken else 0.7), (seed, i, g, o)
 
 
 def test_near_duplicate_scores_0_7() -> None:

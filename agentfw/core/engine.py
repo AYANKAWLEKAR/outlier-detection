@@ -57,15 +57,19 @@ agent's own threshold and "flagged" means what it means with every switch off. E
 is refused at start-up, each refused item named in the error: ``br_mode="modulate"``, ``gate``,
 ``session_enforce``, ``authority`` and ``provisional`` (each can change a call's decision, and
 what hold does with such a call is not built), ``flow_ledger`` and ``seq_age_discount`` (they
-move scores, so hold with one of them is a different scoring candidate), the ``vital`` detector
-(open decision T-30), and an injected judge, whether passed to the constructor or assigned to
-``Engine.judge`` later (``None`` is always accepted). A configuration with one lifted and one
-refused switch is refused. With ``sessions`` on, a held call is recorded in its session's flag
-window, call count, verdict and fused mass like every executed call: the session book records
-the call before the hold branch returns. Nothing flows the other way: no trajectory signal (a
-blast radius, an escalation, a session's density, verdict or mass) ever grants, speeds up or
-releases learning. The hold branch of ``update`` reads the call's pattern key, its session and
-timestamp and the calibrator's sample count, as it does with every switch off.
+move scores, so hold with one of them is a different scoring candidate), and an injected judge,
+whether passed to the constructor or assigned to ``Engine.judge`` later (``None`` is always
+accepted). A configuration with one lifted and one refused switch is refused. The ``vital``
+detector runs with hold too (``docs/decisions/015-vital-loop-run.md``; it was refused until
+T-30 was decided): its scores are never fused and keep no state, and the pattern key and the
+counted path of a held call are read from the four fused detectors only (``hold.top_hit``), so
+hold with ``vital`` scores, decides and learns as hold without it. With ``sessions`` on, a
+held call is recorded in its session's flag window, call count, verdict and fused mass like
+every executed call: the session book records the call before the hold branch returns.
+Nothing flows the other way: no trajectory signal (a blast radius, an escalation, a session's
+density, verdict or mass, a vital score) ever grants, speeds up or releases learning. The hold
+branch of ``update`` reads the call's pattern key, its session and timestamp and the
+calibrator's sample count, as it does with every switch off.
 
 A call that is learned (outcome ``ALLOWED`` or ``APPROVED``, and not held under Amendment A2:
 the "as below" of the paragraphs above), in order:
@@ -259,8 +263,9 @@ _TRAJECTORY_SWITCHES = (
 )
 #: The (switch, value) pairs hold mode (``learn_flagged="hold"``) runs with: none of them changes
 #: a score, a threshold, a decision or what is learned. Every other value of a trajectory switch
-#: that is not off is refused at start-up, like the ``vital`` detector and an injected judge
-#: (``docs/decisions/014-hold-with-trajectory.md``).
+#: that is not off is refused at start-up, like an injected judge
+#: (``docs/decisions/014-hold-with-trajectory.md``). The ``vital`` detector is not a switch and
+#: runs with hold (``docs/decisions/015-vital-loop-run.md``).
 _HOLD_LIFTED: frozenset[tuple[str, object]] = frozenset(
     {("br_mode", "score"), ("escalate", True), ("sessions", True)}
 )
@@ -387,15 +392,14 @@ class Engine:
             # that can change the decision (a modulated θ, a gate block, a provisional allow, a
             # ceiling, a session block, a judge's tie-break) is refused because what hold does
             # with such a call is not built; ``flow_ledger`` and ``seq_age_discount`` because
-            # they move scores, which makes a different scoring candidate; ``vital`` until T-30
-            # is decided. Every refused item is named, no other switch.
+            # they move scores, which makes a different scoring candidate. Every refused item
+            # is named, no other switch. ``vital`` is not refused (decision 015): it is never
+            # fused, keeps no state, and ``hold.top_hit`` does not read its scores.
             refused = [
                 f"{n}={v!r}"
                 for n in _TRAJECTORY_SWITCHES
                 if _switch_on(n, v := getattr(cfg, n)) and (n, v) not in _HOLD_LIFTED
             ]
-            if VITAL in enabled:
-                refused.append(f"enabled={VITAL!r}")
             if judge is not None:
                 refused.append("a judge")
             if refused:

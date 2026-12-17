@@ -131,7 +131,9 @@ class EngineConfig:
     # Vital signs (F2, Task 1.5; opt-in through ``Engine(enabled=...)``, never fused: T-07).
     # Loop: exact ``call_fp`` matches in the last ``vital_w_loop`` calls (``vital_w_loop_polling``
     # for read-only + idempotent tools), retries of an errored call exempt up to ``vital_r_max``;
-    # an arg-token Jaccard >= ``vital_jaccard`` is a near-duplicate. Spin: ``vital_w_spin``
+    # a full loop is an unbroken run, the two calls right before this one both matching (T-30,
+    # docs/decisions/015-vital-loop-run.md), any other match is a duplicate; an arg-token
+    # Jaccard >= ``vital_jaccard`` is a near-duplicate. Spin: ``vital_w_spin``
     # completed calls with ``delta_i < vital_spin_di`` (T-58). Stall: ``vital_w_stall`` completed
     # calls without a new artifact, or reads with ``delta_i < vital_stall_di``.
     vital_w_loop: int = 8
@@ -245,8 +247,9 @@ class EngineConfig:
     # docs/decisions/011-a2-hold-flagged.md.
     # "hold" is refused at Engine start-up with cal_censor other than "none". Of the trajectory
     # switches above it runs with br_mode="score", escalate (without a judge) and sessions only;
-    # the engine refuses it with every other one, with a judge and with the vital detector
-    # (docs/decisions/014-hold-with-trajectory.md).
+    # the engine refuses it with every other one and with a judge
+    # (docs/decisions/014-hold-with-trajectory.md). The vital detector runs with it
+    # (docs/decisions/015-vital-loop-run.md).
     learn_flagged: LearnFlagged = "all"
     # What the calibrator sees for a held call: "skip" nothing, "theta" the threshold.
     hold_cal: HoldCal = "theta"
