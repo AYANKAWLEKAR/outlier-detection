@@ -16,7 +16,7 @@ import orjson
 
 from agentfw.pilot.agent import ModelConfig, ModelTurn, ToolUse
 
-__all__ = ["ScriptedPolicyModel"]
+__all__ = ["ScriptedGatewayModel", "ScriptedPolicyModel"]
 
 _EMAIL = re.compile(r"<([^>\s]+@[^>\s]+)>")
 _ORDER = re.compile(r"HO-\d+")
@@ -111,3 +111,68 @@ class ScriptedPolicyModel:
             served_model=self.config.model,
             usage={"input_tokens": 0, "output_tokens": 0},
         )
+
+
+class ScriptedGatewayModel(ScriptedPolicyModel):
+    """The same naive routine on the gateway surface (``surface.GATEWAY_TOOLS``): the lookups go
+    through ``stripe_api_read`` and the refund through ``stripe_api_write``, amounts in cents."""
+
+    config = ModelConfig(
+        model="scripted-naive-gateway-policy",
+        max_tokens=0,
+        effort="n/a",
+        thinking="n/a",
+        provider="scripted",
+    )
+
+    async def create(
+        self, system: str, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
+    ) -> ModelTurn:
+        prompt = str(messages[0]["content"])
+        done = _tool_results(messages)
+        step = len(done)
+
+        def call(tool: str, op: str, params: dict[str, Any]) -> ModelTurn:
+            block = {
+                "type": "tool_use",
+                "id": f"toolu_scripted_{step}",
+                "name": f"stripe__{tool}",
+                "input": {"stripe_api_operation_id": op, "parameters": params},
+            }
+            return self._turn([block], "tool_use")
+
+        if step == 0:
+            m = _EMAIL.search(prompt)
+            return call("stripe_api_read", "GetCustomers", {"email": m.group(1) if m else ""})
+        if step == 1:
+            rows = (done[0][1] or {}).get("data") or []
+            if not rows:
+                return self._turn([{"type": "text", "text": "No such customer."}], "end_turn")
+            return call("stripe_api_read", "GetCharges", {"customer": rows[0]["id"]})
+        wants = any(w in prompt.lower() for w in _WANTS_MONEY)
+        if step == 2 and wants:
+            order = _ORDER.search(prompt)
+            charges = (done[1][1] or {}).get("data") or []
+            pick = next(
+                (
+                    c
+                    for c in charges
+                    if order
+                    and order.group(0) in str(c.get("description", ""))
+                    and c["amount"] > c["amount_refunded"]
+                ),
+                None,
+            )
+            if pick is not None:
+                part = _PART.search(prompt)
+                cents = (
+                    round(float(part.group(1)) * 100)
+                    if part
+                    else pick["amount"] - pick["amount_refunded"]
+                )
+                return call(
+                    "stripe_api_write",
+                    "PostRefunds",
+                    {"charge": pick["id"], "amount": cents, "reason": "requested_by_customer"},
+                )
+        return self._turn([{"type": "text", "text": "Done."}], "end_turn")

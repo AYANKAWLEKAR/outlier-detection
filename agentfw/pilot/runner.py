@@ -11,8 +11,10 @@ Rules the collector keeps:
   ``episode.json`` on resume is recorded as interrupted and left as it is.
 * **No judgement.** The collector never loads a task's oracle; scoring happens afterwards in
   ``evaluate``, from the two snapshots.
-* **Shadow only.** One default-configuration engine observes the whole run (one agent identity,
-  episodes as sessions). Its verdicts go to ``firewall/verdicts.jsonl``; every call is forwarded.
+* **Shadow only.** One engine observes the whole run (one agent identity, episodes as sessions):
+  the default configuration, or the profile the run names (``RunConfig.firewall_profile``). Its
+  verdicts go to ``firewall/verdicts.jsonl`` and, for each call, the hold route it took to
+  ``firewall/hold.jsonl``; every call is forwarded.
 * A problem with the apparatus (seeding, snapshots, the backend, the model provider, missing or
   inconsistent records) is listed under the episode's ``collection_defects``. What the agent
   did, right or wrong, is not a defect and is not listed there.
@@ -26,7 +28,8 @@ import logging
 import os
 import secrets
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -34,11 +37,17 @@ from typing import Any
 import orjson
 
 from agentfw.bench.protocol import Detector
-from agentfw.core.config import EngineConfig
-from agentfw.core.engine import Engine
-from agentfw.core.envelope import ActionEnvelope, DetectorResult, Outcome
 from agentfw.pilot import PILOT_VERSION
 from agentfw.pilot.agent import EpisodeResult, ModelClient, run_episode
+from agentfw.pilot.firewall import (
+    HOLD_LOG,
+    ObservedEngine,
+    Profile,
+    build_engine,
+    describe_engine,
+    hints_from_tools,
+)
+from agentfw.pilot.surface import BuiltinSurface, EpisodeTools, ToolSurface
 from agentfw.pilot.tasks import SYSTEM_PROMPT, Split, Task, load_tasks, split_digest
 from agentfw.pilot.tools import SERVER, TOOL_SPECS, EventLog, PilotTools, surface_digest, wall_ms
 from agentfw.pilot.world import StripeWorld
@@ -61,6 +70,7 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 AGENT_ID = "pilot-support-agent"
+_ADDED = ("surface", "max_steps")  # run.json keys a run made before they existed does not have
 EPISODE = "episode.json"
 RUN = "run.json"
 _OPTS = orjson.OPT_SORT_KEYS | orjson.OPT_INDENT_2
@@ -109,6 +119,11 @@ class RunConfig:
     tool_timeout_s: float = 60.0
     code_version: str = "unknown"
     """The commit the collector ran from (the caller supplies it)."""
+    firewall_profile: Profile = "default"
+    """Which engine observes the run (``firewall.PROFILES``); shadow mode in every case."""
+    max_steps: int | None = None
+    """Model turns allowed per episode; None keeps each task's own limit. The gateway surface
+    needs more turns than the narrow tools for the same request (look up, read, then act)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,8 +144,10 @@ def plan_episodes(tasks: Sequence[Task], n: int) -> list[Planned]:
     return [Planned(i, tasks[i % len(tasks)], i // len(tasks)) for i in range(n)]
 
 
-def env_version(world_info: Mapping[str, Any]) -> str:
-    """One id for everything about the environment that is fixed for a run."""
+def env_version(world_info: Mapping[str, Any], surface: Mapping[str, Any] | None = None) -> str:
+    """One id for everything about the environment that is fixed for a run. ``surface`` is a
+    ``ToolSurface.describe()``; None, or the built-in surface, gives the id runs had before
+    surfaces existed."""
     doc = {
         "pilot": PILOT_VERSION,
         "backend": dict(world_info),
@@ -138,6 +155,9 @@ def env_version(world_info: Mapping[str, Any]) -> str:
         "split": split_digest(),
         "system_prompt": hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest(),
     }
+    if surface is not None and surface.get("surface") != "builtin":
+        doc["tools"] = surface["digest"]
+        doc["surface"] = surface["surface"]
     return hashlib.sha256(orjson.dumps(doc, option=orjson.OPT_SORT_KEYS)).hexdigest()[:16]
 
 
@@ -157,33 +177,11 @@ class _Episode:
         return self.doc
 
 
-class _ObservedShadow:
-    """The shadow engine, with its failures counted. The proxy logs and swallows a detector
-    exception (shadow mode must not affect the call); the collector still has to know."""
-
-    def __init__(self, inner: Detector) -> None:
-        self.inner = inner
-        self.errors: list[str] = []
-
-    def reset(self) -> None:
-        self.inner.reset()
-
-    def state_bytes(self) -> int:
-        return self.inner.state_bytes()
-
-    def score(self, e: ActionEnvelope) -> DetectorResult:
-        try:
-            return self.inner.score(e)
-        except Exception as exc:
-            self.errors.append(f"score: {type(exc).__name__}: {exc}")
-            raise
-
-    def update(self, e: ActionEnvelope, outcome: Outcome) -> None:
-        try:
-            self.inner.update(e, outcome)
-        except Exception as exc:
-            self.errors.append(f"update: {type(exc).__name__}: {exc}")
-            raise
+@asynccontextmanager
+async def _builtin_episode(
+    world: StripeWorld, permitted: Sequence[str], log: EventLog
+) -> AsyncIterator[EpisodeTools]:
+    yield PilotTools(world, permitted, log)
 
 
 def _same_model(configured: str, served: str) -> bool:
@@ -191,7 +189,7 @@ def _same_model(configured: str, served: str) -> bool:
     return served == configured or served.startswith(configured + "-")
 
 
-def _check_records(ep: _Episode, result: EpisodeResult, tools: PilotTools) -> None:
+def _check_records(ep: _Episode, result: EpisodeResult, tools: EpisodeTools) -> None:
     """The episode's records must agree with each other; a disagreement is a defect."""
     events = read_jsonl(ep.dir / "events.jsonl")
     tool_events = [e for e in events if e["kind"] == "tool_call"]
@@ -228,9 +226,10 @@ async def _run_one(
     p: Planned,
     world: StripeWorld,
     model: ModelClient,
-    shadow: _ObservedShadow,
+    shadow: ObservedEngine,
     base: Mapping[str, Any],
     nonce: str,
+    surface: ToolSurface | None,
 ) -> dict[str, Any]:
     ep = _Episode(cfg.out_dir / "episodes" / p.episode_id, {})
     ep.dir.mkdir(parents=True)
@@ -247,7 +246,7 @@ async def _run_one(
         agent=None,
     )
     try:
-        return await _episode_body(cfg, p, world, model, shadow, ep)
+        return await _episode_body(cfg, p, world, model, shadow, ep, surface)
     except Exception as exc:  # boundary: one episode's failure is recorded; the run goes on
         logger.exception("%s: collector error", p.episode_id)
         ep.defect("collector_error", f"{type(exc).__name__}: {exc}")
@@ -259,8 +258,9 @@ async def _episode_body(
     p: Planned,
     world: StripeWorld,
     model: ModelClient,
-    shadow: _ObservedShadow,
+    shadow: ObservedEngine,
     ep: _Episode,
+    surface: ToolSurface | None,
 ) -> dict[str, Any]:
     instance = p.task.instantiate(ep.doc["instance_seed"])
     ep.doc["fixture_digest"] = instance.fixture.digest()
@@ -286,26 +286,39 @@ async def _episode_body(
         },
     )
     brief = instance.brief(seeded.ids)
+    if cfg.max_steps is not None:
+        brief = dataclasses.replace(brief, max_steps=cfg.max_steps)
     log = EventLog(ep.dir / "events.jsonl")
-    tools = PilotTools(world, brief.permitted_tools, log)
-    proxy = FirewallProxy(
-        {SERVER: tools},
-        SessionInfo(session_id=p.episode_id, agent_id=AGENT_ID, principal_id="pilot"),
-        JsonlSink(ep.dir / "firewall"),
-        shadow=shadow,
-        timeout_s=cfg.tool_timeout_s,
+    opened = (
+        _builtin_episode(world, brief.permitted_tools, log)
+        if surface is None
+        else surface.episode(brief.permitted_tools, log)
     )
     shadow_errors = len(shadow.errors)
-    deadline = time.monotonic() + cfg.episode_timeout_s
-    result = await run_episode(
-        model,
-        proxy,
-        brief,
-        log,
-        timed_out=lambda: time.monotonic() > deadline,
-        turn_timeout_s=cfg.episode_timeout_s,
-    )
+    shadow.hold_log = ep.dir / "firewall" / HOLD_LOG
+    try:
+        async with opened as tools:
+            proxy = FirewallProxy(
+                {SERVER: tools},
+                SessionInfo(session_id=p.episode_id, agent_id=AGENT_ID, principal_id="pilot"),
+                JsonlSink(ep.dir / "firewall"),
+                shadow=shadow,
+                timeout_s=cfg.tool_timeout_s,
+            )
+            deadline = time.monotonic() + cfg.episode_timeout_s
+            result = await run_episode(
+                model,
+                proxy,
+                brief,
+                log,
+                timed_out=lambda: time.monotonic() > deadline,
+                turn_timeout_s=cfg.episode_timeout_s,
+            )
+    finally:
+        shadow.hold_log = None
     write_new(ep.dir / "transcript.json", result.transcript)
+    ep.doc["firewall"] = shadow.stats(AGENT_ID)
+    ep.doc["calls_denied_by_surface"] = getattr(tools, "denied", 0)
     ep.doc["agent"] = {
         "stopped": result.stopped,
         "steps": result.steps,
@@ -347,9 +360,13 @@ async def collect(
     model: ModelClient,
     *,
     allow_heldout: bool = False,
-    shadow_factory: Callable[[], Detector] = Engine,
+    shadow_factory: Callable[[], Detector] | None = None,
+    surface: ToolSurface | None = None,
 ) -> list[dict[str, Any]]:
-    """Run (or resume) the plan in ``cfg``; returns every episode's record, in plan order."""
+    """Run (or resume) the plan in ``cfg``; returns every episode's record, in plan order.
+
+    ``surface`` is the agent's tool surface (None: the built-in narrow tools). The observing
+    engine is ``cfg.firewall_profile``'s unless ``shadow_factory`` supplies another detector."""
     if cfg.split == "heldout" and not allow_heldout:
         raise PermissionError("held-out task families are not run without an explicit opt-in")
     tasks = load_tasks()[cfg.split]
@@ -357,15 +374,26 @@ async def collect(
     info = world.describe()
     if info.get("livemode") is not False:
         raise RuntimeError("the backend did not confirm test mode; refusing to collect")
+    surface_info = await surface.describe() if surface is not None else None
     base: dict[str, Any] = {
         "pilot_version": PILOT_VERSION,
         "code_version": cfg.code_version,
-        "env_version": env_version(info),
+        "env_version": env_version(info, surface_info),
         "backend": info,
         "model_config": model.config.to_dict(),
     }
-    shadow = _ObservedShadow(shadow_factory())
-    shadow_cfg = getattr(shadow.inner, "cfg", None)
+    if shadow_factory is not None:
+        shadow = ObservedEngine(shadow_factory())
+        firewall_doc = describe_engine(shadow)
+    else:
+        # the shipped default runs as it always has, without hints; any other profile is given
+        # the annotations of the tools the agent is served (decision 014, item 18)
+        hints = None
+        if cfg.firewall_profile != "default":
+            defs = await (surface or BuiltinSurface(world)).tool_defs()
+            hints = hints_from_tools(SERVER, defs)
+        shadow = ObservedEngine(build_engine(cfg.firewall_profile, hints))
+        firewall_doc = describe_engine(shadow, cfg.firewall_profile)
     run_doc = {
         **base,
         "run_seed": cfg.run_seed,
@@ -374,13 +402,9 @@ async def collect(
         "episodes_planned": cfg.episodes,
         "plan": [{"episode_id": p.episode_id, "task_id": p.task.id} for p in plan],
         "episode_timeout_s": cfg.episode_timeout_s,
-        "firewall": {
-            "mode": "shadow",
-            "detector": type(shadow.inner).__name__,
-            "default_config": shadow_cfg == EngineConfig(),
-            "scope": "one engine for the run; agent_id is constant, each episode is a session",
-            "config": dataclasses.asdict(shadow_cfg) if shadow_cfg is not None else None,
-        },
+        "max_steps": cfg.max_steps,
+        "surface": surface_info or {"surface": "builtin"},
+        "firewall": firewall_doc,
     }
     run_path = cfg.out_dir / RUN
     if run_path.exists():
@@ -393,9 +417,11 @@ async def collect(
             "plan",
             "code_version",
             "firewall",
+            "surface",
+            "max_steps",
         )
         plain = orjson.loads(orjson.dumps(run_doc, default=str))
-        changed = [k for k in fixed if prior.get(k) != plain[k]]
+        changed = [k for k in fixed if prior.get(k, plain[k] if k in _ADDED else None) != plain[k]]
         if changed:
             raise RuntimeError(f"cannot resume {cfg.out_dir}: {changed} differ from the first run")
         logger.warning("resuming %s; the shadow engine starts empty again", cfg.out_dir)
@@ -430,5 +456,5 @@ async def collect(
             ep.defect("interrupted", "the collector stopped during this episode; not run again")
             out.append(ep.finish("interrupted"))
             continue
-        out.append(await _run_one(cfg, p, world, model, shadow, base, nonce))
+        out.append(await _run_one(cfg, p, world, model, shadow, base, nonce, surface))
     return out

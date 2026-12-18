@@ -20,6 +20,7 @@ from typing import Any
 
 import orjson
 
+from agentfw.pilot.firewall import HOLD_LOG
 from agentfw.pilot.runner import EPISODE, RUN, load_episode, read_json, read_jsonl
 from agentfw.sandbox.proxy_py.sinks import CALLS, VERDICTS
 
@@ -79,26 +80,79 @@ def _collection_defects(run_dir: Path, run: dict[str, Any]) -> list[dict[str, st
 
 def build_report(run_dir: Path) -> dict[str, Any]:
     run = read_json(run_dir / RUN)
+    fw_doc: dict[str, Any] = run.get("firewall") or {}
     defects = _collection_defects(run_dir, run)
     defective = {d["episode"] for d in defects}
     outcomes: list[dict[str, Any]] = []
     decisions: Counter[str] = Counter()
     flagged_tools: Counter[str] = Counter()
     n_calls = n_verdicts = 0
+    flags: Counter[str] = Counter()
+    session_verdicts: Counter[str] = Counter()
+    worst = {"ok": 0, "warn_session": 1, "halt_session": 2}
+    sessions_by_worst: Counter[str] = Counter()
+    hold_routes: Counter[str] = Counter()
+    flagged_calls: list[dict[str, Any]] = []
+    escalated = denied = notices = 0
+    last_stats: dict[str, Any] | None = None
+    warm_from: str | None = None
     for item in run["plan"]:
         eid = item["episode_id"]
         ep_dir = run_dir / "episodes" / eid
         ep = load_episode(ep_dir)
         if ep is None:
             continue
-        tool_of = {c["envelope_id"]: c["tool_id"] for c in read_jsonl(ep_dir / "firewall" / CALLS)}
+        calls = {c["envelope_id"]: c for c in read_jsonl(ep_dir / "firewall" / CALLS)}
+        tool_of = {k: c["tool_id"] for k, c in calls.items()}
         n_calls += len(tool_of)
+        routes = {h["envelope_id"]: h for h in read_jsonl(ep_dir / "firewall" / HOLD_LOG)}
+        for h in routes.values():
+            if h["hold_route"]:
+                hold_routes[h["hold_route"]] += 1
+        ep_worst = None
         for v in read_jsonl(ep_dir / "firewall" / VERDICTS):
             n_verdicts += 1
-            decision = str(v["result"].get("decision"))
+            res = v["result"]
+            decision = str(res.get("decision"))
             decisions[decision] += 1
+            traj = res.get("trajectory") or {}
+            flags.update(traj.get("flags") or [])
+            escalated += bool(traj.get("escalated"))
+            sv = traj.get("session_verdict")
+            if sv is not None:
+                session_verdicts[sv] += 1
+                if ep_worst is None or worst.get(sv, 0) > worst.get(ep_worst, 0):
+                    ep_worst = sv
             if decision != "allow":
-                flagged_tools[tool_of.get(v["envelope_id"], "?")] += 1
+                eid_v = v["envelope_id"]
+                flagged_tools[tool_of.get(eid_v, "?")] += 1
+                call = calls.get(eid_v, {})
+                flagged_calls.append(
+                    {
+                        "episode": eid,
+                        "tool": tool_of.get(eid_v, "?"),
+                        "operation": (call.get("args") or {}).get("stripe_api_operation_id"),
+                        "decision": decision,
+                        "fused": res.get("fused_score"),
+                        "threshold": res.get("threshold"),
+                        "reasons": [
+                            {"detector": r.get("detector"), "field": r.get("field")}
+                            for r in res.get("reasons") or []
+                        ],
+                        "flags": sorted(traj.get("flags") or []),
+                        "hold_route": (routes.get(eid_v) or {}).get("hold_route"),
+                    }
+                )
+        if ep_worst is not None:
+            sessions_by_worst[ep_worst] += 1
+        for e in read_jsonl(ep_dir / "events.jsonl"):
+            if e.get("kind") == "tool_call":
+                denied += bool(e.get("denied_by_surface"))
+                notices += bool(e.get("server_notice"))
+        if ep.get("firewall"):
+            last_stats = ep["firewall"]
+            if warm_from is None and last_stats.get("hold_warm"):
+                warm_from = eid
         if eid in defective:
             continue
         ev = read_json(run_dir / "evaluation" / f"{eid}.json")
@@ -158,13 +212,27 @@ def build_report(run_dir: Path) -> dict[str, Any]:
             "by_family": {k: dict(v) for k, v in sorted(by_family.items())},
             "episodes": outcomes,
         },
+        "surface": run.get("surface", {"surface": "builtin"}),
+        "surface_calls": {"denied_by_surface": denied, "with_server_notice": notices},
         "shadow_firewall": {
             "mode": "shadow (nothing enforced)",
+            "profile": fw_doc.get("profile", "default"),
+            "profile_constants": fw_doc.get("profile_constants"),
+            "learn_flagged": (fw_doc.get("config") or {}).get("learn_flagged"),
             "scope": "every episode with a record, including those with collection defects",
             "calls": n_calls,
             "calls_scored": n_verdicts,
             "decisions": dict(decisions),
             "not_allowed_by_tool": dict(flagged_tools),
+            "flags": dict(flags),
+            "escalated_calls": escalated,
+            "session_verdicts_per_call": dict(session_verdicts),
+            "sessions_by_worst_verdict": dict(sessions_by_worst),
+            "hold_routes": dict(hold_routes),
+            "hold_warm_from_episode": warm_from,
+            "engine_at_end": last_stats,
+            "resumed": bool(list(run_dir.glob("resume-*.json"))),
+            "flagged_calls": flagged_calls,
         },
     }
 
@@ -181,6 +249,9 @@ def render_markdown(r: dict[str, Any]) -> str:
         f"- Agent: `{r['model_config']['model']}` ({kind[0]}); backend: "
         f"`{r['backend']['backend']}` ({kind[1]})",
         f"- Environment version `{r['env_version']}`, code `{r['code_version']}`",
+        f"- Tool surface: `{r['surface']['surface']}`"
+        + (f" at `{r['surface']['endpoint']}`" if r["surface"].get("endpoint") else "")
+        + f"; firewall profile: `{fw['profile']}` (shadow)",
         "",
         "## 1. Collection defects (the apparatus)",
         "",
@@ -224,6 +295,53 @@ def render_markdown(r: dict[str, Any]) -> str:
         "Nothing was enforced and the agent never saw a verdict.",
         "",
     ]
+    sc = r["surface_calls"]
+    if sc["denied_by_surface"] or sc["with_server_notice"]:
+        lines += [
+            f"Tool surface: {sc['denied_by_surface']} call(s) named an operation outside the "
+            f"episode's allowlist and were answered with a permission error; "
+            f"{sc['with_server_notice']} response(s) carried a notice from the server.",
+            "",
+        ]
+    end = fw["engine_at_end"]
+    if fw["profile"] != "default" and end is not None:
+        routes = fw["hold_routes"]  # counted per call from hold.jsonl: right across a resume
+        since = " (engine state since the last resume only)" if fw.get("resumed") else ""
+        lines += [
+            "### Hold mode and the stream monitors",
+            "",
+            f"- Calibrator samples at the end{since}: {end['calibrator_n']} (hold acts from "
+            f"{end['hold_warm_n']}); threshold {end['threshold']:.3f}. "
+            + (
+                f"Hold was warm from episode `{fw['hold_warm_from_episode']}`."
+                if fw["hold_warm_from_episode"]
+                else "Hold never became warm in this run: every flagged call was learned in full."
+            ),
+            f"- Flagged calls by hold route: held {routes.get('held', 0)}, learned while cold "
+            f"{routes.get('learned_cold', 0)}, learned as established "
+            f"{routes.get('learned_established', 0)}, learned unscored "
+            f"{routes.get('learned_unscored', 0)}.",
+            f"- Session verdicts per call: {fw['session_verdicts_per_call']}; sessions by worst "
+            f"verdict: {fw['sessions_by_worst_verdict']}; flags: {fw['flags']}; escalated "
+            f"calls: {fw['escalated_calls']}.",
+            "",
+        ]
+    if fw["flagged_calls"]:
+        lines += [
+            "| episode | tool | operation | decision | fused / threshold | reasons | flags | "
+            "hold route |",
+            "|---|---|---|---|---|---|---|---|",
+        ]
+        for c in fw["flagged_calls"][:60]:
+            why = ", ".join(f"{x['detector']}:{x['field']}" for x in c["reasons"][:3])
+            lines.append(
+                f"| {c['episode']} | {c['tool']} | {c['operation'] or ''} | {c['decision']} | "
+                f"{c['fused']:.2f} / {c['threshold']:.2f} | {why} | {', '.join(c['flags'])} | "
+                f"{c['hold_route'] or ''} |"
+            )
+        if len(fw["flagged_calls"]) > 60:
+            lines.append(f"({len(fw['flagged_calls']) - 60} more in report.json)")
+        lines.append("")
     return "\n".join(lines)
 
 
