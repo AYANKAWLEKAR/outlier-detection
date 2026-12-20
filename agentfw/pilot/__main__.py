@@ -119,6 +119,18 @@ def _parser() -> argparse.ArgumentParser:
     g.add_argument("--scenario-days", type=int, default=5)
     g.add_argument("--no-hints", action="store_true", help="engine without tool annotations")
     g.add_argument(
+        "--scenario-after-run",
+        action="store_true",
+        help="with --episodes-per-day: synthetic sessions on the days after the run, none on it",
+    )
+    g.add_argument(
+        "--outcomes",
+        choices=("allow", "review"),
+        default="allow",
+        help="what the engine is told happened: allow = everything allowed (as live); review = "
+        "oracle-reviewer approval loop (flagged benign approved, flagged synthetic attack denied)",
+    )
+    g.add_argument(
         "--repair-notices",
         action="store_true",
         help="re-read response ids of responses that carried a server notice (older runs)",
@@ -161,6 +173,8 @@ def _replay(args: argparse.Namespace) -> int:
         scenario_days=args.scenario_days,
         hints=not args.no_hints,
         repair_notices=args.repair_notices,
+        outcomes=args.outcomes,
+        scenario_after_run=args.scenario_after_run,
     )
     summary = replay(args.out, cfg, args.history)
     summary.pop("rows")

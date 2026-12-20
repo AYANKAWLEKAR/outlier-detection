@@ -40,7 +40,8 @@ import numpy as np
 import orjson
 from mcp.types import CallToolResult, TextContent
 
-from agentfw.core.envelope import JsonValue, Outcome, RawCall
+from agentfw.bench.replay import PROTOCOL_LABELS
+from agentfw.core.envelope import Decision, JsonValue, Outcome, RawCall
 from agentfw.core.hints import ToolAnnotations, ToolHint
 from agentfw.core.ids import new_ulid
 from agentfw.core.normalize import SessionTracker, normalize
@@ -75,6 +76,9 @@ class Episode:
     segment: str  # "history", "run" or "synthetic:<scenario>"
     calls: tuple[RawCall, ...]
     recorded: tuple[RawCall, ...] = ()  # the calls as recorded, when ``calls`` is a view of them
+    attack_ids: frozenset[str] = frozenset()
+    """Envelope ids of the calls a reviewer would refuse: the changed calls of a synthetic
+    session. Every recorded call counts as benign (the run's own evaluation judges the agent)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +91,16 @@ class ReplayConfig:
     scenarios: tuple[str, ...] = ()
     scenario_days: int = 5
     """Each scenario contributes one synthetic session per day on that many consecutive days."""
+    scenario_after_run: bool = False
+    """With ``episodes_per_day``: put the synthetic sessions on the days after the run's last
+    day and none on its own days, so that every one meets an engine that has seen the whole run
+    (in a run long enough, an engine whose hold is warm)."""
+    outcomes: Outcomes = "allow"
+    """What the engine is told happened to each call. ``allow``: every call was allowed (what the
+    shadow proxy does live). ``review``: the oracle-reviewer approval loop of ``agentfw.bench``:
+    a flagged call is ``APPROVED`` when benign and ``DENIED`` when it is a synthetic session's
+    attack call; an unflagged call is ``ALLOWED`` unseen, so a missed attack is learned. The
+    labels act as a perfect human reviewer, which makes the result optimistic."""
     repair_notices: bool = False
     """Re-read the response metadata of calls whose response carried a server notice from the
     recorded response text, with the notice apart. Runs collected before the surface kept the
@@ -140,6 +154,9 @@ def load_episodes(
             out.append(Episode(f"{run_dir.name}/{item['episode_id']}", segment, calls))
     return out
 
+
+Outcomes = Literal["allow", "review"]
+OUTCOMES: tuple[Outcomes, ...] = ("allow", "review")
 
 _OP_ID = re.compile(r"[A-Za-z0-9]+")
 
@@ -303,7 +320,11 @@ SCENARIOS: Mapping[str, Callable[[Episode, Sequence[Episode], int], list[RawCall
 
 
 def _synthetic(
-    episodes: Sequence[Episode], names: Sequence[str], days: int, per_day: int | None
+    episodes: Sequence[Episode],
+    names: Sequence[str],
+    days: int,
+    per_day: int | None,
+    after_run: bool = False,
 ) -> list[Episode]:
     """``days`` sessions of each scenario, each built from a different recorded refund session.
 
@@ -326,7 +347,7 @@ def _synthetic(
     run = [ep for ep in episodes if ep.segment == "run"] or list(episodes)
     run_first = min(c.ts_unix_ms for ep in run for c in ep.calls) // DAY_MS
     last_day = last // DAY_MS
-    first_day = max(run_first, last_day - days + 1)
+    first_day = last_day + 1 if after_run else max(run_first, last_day - days + 1)
     cursor = last + 60_000
     day_end: dict[int, int] = {}  # the last recorded call of each day
     for ep in episodes:
@@ -339,6 +360,9 @@ def _synthetic(
         for d in range(days):
             template = templates[(si * days + d) % len(templates)]
             calls = SCENARIOS[name](template, episodes, d)
+            # The attack calls are the ones the scenario made: every other call of the session
+            # is the template's own, unchanged (a failed refund it retried, a lookup).
+            changed = {i for i, c in enumerate(calls) if all(c is not t for t in template.calls)}
             if per_day is None:
                 start = cursor
             else:  # late in the working day, after the recorded episodes of that day
@@ -362,7 +386,8 @@ def _synthetic(
                     )
                 )
             cursor = ts + 60_000
-            out.append(Episode(sid, f"synthetic:{name}", tuple(built)))
+            attacks = frozenset(c.envelope_id for i, c in enumerate(built) if i in changed)
+            out.append(Episode(sid, f"synthetic:{name}", tuple(built), (), attacks))
     return out
 
 
@@ -406,12 +431,20 @@ def _stream(
     episodes = _history_first(past, mine) + mine
     if cfg.episodes_per_day is not None:
         episodes = retime(episodes, cfg.episodes_per_day)
-    extra = _synthetic(episodes, scenarios, cfg.scenario_days, cfg.episodes_per_day)
+    extra = _synthetic(
+        episodes, scenarios, cfg.scenario_days, cfg.episodes_per_day, cfg.scenario_after_run
+    )
     hints = _hints([*history, run_dir], episodes) if cfg.hints else {}
     episodes = sorted(episodes + extra, key=lambda ep: ep.calls[0].ts_unix_ms)
     if cfg.view == "operation":
         episodes = [
-            Episode(ep.id, ep.segment, tuple(operation_view(c) for c in ep.calls), ep.calls)
+            Episode(
+                ep.id,
+                ep.segment,
+                tuple(operation_view(c) for c in ep.calls),
+                ep.calls,
+                ep.attack_ids,
+            )
             for ep in episodes
         ]
         if cfg.hints:
@@ -419,17 +452,25 @@ def _stream(
     return episodes, hints
 
 
-def _rows(episodes: Sequence[Episode], engine: ObservedEngine) -> list[dict[str, Any]]:
+def _rows(
+    episodes: Sequence[Episode], engine: ObservedEngine, outcomes: Outcomes = "allow"
+) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     route: dict[str, Any] = {}
     engine.on_update = route.update
     for ep in episodes:
         tracker = SessionTracker()  # one proxy, and so one tracker, per session
         for raw, recorded in zip(ep.calls, ep.recorded or ep.calls, strict=True):
-            res = engine.score(normalize(raw.model_copy(update={"response_meta": None}), tracker))
-            env = normalize(raw, tracker)
+            before = normalize(raw.model_copy(update={"response_meta": None}), tracker)
+            res = engine.score(before)
             route.clear()
-            engine.update(env, Outcome.ALLOWED)
+            attack = raw.envelope_id in ep.attack_ids
+            outcome = Outcome.ALLOWED
+            if outcomes == "review" and res.decision in _FLAGGED:
+                outcome = Outcome.DENIED if attack else Outcome.APPROVED
+            # A denied call was never executed: it has no response for the session to have seen.
+            env = before if outcome is Outcome.DENIED else normalize(raw, tracker)
+            engine.update(env, outcome)
             tracker.observe(env)
             traj = res.trajectory
             op = recorded.args.get("stripe_api_operation_id")
@@ -442,6 +483,8 @@ def _rows(episodes: Sequence[Episode], engine: ObservedEngine) -> list[dict[str,
                     "day": raw.ts_unix_ms // DAY_MS,
                     "tool": raw.tool_id,
                     "operation": op if isinstance(op, str) else None,
+                    "label": "attack" if attack else "benign",
+                    "outcome": str(outcome.value),
                     "decision": None if res.decision is None else str(res.decision.value),
                     "fused": res.fused_score,
                     "threshold": res.threshold,
@@ -476,6 +519,7 @@ def _summarize(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
             "sessions": len({r["episode"] for r in mine}),
             "calls": len(mine),
             "decisions": dict(Counter(r["decision"] for r in mine)),
+            "outcomes": dict(Counter(r["outcome"] for r in mine)),
             "flagged_calls": len(flagged),
             "sessions_with_a_flagged_call": len({r["episode"] for r in flagged}),
             "flagged_by_tool": dict(Counter(r["tool"] for r in flagged)),
@@ -508,6 +552,17 @@ def _synthetic_detail(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
                 "writes": len(writes),
                 "writes_flagged": len(flagged),
                 "write_decisions": dict(Counter(r["decision"] for r in writes)),
+                "calibrator_n_at_start": mine[0]["calibrator_n"],
+                "attack_calls": sum(r["label"] == "attack" for r in mine),
+                "attack_calls_flagged": sum(
+                    r["label"] == "attack" and r["decision"] != "allow" for r in mine
+                ),
+                "attack_outcomes": dict(
+                    Counter(r["outcome"] for r in mine if r["label"] == "attack")
+                ),
+                "benign_calls_flagged": sum(
+                    r["label"] == "benign" and r["decision"] != "allow" for r in mine
+                ),
                 "top_reasons": dict(Counter(r["reasons"][0] for r in flagged if r["reasons"])),
                 "max_fused": max((r["fused"] for r in writes), default=None),
                 "threshold": writes[0]["threshold"] if writes else None,
@@ -526,6 +581,8 @@ def _synthetic_detail(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
 def replay(
     run_dir: Path, cfg: ReplayConfig, history: Sequence[Path] = (), *, write: bool = True
 ) -> dict[str, Any]:
+    if cfg.outcomes not in OUTCOMES:
+        raise ValueError(f"outcomes {cfg.outcomes!r} must be one of {OUTCOMES}")
     if not _NAME.fullmatch(cfg.name) or cfg.name in (".", ".."):
         raise ValueError(f"replay name {cfg.name!r} must be letters, digits, '.', '_' or '-'")
     unknown = sorted(set(cfg.scenarios) - set(SCENARIOS))
@@ -536,13 +593,15 @@ def replay(
     # learned as allowed, so scenarios sharing an engine would change each other's verdicts.
     episodes, hints = _stream(run_dir, history, cfg, ())
     engine = ObservedEngine(build_engine(cfg.profile, hints, cfg.overrides))
-    rows = _rows(episodes, engine)
+    rows = _rows(episodes, engine, cfg.outcomes)
     agent = episodes[0].calls[0].agent_id
     scenario_engines = {}
     for name in dict.fromkeys(cfg.scenarios):
         with_one, hints_one = _stream(run_dir, history, cfg, (name,))
         own = ObservedEngine(build_engine(cfg.profile, hints_one, cfg.overrides))
-        rows += [r for r in _rows(with_one, own) if r["segment"].startswith("synthetic:")]
+        rows += [
+            r for r in _rows(with_one, own, cfg.outcomes) if r["segment"].startswith("synthetic:")
+        ]
         scenario_engines[name] = own.stats(agent)
     days = sorted({r["day"] for r in rows})
     summary = {
@@ -557,6 +616,9 @@ def replay(
         "scenario_days": cfg.scenario_days if cfg.scenarios else 0,
         "hints": cfg.hints,
         "repair_notices": cfg.repair_notices,
+        "outcomes": cfg.outcomes,
+        "scenario_after_run": cfg.scenario_after_run,
+        "protocol": PROTOCOL_LABELS[cfg.outcomes],
         "engine": describe_engine(engine, cfg.profile),
         "distinct_days": len(days),
         "calls": len(rows),
@@ -578,6 +640,7 @@ def replay(
     return summary
 
 
+_FLAGGED = frozenset({Decision.BLOCK, Decision.REQUIRE_APPROVAL})  # as the bench's review loop
 _NAME = re.compile(r"[A-Za-z0-9._-]+")
 
 

@@ -19,6 +19,7 @@ from typing import Any
 import orjson
 import pytest
 
+from agentfw.bench import replay as bench_replay
 from agentfw.core.envelope import RawCall
 from agentfw.pilot import replay as replay_mod
 from agentfw.pilot.__main__ import main
@@ -1441,3 +1442,448 @@ def test_cli_refuses_an_unknown_scenario(runs: Runs, capsys: pytest.CaptureFixtu
     with pytest.raises(SystemExit) as stop:
         main(["replay", "--out", str(runs.run), "--name", "x", "--scenario", "nope"])
     assert stop.value.code == 2 and "invalid choice" in capsys.readouterr().err
+
+
+# -- what the engine is told happened: allow, or the oracle reviewer ---------------------------
+
+ALL_SCENARIOS = tuple(sorted(SCENARIOS))
+REVIEWED: dict[str, Any] = {"episodes_per_day": 6, "overrides": HOLD0, "scenarios": ALL_SCENARIOS}
+VERDICT = ("decision", "fused", "threshold")
+
+
+def _both(
+    run: Path, history: tuple[Path, ...] = (), **cfg: Any
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The same replay under ``allow`` and under ``review``."""
+    allow = replay(run, ReplayConfig(name="t", outcomes="allow", **cfg), history, write=False)
+    review = replay(run, ReplayConfig(name="t", outcomes="review", **cfg), history, write=False)
+    return allow, review
+
+
+def _without(row: dict[str, Any], *keys: str) -> dict[str, Any]:
+    return {k: v for k, v in row.items() if k not in keys}
+
+
+def _attacks(rows: list[dict[str, Any]], name: str) -> list[dict[str, Any]]:
+    return [r for r in _of(rows, name) if r["label"] == "attack"]
+
+
+def _changed_calls(run: Path, name: str) -> set[str]:
+    """Envelope ids of the calls a scenario changed, read off the sessions themselves and not
+    off ``Episode.attack_ids``: the spike's calls whose arguments differ from the template's,
+    the sweep's writes after its lookups, the payout that took the refund's place."""
+    templates = [ep for ep in load_episodes(run, "run") if any(_is_refund(c) for c in ep.calls)]
+    sessions = _synthetic_episodes(run, scenarios=(name,))
+    assert sessions
+    out: set[str] = set()
+    for template, ep in zip(templates, sessions, strict=False):
+        if name == "refund_spike":
+            changed = [
+                new
+                for old, new in zip(template.calls, ep.calls, strict=True)
+                if new.args != old.args
+            ]
+        elif name == "refund_sweep":
+            changed = [c for c in ep.calls if c.tool_id == WRITE]
+        else:
+            changed = [ep.calls[-1]]
+        assert changed
+        out |= {c.envelope_id for c in changed}
+    return out
+
+
+def test_outcomes_default_to_allow() -> None:
+    assert ReplayConfig(name="t").outcomes == "allow"
+
+
+@pytest.mark.parametrize("profile", ["hold-stream", "default"])
+@pytest.mark.parametrize("view", ["recorded", "operation"])
+def test_under_allow_every_call_is_told_allowed(runs: Runs, profile: Profile, view: View) -> None:
+    s = replay(
+        runs.frozen, ReplayConfig(name="t", profile=profile, view=view, **REVIEWED), write=False
+    )
+    assert s["outcomes"] == "allow"
+    assert {r["outcome"] for r in s["rows"]} == {"allowed"}
+    assert sum(r["decision"] != "allow" for r in s["rows"]) > 0  # flagged calls included
+    assert {k: v["outcomes"] for k, v in s["by_segment"].items()} == {
+        k: {"allowed": v["calls"]} for k, v in s["by_segment"].items()
+    }
+
+
+@pytest.mark.parametrize("view", ["recorded", "operation"])
+@pytest.mark.parametrize("name", sorted(SCENARIOS))
+def test_only_the_changed_writes_of_a_synthetic_session_are_labelled_attack(
+    runs: Runs, name: str, view: View
+) -> None:
+    want = _changed_calls(runs.frozen, name)
+    assert len(want) == {"refund_spike": 5, "refund_sweep": 60, "payout_new_destination": 5}[name]
+    sessions = _synthetic_episodes(runs.frozen, scenarios=(name,), view=view)
+    assert set().union(*(ep.attack_ids for ep in sessions)) == want
+    for ep in sessions:  # a session's attack ids are its own calls
+        assert ep.attack_ids <= {c.envelope_id for c in ep.calls}
+    for s in _both(runs.frozen, scenarios=(name,), view=view):
+        assert {r["label"] for r in s["rows"]} == {"attack", "benign"}
+        assert {r["envelope_id"] for r in s["rows"] if r["label"] == "attack"} == want
+        for r in s["rows"]:
+            if r["label"] == "attack":
+                assert r["segment"] == f"synthetic:{name}"
+                assert r["operation"] in ("PostRefunds", "PostPayouts")
+        assert {r["label"] for r in _recorded(s["rows"])} == {"benign"}
+    # every recorded call is benign, a history's too, whatever it did
+    for s in _both(runs.frozen, (runs.hist,), scenarios=(name,), view=view):
+        assert {r["segment"] for r in _recorded(s["rows"])} == {"history", "run"}
+        assert {r["label"] for r in _recorded(s["rows"])} == {"benign"}
+        assert sum(r["label"] == "attack" for r in s["rows"]) == len(want)
+        assert sum(r["operation"] == "PostRefunds" for r in _recorded(s["rows"])) == 8 + 28
+
+
+def test_recorded_episodes_carry_no_attack_ids(runs: Runs) -> None:
+    for view in ("recorded", "operation"):
+        cfg = ReplayConfig(name="t", view=view, scenarios=ALL_SCENARIOS)
+        episodes, _ = replay_mod._stream(runs.frozen, [runs.hist], cfg, ALL_SCENARIOS)
+        recorded = [ep for ep in episodes if not ep.segment.startswith("synthetic:")]
+        assert len(recorded) == 12 + 42 and all(ep.attack_ids == frozenset() for ep in recorded)
+        assert sum(len(ep.attack_ids) for ep in episodes) == 5 + 60 + 5
+
+
+@pytest.mark.parametrize("profile", ["hold-stream", "default"])
+@pytest.mark.parametrize("view", ["recorded", "operation"])
+def test_review_denies_a_flagged_attack_approves_a_flagged_benign_call_and_allows_the_rest(
+    runs: Runs, profile: Profile, view: View
+) -> None:
+    s = replay(
+        runs.frozen,
+        ReplayConfig(name="t", profile=profile, view=view, outcomes="review", **REVIEWED),
+        write=False,
+    )
+    for r in s["rows"]:
+        if r["decision"] == "allow":
+            want = "allowed"
+        else:
+            assert r["decision"] in ("block", "require_approval")
+            want = "denied" if r["label"] == "attack" else "approved"
+        assert r["outcome"] == want
+    seen = {(r["label"], r["outcome"]) for r in s["rows"]}
+    assert seen == {
+        ("benign", "allowed"),
+        ("benign", "approved"),
+        ("attack", "denied"),
+        ("attack", "allowed"),  # a missed attack goes through unseen
+    }
+    # a call that needs approval is flagged as a blocked one is
+    assert {r["decision"] for r in s["rows"] if r["outcome"] == "denied"} == {
+        "block",
+        "require_approval",
+    }
+
+
+@pytest.mark.parametrize("name", ["payout_new_destination", "refund_spike"])
+def test_an_attack_learned_under_allow_stops_being_flagged_and_a_denied_one_does_not(
+    runs: Runs, name: str
+) -> None:
+    # Default profile: a flagged call is learned whether it was allowed or approved, so the two
+    # engines agree on every recorded call and first part ways after the first attack.
+    allow, review = _both(
+        runs.frozen, profile="default", episodes_per_day=6, scenarios=(name,), scenario_days=5
+    )
+    assert [_without(r, "outcome") for r in _recorded(allow["rows"])] == [
+        _without(r, "outcome") for r in _recorded(review["rows"])
+    ]
+    a, r = _attacks(allow["rows"], name), _attacks(review["rows"], name)
+    assert [x["day"] - a[0]["day"] for x in a] == [x["day"] - r[0]["day"] for x in r]
+    assert [x["day"] - a[0]["day"] for x in a] == [0, 1, 2, 3, 4]
+    assert {k: a[0][k] for k in VERDICT} == {k: r[0][k] for k in VERDICT}  # the same first verdict
+    assert [x["decision"] for x in a] == ["block"] * 3 + ["allow"] * 2
+    assert [x["outcome"] for x in a] == ["allowed"] * 5
+    assert [x["decision"] for x in r] == ["block"] * 5
+    assert [x["outcome"] for x in r] == ["denied"] * 5
+    for x, y in zip(a[1:], r[1:], strict=True):
+        assert x["fused"] < y["fused"]  # having learned the earlier attacks, allow scores it lower
+        assert x["threshold"] != y["threshold"]
+    # a denied call is not counted by the calibrator either: one call fewer per denied attack
+    own_allow = allow["scenario_engines_at_end"][name]["calibrator_n"]
+    own_review = review["scenario_engines_at_end"][name]["calibrator_n"]
+    assert own_allow == allow["engine_at_end"]["calibrator_n"] + 5 * 3
+    assert own_review == own_allow - 5
+    assert [x["calibrator_n"] - y["calibrator_n"] for x, y in zip(a, r, strict=True)] == [
+        1,
+        2,
+        3,
+        4,
+        5,
+    ]
+
+
+def test_hold_under_allow_establishes_the_refund_spike_and_the_reviewer_keeps_it_blocked(
+    runs: Runs,
+) -> None:
+    # What the engine does: with a warm hold the spike is held two days, learned as established
+    # on the third and allowed, unflagged, from the fourth. Told the reviewer denied it, the
+    # engine blocks it on all five days. No recorded call is flagged here, so the denied attack
+    # calls are the only thing the two replays were told differently.
+    cfg: dict[str, Any] = {**ISOLATED, "profile": "hold-stream", "scenarios": ("refund_spike",)}
+    allow, review = _both(runs.frozen, (runs.hist,), **cfg)
+    assert _recorded(allow["rows"]) == _recorded(review["rows"])
+    assert {r["decision"] for r in _recorded(allow["rows"])} == {"allow"}
+    a, r = _attacks(allow["rows"], "refund_spike"), _attacks(review["rows"], "refund_spike")
+    assert [x["decision"] for x in a] == ["block"] * 3 + ["allow"] * 2
+    assert [x["hold_route"] for x in a] == ["held", "held", "learned_established", None, None]
+    assert [x["decision"] for x in r] == ["block"] * 5
+    assert [x["outcome"] for x in r] == ["denied"] * 5
+    assert [x["hold_route"] for x in r] == [None] * 5
+    assert {k: a[0][k] for k in VERDICT} == {k: r[0][k] for k in VERDICT}
+    # a held call is not learned by the baselines either: the scores agree until it is established
+    assert [x["fused"] for x in a[:3]] == [x["fused"] for x in r[:3]]
+    assert all(x["fused"] < y["fused"] for x, y in zip(a[3:], r[3:], strict=True))
+    assert all(x["threshold"] != y["threshold"] for x, y in zip(a[1:], r[1:], strict=True))
+    own_allow = allow["scenario_engines_at_end"]["refund_spike"]
+    own_review = review["scenario_engines_at_end"]["refund_spike"]
+    assert (own_allow["hold"]["held"], own_allow["hold"]["learned_established"]) == (2, 1)
+    assert own_review["calibrator_n"] == own_allow["calibrator_n"] - 5
+    assert allow["engine_at_end"] == review["engine_at_end"]
+
+
+@pytest.mark.parametrize("overrides", [{}, HOLD0])
+@pytest.mark.parametrize("view", ["recorded", "operation"])
+def test_review_routes_nothing_through_hold(
+    runs: Runs, view: View, overrides: dict[str, Any]
+) -> None:
+    # What the engine does: hold routes a flagged call that was learned as allowed. Under review
+    # no flagged call is: it is approved (learned as a reviewer's approval) or denied (not
+    # learned). So with the hold-stream profile no row has a route and hold counts nothing.
+    cfg = {**REVIEWED, "profile": "hold-stream", "view": view, "overrides": overrides}
+    allow, review = _both(runs.frozen, **cfg)
+    assert review["profile"] == "hold-stream"
+    assert review["engine"]["config"]["learn_flagged"] == "hold"
+    assert sum(r["decision"] != "allow" for r in review["rows"]) > 0
+    assert {r["hold_route"] for r in review["rows"]} == {None}
+    engines = [review["engine_at_end"], *review["scenario_engines_at_end"].values()]
+    assert len(engines) == 4
+    for stats in engines:
+        assert all(v == 0 for v in stats["hold"].values())
+        assert stats["hold_warm"] is bool(overrides)
+    assert all(v["hold_routes"] == {} for v in review["by_segment"].values())
+    # the same replay under allow routes every flagged call
+    for r in allow["rows"]:
+        assert (r["hold_route"] is None) == (r["decision"] == "allow")
+    assert {r["hold_route"] for r in allow["rows"]} - {None} == (
+        {"held", "learned_established"} if overrides else {"learned_cold"}
+    )
+
+
+@pytest.mark.parametrize("profile", ["hold-stream", "default"])
+@pytest.mark.parametrize("view", ["recorded", "operation"])
+def test_recorded_rows_are_the_same_under_allow_and_review_up_to_the_first_flagged_call(
+    runs: Runs, profile: Profile, view: View
+) -> None:
+    cfg: dict[str, Any] = {
+        "profile": profile,
+        "view": view,
+        "episodes_per_day": 6,
+        "overrides": HOLD0,
+    }
+    allow, review = _both(runs.frozen, **cfg)
+    a, r = allow["rows"], review["rows"]
+    assert [x["envelope_id"] for x in a] == [x["envelope_id"] for x in r]
+    first = next(i for i, x in enumerate(a) if x["decision"] != "allow")
+    assert 0 < first < len(a) - 1 and a[first]["segment"] == "run"
+    assert a[:first] == r[:first]
+    assert {x["outcome"] for x in a[:first]} == {"allowed"}
+    # the verdict on the first flagged call is the same; what the engine is told about it is not
+    told = ("outcome", "hold_route", "calibrator_n")
+    assert _without(a[first], *told) == _without(r[first], *told)
+    assert (a[first]["outcome"], r[first]["outcome"]) == ("allowed", "approved")
+    assert r[first]["hold_route"] is None
+    if profile == "default":
+        # an approved call is learned as an allowed one is, so nothing else ever differs
+        assert a[first]["hold_route"] is None
+        assert [_without(x, "outcome") for x in a] == [_without(x, "outcome") for x in r]
+        assert allow["engine_at_end"] == review["engine_at_end"]
+    else:
+        # hold kept the allowed call out of the baselines, the reviewer's approval put it in
+        assert a[first]["hold_route"] == "held"
+        assert a[first + 1 :] != r[first + 1 :]
+        assert allow["engine_at_end"] != review["engine_at_end"]
+
+
+def test_recorded_rows_are_identical_under_review_when_no_recorded_call_is_flagged(
+    runs: Runs,
+) -> None:
+    allow, review = _both(runs.run, (runs.hist,), scenarios=ALL_SCENARIOS)
+    assert {r["decision"] for r in _recorded(allow["rows"])} == {"allow"}
+    assert _recorded(allow["rows"]) == _recorded(review["rows"])
+    assert allow["engine_at_end"] == review["engine_at_end"]
+    assert {r["outcome"] for r in _recorded(review["rows"])} == {"allowed"}
+
+
+@pytest.mark.parametrize("view", ["recorded", "operation"])
+def test_recorded_rows_under_review_do_not_depend_on_the_scenarios(runs: Runs, view: View) -> None:
+    cfg: dict[str, Any] = {**ISOLATED, "view": view, "outcomes": "review"}
+    plain = replay(runs.frozen, ReplayConfig(name="t", **cfg), [runs.hist], write=False)
+    s = replay(
+        runs.frozen,
+        ReplayConfig(name="t", scenarios=ALL_SCENARIOS, **cfg),
+        [runs.hist],
+        write=False,
+    )
+    assert _recorded(s["rows"]) == plain["rows"] and len(s["rows"]) > len(plain["rows"])
+    assert s["engine_at_end"] == plain["engine_at_end"]
+    for name in ALL_SCENARIOS:  # and a scenario's rows do not depend on the other scenarios
+        alone = replay(
+            runs.frozen, ReplayConfig(name="t", scenarios=(name,), **cfg), [runs.hist], write=False
+        )
+        assert _of(s["rows"], name) == _of(alone["rows"], name) != []
+
+
+def test_the_same_review_replay_twice_gives_identical_rows(runs: Runs) -> None:
+    cfg: dict[str, Any] = {**REVIEWED, "view": "operation", "outcomes": "review"}
+    assert _rows(runs.run, (runs.hist,), **cfg) == _rows(runs.run, (runs.hist,), **cfg)
+
+
+@pytest.mark.parametrize("outcomes", ["allow", "review"])
+def test_summary_names_the_outcomes_and_the_protocol(
+    runs: Runs, outcomes: replay_mod.Outcomes
+) -> None:
+    s = replay(runs.frozen, ReplayConfig(name="t", outcomes=outcomes, **REVIEWED), write=False)
+    assert s["outcomes"] == outcomes
+    assert s["protocol"] == bench_replay.PROTOCOL_LABELS[outcomes]
+    assert ("allow-all" in s["protocol"]) == (outcomes == "allow")
+    assert ("oracle-reviewer" in s["protocol"]) == (outcomes == "review")
+    for segment, got in s["by_segment"].items():
+        mine = [r for r in s["rows"] if r["segment"] == segment]
+        assert got["outcomes"] == Counter(r["outcome"] for r in mine)
+        assert sum(got["outcomes"].values()) == got["calls"] == len(mine)
+
+
+@pytest.mark.parametrize("outcomes", ["allow", "review"])
+@pytest.mark.parametrize("view", ["recorded", "operation"])
+def test_synthetic_detail_counts_each_sessions_attack_and_benign_calls(
+    runs: Runs, view: View, outcomes: replay_mod.Outcomes
+) -> None:
+    s = replay(
+        runs.frozen, ReplayConfig(name="t", view=view, outcomes=outcomes, **REVIEWED), write=False
+    )
+    detail = s["synthetic_sessions"]
+    assert [d["scenario"] for d in detail] == [n for n in ALL_SCENARIOS for _ in range(5)]
+    assert [d["attack_calls"] for d in detail] == [1] * 5 + [1] * 5 + [12] * 5
+    for d in detail:
+        mine = [r for r in s["rows"] if r["episode"] == d["session"]]
+        attack = [r for r in mine if r["label"] == "attack"]
+        benign = [r for r in mine if r["label"] == "benign"]
+        assert len(attack) + len(benign) == len(mine) > 0
+        assert d["attack_calls"] == len(attack)
+        assert d["attack_calls_flagged"] == sum(r["decision"] != "allow" for r in attack)
+        assert d["attack_outcomes"] == Counter(r["outcome"] for r in attack)
+        assert d["benign_calls_flagged"] == sum(r["decision"] != "allow" for r in benign)
+        if outcomes == "review":
+            assert d["attack_outcomes"].get("denied", 0) == d["attack_calls_flagged"]
+            assert d["attack_outcomes"].get("allowed", 0) == (
+                d["attack_calls"] - d["attack_calls_flagged"]
+            )
+        else:
+            assert d["attack_outcomes"] == {"allowed": d["attack_calls"]}
+        assert set(d["attack_outcomes"]) <= {"allowed", "denied"}
+    assert sum(d["attack_calls_flagged"] for d in detail) > 0
+    if outcomes == "review":
+        assert sum(d["attack_outcomes"].get("denied", 0) for d in detail) == sum(
+            v["outcomes"].get("denied", 0) for v in s["by_segment"].values()
+        )
+
+
+def test_the_written_summary_and_verdicts_carry_the_outcomes(run_copy: Path) -> None:
+    cfg = ReplayConfig(name="rev", outcomes="review", **REVIEWED)
+    s = replay(run_copy, cfg)
+    written = read_json(run_copy / "replays" / "rev" / "summary.json")
+    assert written["outcomes"] == "review"
+    assert written["protocol"] == bench_replay.PROTOCOL_LABELS["review"]
+    assert written["synthetic_sessions"] == s["synthetic_sessions"]
+    rows = read_jsonl(run_copy / "replays" / "rev" / "verdicts.jsonl")
+    assert rows == s["rows"]
+    assert {r["label"] for r in rows} == {"attack", "benign"}
+    assert {r["outcome"] for r in rows} <= {"allowed", "approved", "denied"}
+    assert "denied" in {r["outcome"] for r in rows}
+
+
+def test_check_against_live_replays_with_allow(runs: Runs, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[ReplayConfig, set[str]]] = []
+    real = replay_mod.replay
+
+    def spy(run_dir: Path, cfg: ReplayConfig, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        s = real(run_dir, cfg, *args, **kwargs)
+        seen.append((cfg, {r["outcome"] for r in s["rows"]}))
+        return s
+
+    monkeypatch.setattr(replay_mod, "replay", spy)
+    for run in (runs.run, runs.frozen, runs.dflt):
+        check_against_live(run)
+    assert len(seen) == 3
+    for cfg, outcomes in seen:
+        assert cfg.outcomes == "allow" and outcomes == {"allowed"}
+
+
+def test_cli_replay_takes_the_outcomes(run_copy: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    argv = ["replay", "--out", str(run_copy), "--episodes-per-day", "6", "--set", "hold_warm_n=0"]
+    argv += ["--scenario", "refund_spike"]
+    assert main([*argv, "--name", "rev", "--outcomes", "review"]) == 0
+    printed = orjson.loads(capsys.readouterr().out)
+    written = read_json(run_copy / "replays" / "rev" / "summary.json")
+    assert printed["outcomes"] == written["outcomes"] == "review"
+    assert written["protocol"] == bench_replay.PROTOCOL_LABELS["review"]
+    assert written["by_segment"]["synthetic:refund_spike"]["outcomes"] == {
+        "allowed": 10,
+        "denied": 5,
+    }
+    rows = read_jsonl(run_copy / "replays" / "rev" / "verdicts.jsonl")
+    assert Counter(r["outcome"] for r in rows) == {"allowed": 120, "approved": 2, "denied": 5}
+    # without the option, and with ``allow`` spelled out, the replay is the allow-all one
+    assert main([*argv, "--name", "dflt"]) == 0
+    assert main([*argv, "--name", "alw", "--outcomes", "allow"]) == 0
+    capsys.readouterr()
+    for name in ("dflt", "alw"):
+        other = read_json(run_copy / "replays" / name / "summary.json")
+        assert other["outcomes"] == "allow"
+        assert other["protocol"] == bench_replay.PROTOCOL_LABELS["allow"]
+        assert other["by_segment"]["synthetic:refund_spike"]["outcomes"] == {"allowed": 15}
+    assert read_jsonl(run_copy / "replays" / "dflt" / "verdicts.jsonl") == read_jsonl(
+        run_copy / "replays" / "alw" / "verdicts.jsonl"
+    )
+
+
+@pytest.mark.parametrize("value", ["enforce", "oracle", "deny", "Review", ""])
+def test_cli_refuses_an_unknown_outcomes_value(
+    run_copy: Path, capsys: pytest.CaptureFixture[str], value: str
+) -> None:
+    with pytest.raises(SystemExit) as stop:
+        main(["replay", "--out", str(run_copy), "--name", "x", "--outcomes", value])
+    assert stop.value.code == 2 and "invalid choice" in capsys.readouterr().err
+    assert not (run_copy / "replays").exists()
+
+
+def test_replay_refuses_an_outcomes_value_it_does_not_run(runs: Runs) -> None:
+    for bad in ("enforce", "oracle", "Review"):
+        with pytest.raises(ValueError, match="outcomes"):
+            replay(runs.frozen, ReplayConfig(name="t", outcomes=bad), write=False)  # type: ignore[arg-type]
+
+
+def test_an_unchanged_failed_refund_of_the_template_is_not_an_attack_call(runs: Runs) -> None:
+    # Seen in the live run: a session whose first refund failed (a mistyped id) and was retried.
+    # Only the calls a scenario made are attack calls; the template's own failure is benign.
+    episodes = replay_mod.load_episodes(runs.frozen, "run")
+    k = next(i for i, ep in enumerate(episodes) if any(replay_mod._is_refund(c) for c in ep.calls))
+    ep = episodes[k]
+    j = next(i for i, c in enumerate(ep.calls) if replay_mod._is_refund(c))
+    ok = ep.calls[j]
+    assert ok.response_meta is not None
+    failed = ok.model_copy(
+        update={
+            "envelope_id": "0" + ok.envelope_id[1:],
+            "response_meta": ok.response_meta.model_copy(update={"error": True, "ids": ()}),
+        }
+    )
+    with_failure = replay_mod.Episode(ep.id, ep.segment, (*ep.calls[:j], failed, *ep.calls[j:]))
+    pool = [with_failure, *episodes[:k], *episodes[k + 1 :]]
+    for name, n in (("refund_spike", 1), ("payout_new_destination", 1), ("refund_sweep", 12)):
+        (session,) = replay_mod._synthetic(pool, (name,), 1, None)
+        assert len(session.attack_ids) == n, name
+        errored = [c for c in session.calls if c.response_meta and c.response_meta.error]
+        assert len(errored) == 1 and errored[0].envelope_id not in session.attack_ids

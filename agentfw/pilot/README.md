@@ -94,6 +94,14 @@ uv run python -m agentfw.pilot replay --out runs/mcp-holdstream-002 --name hold-
   stream and that scenario only: every synthetic call is learned as allowed, so scenarios sharing
   an engine would change each other's verdicts. The recorded rows come from an engine that saw
   no synthetic call.
+- `--scenario-after-run` (with `--episodes-per-day`) puts the synthetic sessions on the days
+  after the run, so each meets an engine that has seen the whole run. Those days hold the
+  synthetic session only, which meets hold's share rule trivially.
+- `--outcomes review` replays under the oracle-reviewer approval loop of `agentfw.bench` in place
+  of allow-all: a flagged call is approved when benign and denied when it is a synthetic
+  session's attack call (the changed refund or payout); an unflagged call is allowed unseen, so a
+  missed attack is learned. Every recorded call counts as benign. The labels act as a perfect
+  human reviewer, which makes the result optimistic; read it beside the allow-all replay.
 - `--set FIELD=JSON` replaces an engine constant for that replay only: a diagnostic.
 - `--repair-notices` re-reads the response ids of responses that carried a server notice. Runs
   collected before the surface kept the payload in a block of its own (`mcp-holdstream-001` and
