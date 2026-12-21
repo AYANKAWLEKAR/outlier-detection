@@ -1,0 +1,155 @@
+{
+  "server": "fs",
+  "version": "2.5.0",
+  "source": "readme",
+  "probed_at": null,
+  "runtime": null,
+  "server_sha256": null,
+  "lock_sha256": null,
+  "tools": {
+    "read_text_file": {
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "read_multiple_files": {
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "list_directory": {
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "directory_tree": {
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "search_files": {
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "get_file_info": {
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "list_allowed_directories": {
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "write_file": {
+      "read_only": false,
+      "destructive": true,
+      "idempotent": true,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "edit_file": {
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "append_file": {
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "create_directory": {
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "move_file": {
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "copy_file": {
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "delete_file": {
+      "read_only": false,
+      "destructive": true,
+      "idempotent": true,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "delete_directory": {
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "read_file": {
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "offered": false,
+      "definition": null,
+      "digest": null
+    },
+    "read_media_file": {
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "offered": false,
+      "definition": null,
+      "digest": null
+    },
+    "list_directory_with_sizes": {
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "offered": false,
+      "definition": null,
+      "digest": null
+    }
+  }
+}

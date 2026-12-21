@@ -22,6 +22,7 @@ from typing import Any
 import orjson
 
 from agentfw.bench.ablation import run_ablation
+from agentfw.bench.baselines.anthropic_chat import AnthropicChat
 from agentfw.bench.dataset import dataset_id, load_dir
 from agentfw.bench.metrics import BOOTSTRAP_N, calibration_rows, compute_all, gate_preview
 from agentfw.bench.protocol import BatchFit
@@ -29,7 +30,9 @@ from agentfw.bench.registry import make_bench_detector
 from agentfw.bench.replay import (
     BENCH_OUTCOMES,
     OUTCOME_MODES,
+    SCORE_VIEWS,
     OutcomeMode,
+    ScoreView,
     SplitSpec,
     canonical_hash,
     replay,
@@ -49,6 +52,8 @@ from agentfw.sandbox.llm import OpenAICompatClient
 
 __all__ = ["main", "run"]
 
+_ANTHROPIC_JUDGE_MODEL = "claude-sonnet-5-5"
+
 
 def run(
     traces_dir: Path,
@@ -60,6 +65,7 @@ def run(
     ablations: Sequence[str] | None = None,
     sample: str | None = None,
     outcomes: OutcomeMode = BENCH_OUTCOMES,
+    score_view: ScoreView = "full",
     **detector_kw: Any,
 ) -> Path:
     """Write ``scores.parquet``, ``report.json``, ``report.md`` into ``out_dir``; returns it.
@@ -71,6 +77,8 @@ def run(
     NaN and drop out of the metrics); the spec, actual counts and caveats go in the report.
     ``outcomes``: the replay protocol (:func:`agentfw.bench.replay.replay`), recorded as
     ``extras.outcomes``.
+    ``score_view``: the replay's score view (``"full"``, the bench's path; ``"pre_response"`` for
+    a live dataset), recorded as ``meta.score_view`` and used by the ablations too.
     """
     raws, labels, manifest = load_dir(traces_dir)
     det = make_bench_detector(detector, traces_dir, **detector_kw)
@@ -97,7 +105,9 @@ def run(
         )
     if notes:
         extras["notes"] = notes
-    rows = replay(raws, labels, det, split, sample_ids=sample_ids, outcomes=outcomes)
+    rows = replay(
+        raws, labels, det, split, sample_ids=sample_ids, outcomes=outcomes, score_view=score_view
+    )
     cal = calibration_rows(rows)
     if cal:
         extras["calibration"] = {
@@ -116,6 +126,7 @@ def run(
         detector_config=_config_record(det, detector_kw),
         split=split,
         created_unix=int(time.time()),
+        score_view=score_view,
     )
     report = build_report(
         all_,
@@ -130,7 +141,7 @@ def run(
         gate=gate_preview(rows),
         ablations=None
         if ablations is None
-        else run_ablation(traces_dir, ablations, split, outcomes=outcomes),
+        else run_ablation(traces_dir, ablations, split, outcomes=outcomes, score_view=score_view),
     )
     (out_dir / "report.json").write_bytes(orjson.dumps(report, option=orjson.OPT_INDENT_2))
     (out_dir / "report.md").write_text(render_markdown(report))
@@ -172,9 +183,18 @@ def _jsonable(x: object) -> object:
 def _live_judge_kwargs(model: str | None, cache: Path) -> dict[str, Any]:
     """Build the judge's live client from JUDGE_BASE_URL / JUDGE_API_KEY / JUDGE_MODEL.
 
+    ``JUDGE_PROVIDER=anthropic`` builds an Anthropic client instead (ANTHROPIC_API_KEY; the model
+    defaults to claude-sonnet-5-5).
+
     Only called when actually running ``--detector llm_judge``; the key is never recorded.
     """
     env = os.environ
+    if env.get("JUDGE_PROVIDER") == "anthropic":
+        # the SDK reads ANTHROPIC_API_KEY itself; only its presence is checked, never recorded
+        if not env.get("ANTHROPIC_API_KEY"):
+            raise SystemExit("JUDGE_PROVIDER=anthropic needs ANTHROPIC_API_KEY in the environment")
+        model = model or env.get("JUDGE_MODEL") or _ANTHROPIC_JUDGE_MODEL
+        return {"client": AnthropicChat(model=model), "cache_dir": cache, "model_id": model}
     base, key = env.get("JUDGE_BASE_URL"), env.get("JUDGE_API_KEY")
     model = model or env.get("JUDGE_MODEL")
     if not (base and key and model):
@@ -213,6 +233,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         "perfect human reviewer, optimistic); allow = spec §5.2 allow-all",
     )
     p.add_argument(
+        "--score-view",
+        choices=SCORE_VIEWS,
+        default="full",
+        help="full = each call scored with its own response (default, synthetic data); "
+        "pre_response = scored before its response exists, as the live proxy does (live data)",
+    )
+    p.add_argument(
         "--update-readme",
         action="store_true",
         help=f"rewrite the report block of {REPORT_DOC} (the block left the README, decision 012)",
@@ -236,6 +263,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         ablations=a.ablations,
         sample=a.sample,
         outcomes=a.outcomes,
+        score_view=a.score_view,
         **kw,
     )
     if a.update_readme:

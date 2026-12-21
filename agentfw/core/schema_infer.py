@@ -60,7 +60,7 @@ the 1024 cap is estimated as ``len(distinct) + distinct_overflow`` (an upper bou
 from __future__ import annotations
 
 import math
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, Self
 
@@ -116,6 +116,26 @@ class TypeRecord:
     confidence: float = 0.0
     changes: int = 0
     reservoir_size: int = 64
+    # Derived from ``window`` (Task 3.2, speed only): the sums of its first four components and
+    # the multiplicity of its fifth, kept equal to a recount by ``_push``. Never serialized;
+    # rebuilt from ``window`` on construction (``from_dict`` included).
+    w_num: int = field(init=False, compare=False, repr=False)
+    w_bool: int = field(init=False, compare=False, repr=False)
+    w_id: int = field(init=False, compare=False, repr=False)
+    w_len: int = field(init=False, compare=False, repr=False)
+    w_stored: Counter[str] = field(init=False, compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self.rebuild_window_counters()
+
+    def rebuild_window_counters(self) -> None:
+        """Recount the derived window counters from ``window``."""
+        w = self.window
+        self.w_num = sum(o[0] for o in w)
+        self.w_bool = sum(o[1] for o in w)
+        self.w_id = sum(o[2] for o in w)
+        self.w_len = sum(o[3] for o in w)
+        self.w_stored = Counter(o[4] for o in w)
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -289,7 +309,25 @@ class TypeInference:
             j = _splitmix64(rec.seed ^ (rec.n_total * 0x9E3779B97F4A7C15 & _MASK)) % rec.n_total
             if j < rec.reservoir_size:
                 rec.reservoir[j] = stored
-        rec.window.append((num, boolish, idlike, length, stored))
+        w = rec.window
+        if w.maxlen != 0:  # deque(maxlen=0) keeps nothing: the append was a no-op before 3.2
+            if w.maxlen is not None and len(w) == w.maxlen:  # the append evicts w[0]
+                o_num, o_bool, o_id, o_len, o_stored = w[0]
+                rec.w_num -= o_num
+                rec.w_bool -= o_bool
+                rec.w_id -= o_id
+                rec.w_len -= o_len
+                left = rec.w_stored[o_stored] - 1
+                if left:
+                    rec.w_stored[o_stored] = left
+                else:
+                    del rec.w_stored[o_stored]
+            w.append((num, boolish, idlike, length, stored))
+            rec.w_num += num
+            rec.w_bool += boolish
+            rec.w_id += idlike
+            rec.w_len += length
+            rec.w_stored[stored] += 1
 
         if rec.type is FieldType.BOOL and _contradicts_bool(v, num):
             rec.type, rec.confidence = FieldType.NUMERIC, rec.n_numeric / rec.n_total
@@ -311,10 +349,8 @@ class TypeInference:
         if w.maxlen is None or len(w) < w.maxlen:
             return None
         n = len(w)
-        n_num = sum(o[0] for o in w)
-        n_bool = sum(o[1] for o in w)
-        n_id = sum(o[2] for o in w)
-        new, conf = _classify(n, n_num, n_bool, n_id, sum(o[3] for o in w), len({o[4] for o in w}))
+        n_num, n_bool, n_id = rec.w_num, rec.w_bool, rec.w_id  # = sums over the window
+        new, conf = _classify(n, n_num, n_bool, n_id, rec.w_len, len(rec.w_stored))
         old = rec.type
         if new is old:
             rec.confidence = conf

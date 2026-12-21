@@ -14,3 +14,4 @@ results/
 traces/
 runs/
 bench/cache/
+.tier2-tools/

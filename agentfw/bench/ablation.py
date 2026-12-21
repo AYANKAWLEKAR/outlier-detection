@@ -8,7 +8,7 @@ bucket), and the final ``state_bytes``. ``workers > 1`` replays variants in para
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from functools import lru_cache
@@ -18,9 +18,10 @@ from agentfw.bench.dataset import load_dir
 from agentfw.bench.metrics import compute_all
 from agentfw.bench.protocol import Detector
 from agentfw.bench.registry import DETECTORS, make_bench_detector
-from agentfw.bench.replay import OutcomeMode, ScoreRow, SplitSpec, replay
+from agentfw.bench.replay import OutcomeMode, ScoreRow, ScoreView, SplitSpec, replay
 from agentfw.core.config import EngineConfig
 from agentfw.core.envelope import Label, RawCall
+from agentfw.core.hints import ToolHint
 
 __all__ = ["AblationRow", "ablation_row", "parallel_map", "replay_detector", "run_ablation"]
 
@@ -47,18 +48,26 @@ def replay_detector(
     split: SplitSpec,
     cfg: EngineConfig | None,
     outcomes: OutcomeMode,
+    *,
+    hints: Mapping[str, ToolHint] | None = None,
+    score_view: ScoreView = "full",
 ) -> tuple[list[ScoreRow], Detector]:
     """Replay one registry detector (an engine variant gets ``cfg``; ``None``: its default config)
     over a dataset directory. ``outcomes`` is :func:`agentfw.bench.replay.replay`'s outcome mode,
     always stated by the caller (the benchmark protocol is ``BENCH_OUTCOMES``, decision 008).
-    An engine variant gets the dataset's ``schemas.jsonl`` as hints (``make_bench_detector``)."""
+    An engine variant gets ``hints`` when given (a live dataset passes
+    ``agentfw.bench.dataset.live_hints``), else the dataset's ``schemas.jsonl`` as hints
+    (``make_bench_detector``); a baseline takes no hints and ignores them. ``score_view`` is
+    :func:`~agentfw.bench.replay.replay`'s (``"full"``: today's path)."""
     if detector not in DETECTORS:
         raise KeyError(f"unknown detector {detector!r}; available: {sorted(DETECTORS)}")
     raws, labels = _load(str(traces_dir))
     engine = detector == "engine" or detector.startswith("engine-")
-    kw = {"cfg": cfg} if cfg is not None and engine else {}
+    kw: dict[str, object] = {"cfg": cfg} if cfg is not None and engine else {}
+    if hints is not None and engine:
+        kw["hints"] = dict(hints)
     det = make_bench_detector(detector, traces_dir, **kw)
-    return replay(raws, labels, det, split, outcomes=outcomes), det
+    return replay(raws, labels, det, split, outcomes=outcomes, score_view=score_view), det
 
 
 def ablation_row(
@@ -83,9 +92,11 @@ def parallel_map[T, R](fn: Callable[[T], R], items: Sequence[T], workers: int) -
         return list(ex.map(fn, items))
 
 
-def _one(job: tuple[str, str, SplitSpec, EngineConfig | None, int, OutcomeMode]) -> AblationRow:
-    traces_dir, variant, split, cfg, n_boot, outcomes = job
-    rows, det = replay_detector(traces_dir, variant, split, cfg, outcomes=outcomes)
+def _one(
+    job: tuple[str, str, SplitSpec, EngineConfig | None, int, OutcomeMode, ScoreView],
+) -> AblationRow:
+    traces_dir, variant, split, cfg, n_boot, outcomes, view = job
+    rows, det = replay_detector(traces_dir, variant, split, cfg, outcomes=outcomes, score_view=view)
     return ablation_row(variant, rows, det.state_bytes(), n_boot=n_boot)
 
 
@@ -98,11 +109,13 @@ def run_ablation(
     cfg: EngineConfig | None = None,
     n_boot: int = 0,
     workers: int = 1,
+    score_view: ScoreView = "full",
 ) -> list[AblationRow]:
     """One :class:`AblationRow` per variant, in order, each replayed with ``outcomes`` (stated by
-    the caller; ``run`` passes its own). Unknown variants raise ``KeyError`` first."""
+    the caller; ``run`` passes its own) and ``score_view``. Unknown variants raise ``KeyError``
+    first."""
     unknown = [v for v in variants if v not in DETECTORS]
     if unknown:
         raise KeyError(f"unknown detectors {unknown}; available: {sorted(DETECTORS)}")
-    jobs = [(str(traces_dir), v, split, cfg, n_boot, outcomes) for v in variants]
+    jobs = [(str(traces_dir), v, split, cfg, n_boot, outcomes, score_view) for v in variants]
     return parallel_map(_one, jobs, workers)

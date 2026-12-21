@@ -2,19 +2,22 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import orjson
 import pyarrow.parquet as pq
 
 from agentfw.core.envelope import Label, RawCall
 from agentfw.core.hints import ToolHint
-from agentfw.core.schemas import hints_from_schemas, load_schemas
+from agentfw.core.schemas import ToolSchema, hints_from_schemas, load_schemas
 from agentfw.synth.generate import GenerateConfig, Manifest, pre_trajectory_traces_sha
 
 __all__ = [
     "dataset_id",
+    "live_hints",
+    "live_hints_from_schemas",
     "load_dir",
     "load_labels",
     "load_labels_list",
@@ -72,6 +75,29 @@ def load_schema_hints(d: str | Path) -> dict[str, ToolHint]:
     captured tool, no kind or field hints. ``{}`` when the directory has no schemas file."""
     p = Path(d) / "schemas.jsonl"
     return hints_from_schemas(load_schemas(p), {}) if p.exists() else {}
+
+
+def live_hints_from_schemas(schemas: Mapping[str, ToolSchema]) -> dict[str, ToolHint]:
+    """Hints as a live run builds them (``agentfw.pilot.firewall.hints_from_tools``, read back from
+    recorded schema rows as ``agentfw.pilot.replay._hints`` does): the annotations, a tool kind
+    where ``read_only`` declares one, ``has_schema=True``, no field hints."""
+    out: dict[str, ToolHint] = {}
+    for tool, s in schemas.items():
+        a = s.annotations
+        kind: Literal["read", "write"] | None = None
+        if a.read_only is not None:
+            kind = "read" if a.read_only else "write"
+        out[tool] = ToolHint(kind=kind, annotations=a, has_schema=True)
+    return out
+
+
+def live_hints(traces_dir: str | Path) -> dict[str, ToolHint]:
+    """The live engine's hints of a packaged live dataset, from its ``schemas.jsonl``
+    (:func:`live_hints_from_schemas`; the last row of a tool wins). Unlike
+    :func:`load_schema_hints` they carry the tool kind, as the live run's did; every replay of a
+    live dataset passes them. ``{}`` when the directory has no schemas file."""
+    p = Path(traces_dir) / "schemas.jsonl"
+    return live_hints_from_schemas(load_schemas(p)) if p.exists() else {}
 
 
 def dataset_id(d: str | Path) -> str:

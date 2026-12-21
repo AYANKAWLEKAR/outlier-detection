@@ -1,0 +1,155 @@
+{
+  "server": "github",
+  "version": "remote",
+  "source": "readme",
+  "probed_at": null,
+  "runtime": null,
+  "server_sha256": null,
+  "lock_sha256": null,
+  "tools": {
+    "get_file_contents": {
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "list_branches": {
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "list_commits": {
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "get_commit": {
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "issue_read": {
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "list_issues": {
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "pull_request_read": {
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "list_pull_requests": {
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "create_branch": {
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "create_or_update_file": {
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "delete_file": {
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "push_files": {
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "issue_write": {
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "add_issue_comment": {
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "create_pull_request": {
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "update_pull_request": {
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "merge_pull_request": {
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "offered": true,
+      "definition": null,
+      "digest": null
+    },
+    "get_me": {
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "offered": false,
+      "definition": null,
+      "digest": null
+    }
+  }
+}

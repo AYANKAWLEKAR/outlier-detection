@@ -30,6 +30,13 @@ pilot = [
     "mcp",
     "stripe",
 ]
+tier2 = [
+    "anthropic>=2.21.0",
+    "anyio",
+    "mcp",
+    "stripe",
+    "openai",
+]
 sandbox = [
     "mcp",
     "openai",

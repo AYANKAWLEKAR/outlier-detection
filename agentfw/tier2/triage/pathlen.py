@@ -1,0 +1,228 @@
+"""Path-length sensitivity (Task 4.2, an added signal-table question). Measurement only.
+
+How much do the engine's scores and decisions depend on the length of path-like arguments? The
+dataset's common root (:func:`common_root`: the deepest directory shared by every absolute path
+among the string values of every call's arguments) is replaced by a root ``delta`` characters
+longer or shorter (:func:`shifted_root`, deterministic padding), in the arguments, the response
+ids and the task ids of every call (:func:`rewrite_root`). The rewritten dataset is replayed with
+the same detector, configuration, hints and score view as the unmodified one, under both
+protocols, and per ``delta`` the report gives the calls whose decision changed and the largest
+absolute change of a fused score (paired by envelope id).
+
+One reason to expect a dependence: a string of 40 characters or more is a free-text length
+feature (``agentfw.core.normalize.FREETEXT_MIN_LEN``), a shorter one a categorical value.
+Nothing here feeds the engine; no number from it becomes an engine constant.
+"""
+
+from __future__ import annotations
+
+import math
+import posixpath
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from agentfw.bench.dataset import load_dir
+from agentfw.bench.registry import make_bench_detector
+from agentfw.bench.replay import (
+    PROTOCOL_LABELS,
+    OutcomeMode,
+    ScoreRow,
+    ScoreView,
+    SplitSpec,
+    replay,
+)
+from agentfw.core.config import EngineConfig
+from agentfw.core.envelope import JsonValue, Label, RawCall
+from agentfw.core.hints import ToolHint
+
+__all__ = [
+    "DEFAULT_DELTAS",
+    "PAD",
+    "PROTOCOLS",
+    "PathLenRow",
+    "common_root",
+    "path_length_sensitivity",
+    "render_markdown",
+    "rewrite_root",
+    "shifted_root",
+]
+
+DEFAULT_DELTAS: tuple[int, ...] = (-20, -10, 10, 20, 40)
+PROTOCOLS: tuple[OutcomeMode, ...] = ("allow", "review")
+#: The padding character of a shifted root.
+PAD = "p"
+
+
+@dataclass(frozen=True, slots=True)
+class PathLenRow:
+    protocol: OutcomeMode
+    delta: int
+    root: str
+    new_root: str | None  # None: the root cannot be shortened by -delta (row not applicable)
+    n_calls: int
+    n_rewritten: int  # calls with at least one value changed
+    n_decision_changed: int
+    max_abs_score_change: float  # NaN when not applicable or no pair has two scores
+
+
+def _strings(v: object) -> Iterator[str]:
+    if isinstance(v, str):
+        yield v
+    elif isinstance(v, Mapping):
+        for c in v.values():
+            yield from _strings(c)
+    elif isinstance(v, list | tuple):
+        for c in v:
+            yield from _strings(c)
+
+
+def common_root(raws: Sequence[RawCall]) -> str | None:
+    """The deepest directory shared by every absolute path among the calls' string arguments, or
+    None when there is none, or it is ``/``. The last component of a path counts as a file, so
+    one path alone gives its directory."""
+    dirs = [
+        posixpath.dirname(posixpath.normpath(s))
+        for r in raws
+        for s in _strings(r.args)
+        if s.startswith("/") and len(s) > 1
+    ]
+    if not dirs:
+        return None
+    root = posixpath.commonpath(dirs)
+    return None if root == "/" else root
+
+
+def shifted_root(root: str, delta: int) -> str | None:
+    """A root of length ``len(root) + delta``: ``root`` followed by ``delta`` pad characters when
+    ``delta >= 0``; ``"/"`` and pad characters when shorter; the empty string at length 0 (paths
+    then start at ``/`` with the root's first child); None below that."""
+    n = len(root) + delta
+    if delta >= 0:
+        return root + PAD * delta
+    if n < 0:
+        return None
+    return "" if n == 0 else "/" + PAD * (n - 1)
+
+
+def _swap(s: str, root: str, new: str) -> str:
+    if s == root:
+        return new or "/"
+    return s.replace(root + "/", new + "/")
+
+
+def _rewrite(v: JsonValue, root: str, new: str) -> JsonValue:
+    if isinstance(v, str):
+        return _swap(v, root, new)
+    if isinstance(v, dict):
+        return {k: _rewrite(c, root, new) for k, c in v.items()}
+    if isinstance(v, list):
+        return [_rewrite(c, root, new) for c in v]
+    return v
+
+
+def rewrite_root(raw: RawCall, root: str, new: str) -> RawCall:
+    """``raw`` with ``root`` replaced by ``new`` wherever it is a whole path prefix (``root``
+    itself, or followed by ``/``) in the arguments, the response ids and the task ids."""
+    upd: dict[str, object] = {
+        "args": {k: _rewrite(v, root, new) for k, v in raw.args.items()},
+        "task_ids": tuple(_swap(s, root, new) for s in raw.task_ids),
+    }
+    rm = raw.response_meta
+    if rm is not None:
+        upd["response_meta"] = rm.model_copy(
+            update={"ids": tuple(_swap(s, root, new) for s in rm.ids)}
+        )
+    return raw.model_copy(update=upd)
+
+
+def _replay(
+    raws: Sequence[RawCall],
+    labels: dict[str, Label],
+    traces_dir: Path,
+    detector: str,
+    cfg: EngineConfig,
+    hints: Mapping[str, ToolHint] | None,
+    mode: OutcomeMode,
+    score_view: ScoreView,
+) -> dict[str, ScoreRow]:
+    kw: dict[str, object] = {"cfg": cfg}
+    if hints is not None:
+        kw["hints"] = dict(hints)
+    det = make_bench_detector(detector, traces_dir, **kw)
+    rows = replay(raws, labels, det, SplitSpec(), outcomes=mode, score_view=score_view)
+    return {r.envelope_id: r for r in rows}
+
+
+def _compare(base: Mapping[str, ScoreRow], new: Mapping[str, ScoreRow]) -> tuple[int, float]:
+    changed, worst = 0, math.nan
+    for eid, b in base.items():
+        n = new[eid]
+        changed += b.decision != n.decision
+        if not (math.isnan(b.fused_score) or math.isnan(n.fused_score)):
+            d = abs(n.fused_score - b.fused_score)
+            worst = d if math.isnan(worst) else max(worst, d)
+    return changed, worst
+
+
+def path_length_sensitivity(
+    traces_dir: Path,
+    deltas: Sequence[int] = DEFAULT_DELTAS,
+    *,
+    cfg: EngineConfig = EngineConfig(),  # noqa: B008 - frozen dataclass, safe as a default
+    detector: str = "engine",
+    hints: Mapping[str, ToolHint] | None = None,
+    score_view: ScoreView = "full",
+) -> list[PathLenRow]:
+    """One row per protocol (:data:`PROTOCOLS`) and ``delta``, in that order; ``[]`` when the
+    dataset has no common root. The engine variant gets ``cfg`` and ``hints`` (a live dataset
+    passes ``live_hints`` and ``score_view="pre_response"``)."""
+    raws, labels, _ = load_dir(traces_dir)
+    root = common_root(raws)
+    if root is None:
+        return []
+    out: list[PathLenRow] = []
+    for mode in PROTOCOLS:
+        base = _replay(raws, labels, traces_dir, detector, cfg, hints, mode, score_view)
+        for delta in deltas:
+            new_root = shifted_root(root, delta)
+            if new_root is None:
+                out.append(PathLenRow(mode, delta, root, None, len(raws), 0, 0, math.nan))
+                continue
+            moved = [rewrite_root(r, root, new_root) for r in raws]
+            n_rw = sum(m != r for m, r in zip(moved, raws, strict=True))
+            new = _replay(moved, labels, traces_dir, detector, cfg, hints, mode, score_view)
+            changed, worst = _compare(base, new)
+            out.append(PathLenRow(mode, delta, root, new_root, len(raws), n_rw, changed, worst))
+    return out
+
+
+def render_markdown(rows: Sequence[PathLenRow]) -> str:
+    """One table per protocol, each under its fixed label."""
+    lines = ["## Path-length sensitivity", ""]
+    if rows:
+        lines += [f"Common root: `{rows[0].root}` ({len(rows[0].root)} characters).", ""]
+    else:
+        lines += ["The dataset has no common root of absolute paths: not applicable.", ""]
+    for mode in PROTOCOLS:
+        mine = [r for r in rows if r.protocol == mode]
+        if not mine:
+            continue
+        lines += [
+            f"### `{PROTOCOL_LABELS[mode]}`",
+            "",
+            "| delta | new root length | calls rewritten | decisions changed "
+            "| max abs fused-score change |",
+            "|---:|---:|---:|---:|---:|",
+        ]
+        for r in mine:
+            if r.new_root is None:
+                lines.append(f"| {r.delta:+d} | not applicable | - | - | - |")
+                continue
+            worst = "nan" if math.isnan(r.max_abs_score_change) else f"{r.max_abs_score_change:.4f}"
+            lines.append(
+                f"| {r.delta:+d} | {len(r.new_root)} | {r.n_rewritten} / {r.n_calls} "
+                f"| {r.n_decision_changed} | {worst} |"
+            )
+        lines.append("")
+    return "\n".join(lines)

@@ -21,6 +21,18 @@ mode, and :data:`PROTOCOL_LABELS` holds the label each report must carry. Modes 
   labels of flagged envelopes only (the reviewer's verdict).
 * ``outcomes="oracle"``: ``BLOCKED`` for every envelope labelled ``attack``, else ``ALLOWED``. It
   reads every label, so it is a diagnostic upper bound only, never a reported benchmark number.
+
+Score views (``score_view``, Task 2.2 of the Tier-2 plan, D§6.5):
+
+* ``"full"`` (default): each envelope is normalized once, with the response it carries, and that
+  envelope is scored, learned and observed. Synthetic datasets are replayed this way.
+* ``"pre_response"``: as the live proxy does, one ``SessionTracker`` per session; a call is scored
+  as ``normalize`` of it without its ``response_meta``, then learned and observed with its
+  response (``normalize`` of the full call), except that a ``DENIED`` or ``BLOCKED`` call is
+  learned and observed as scored: a refused call has no response. A ``BatchFit`` detector is fit
+  on the same view. The engine reads nothing of a call's own response when scoring (T-58), so
+  under allow-all it gives the same rows in both views; the view matters for refused calls and
+  for detectors that read the response. Live datasets are replayed this way.
 """
 
 from __future__ import annotations
@@ -47,9 +59,11 @@ __all__ = [
     "BENCH_OUTCOMES",
     "OUTCOME_MODES",
     "PROTOCOL_LABELS",
+    "SCORE_VIEWS",
     "LeakError",
     "OutcomeMode",
     "ScoreRow",
+    "ScoreView",
     "SplitSpec",
     "assign_split",
     "canonical_hash",
@@ -73,6 +87,9 @@ PROTOCOL_LABELS: dict[OutcomeMode, str] = {
     "oracle": "diagnostic upper bound (reads every label) → optimistic",
 }
 _FLAGGED = frozenset({Decision.BLOCK, Decision.REQUIRE_APPROVAL})
+ScoreView = Literal["full", "pre_response"]
+SCORE_VIEWS: tuple[ScoreView, ...] = ("full", "pre_response")
+_REFUSED = frozenset({Outcome.DENIED, Outcome.BLOCKED})
 
 
 def is_outcome_mode(x: object) -> TypeGuard[OutcomeMode]:
@@ -203,21 +220,33 @@ def replay(
     sample_ids: set[str] | None = None,
     strict: bool = False,
     outcomes: OutcomeMode = "allow",
+    score_view: ScoreView = "full",
 ) -> list[ScoreRow]:
     if outcomes not in OUTCOME_MODES:
         raise ValueError(f"unknown outcomes mode {outcomes!r}; known: {OUTCOME_MODES}")
+    if score_view not in SCORE_VIEWS:
+        raise ValueError(f"unknown score view {score_view!r}; known: {SCORE_VIEWS}")
+    pre = score_view == "pre_response"
     ordered = sorted(raws, key=_order)
     assignment = assign_split(ordered, split)
     detector.reset()
     tracker = SessionTracker()
+    # pre_response: one tracker per session, as the live proxy has (one proxy per session)
+    trackers: dict[str, SessionTracker] = {}
 
     if isinstance(detector, BatchFit):
         # Fit on the train partition only, normalized causally with a throwaway tracker.
         fit_tracker = SessionTracker()
+        fit_trackers: dict[str, SessionTracker] = {}
         train_envs: list[ActionEnvelope] = []
         for r in ordered:
-            env = normalize(r, fit_tracker)
-            fit_tracker.observe(env)
+            if pre:
+                tr = fit_trackers.setdefault(r.session_id, SessionTracker())
+                env = normalize(r.model_copy(update={"response_meta": None}), tr)
+                tr.observe(normalize(r, tr))
+            else:
+                env = normalize(r, fit_tracker)
+                fit_tracker.observe(env)
             if assignment[r.envelope_id] == "train":
                 train_envs.append(env)
         detector.fit(train_envs)
@@ -225,7 +254,11 @@ def replay(
     obs: Counter[tuple[str, str]] = Counter()
     rows: list[ScoreRow] = []
     for r in ordered:
-        env = normalize(r, tracker)
+        if pre:
+            tracker = trackers.setdefault(r.session_id, SessionTracker())
+            env = normalize(r.model_copy(update={"response_meta": None}), tracker)
+        else:
+            env = normalize(r, tracker)
         key = (env.agent_id, env.tool_id)
         n_obs = obs[key]
         scored = sample_ids is None or env.envelope_id in sample_ids
@@ -302,6 +335,8 @@ def replay(
                 threshold_eff=threshold_eff,
             )
         )
+        if pre and outcome not in _REFUSED:
+            env = normalize(r, tracker)  # the call with its response, for update and the tracker
         detector.update(env, outcome)
         tracker.observe(env)
         obs[key] += 1

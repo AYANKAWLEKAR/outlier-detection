@@ -25,7 +25,7 @@ from agentfw.bench.metrics import (
     GatePreview,
     Metrics,
 )
-from agentfw.bench.replay import SplitSpec, protocol_label
+from agentfw.bench.replay import ScoreView, SplitSpec, protocol_label
 
 __all__ = [
     "README_END",
@@ -56,6 +56,9 @@ class RunMeta(BaseModel):
     detector_config: dict[str, Any]
     split: SplitSpec
     created_unix: int
+    #: The replay's score view (``agentfw.bench.replay``): ``"full"`` (the bench's path) or
+    #: ``"pre_response"`` (each call scored before its response exists, as live).
+    score_view: ScoreView = "full"
 
 
 def git_sha() -> str:
@@ -189,7 +192,7 @@ def render_markdown(report: Mapping[str, object]) -> str:
         f"seed {meta['seed']}, git `{str(meta['git_sha'])[:10]}`, "
         f"dataset `{str(meta['dataset_sha'])[:12]}`.",
         "",
-        *_protocol_md(_dict(report["extras"]).get("outcomes")),
+        *_protocol_md(_dict(report["extras"]).get("outcomes"), meta.get("score_view")),
         "#### Headline",
         "",
         _row(["Metric", "All rows", "Warm only (headline)"]),
@@ -250,7 +253,9 @@ def render_markdown(report: Mapping[str, object]) -> str:
         f"Control (benign-unusual) FPR: {_f(ctrl['all'])} all, {_f(ctrl['warm'])} warm.",
         "",
     ]
-    lines += _gate_md(report.get("gate"), _dict(report["extras"]).get("outcomes"))
+    lines += _gate_md(
+        report.get("gate"), _dict(report["extras"]).get("outcomes"), meta.get("score_view")
+    )
     lines += _ablations_md(report.get("ablations"))
 
     lines += [
@@ -292,14 +297,27 @@ def render_markdown(report: Mapping[str, object]) -> str:
     return "\n".join(lines)
 
 
-def _protocol_md(outcomes: object) -> list[str]:
-    """The replay protocol's label (``extras.outcomes``); nothing for reports that lack it."""
-    if outcomes is None:
+def _view_md(score_view: object) -> list[str]:
+    """The score view (``meta.score_view``), printed under the protocol label; nothing for
+    reports written before it was recorded."""
+    if score_view is None:
         return []
-    return [f"Protocol: {protocol_label(outcomes)}.", ""]
+    what = {
+        "full": "each call scored with its own response, the bench's path",
+        "pre_response": "each call scored before its response exists, as the live proxy does",
+    }.get(str(score_view), "unknown score view")
+    return [f"Score view: `{score_view}` ({what}).", ""]
 
 
-def _gate_md(gate: object, outcomes: object) -> list[str]:
+def _protocol_md(outcomes: object, score_view: object = None) -> list[str]:
+    """The replay protocol's label (``extras.outcomes``) and the score view beside it; nothing
+    for reports that lack them."""
+    if outcomes is None:
+        return _view_md(score_view)
+    return [f"Protocol: {protocol_label(outcomes)}.", "", *_view_md(score_view)]
+
+
+def _gate_md(gate: object, outcomes: object, score_view: object = None) -> list[str]:
     """The run's gate section: one protocol only, so it never states the Tier-1 gate result.
 
     Headed with the protocol's label and ended with the amended criterion's verdict under that
@@ -312,6 +330,7 @@ def _gate_md(gate: object, outcomes: object) -> list[str]:
     lines += [
         f"Protocol: {label}.",
         "",
+        *_view_md(score_view),
         "Warm test rows, live per-agent thresholds, attack level (slow_drift excluded). Amended "
         f"criterion (spec A1.7): per family attack recall >= {GATE_RECALL:g} and among-the-reasons "
         f"share >= {GATE_SHARE:g}, benign FPR <= {GATE_BENIGN_FPR:g}. Among-the-reasons share = "

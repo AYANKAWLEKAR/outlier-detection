@@ -1,0 +1,308 @@
+"""GitHub REST client and write budget (no network: ``httpx2.MockTransport``)."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from typing import Any
+
+import httpx2
+import pytest
+from pydantic import SecretStr
+
+from agentfw.tier2.gh_rest import GitHubFault, GitHubRefusal, GitHubRest, WriteBudget
+
+TOKEN = "github_pat_SECRETVALUE123"
+
+
+class FakeTime:
+    def __init__(self) -> None:
+        self.t = 1000.0
+        self.sleeps: list[float] = []
+
+    def clock(self) -> float:
+        return self.t
+
+    def sleep(self, s: float) -> None:
+        self.sleeps.append(s)
+        self.t += s
+
+
+def make_budget(ft: FakeTime, **kw: Any) -> WriteBudget:
+    return WriteBudget(clock=ft.clock, sleep=ft.sleep, **kw)
+
+
+def make_rest(
+    handler: Callable[[httpx2.Request], httpx2.Response],
+    budget: WriteBudget | None = None,
+    token: str = TOKEN,
+) -> GitHubRest:
+    client = httpx2.Client(transport=httpx2.MockTransport(handler))
+    return GitHubRest("o/r", SecretStr(token), client=client, budget=budget)
+
+
+def test_budget_blocks_the_401st_write_in_an_hour() -> None:
+    ft = FakeTime()
+    b = make_budget(ft, min_spacing_s=0.0)
+    for _ in range(400):
+        b.charge()
+    assert ft.sleeps == []
+    assert b.used() == 400
+    b.charge()
+    assert sum(ft.sleeps) == pytest.approx(3600.0)
+    assert b.used() == 1
+
+
+def test_min_spacing_between_charged_writes() -> None:
+    ft = FakeTime()
+    b = make_budget(ft, min_spacing_s=1.0)
+    b.charge()
+    assert ft.sleeps == []
+    b.charge()
+    assert ft.sleeps == [pytest.approx(1.0)]
+    ft.t += 5.0
+    b.charge()
+    assert len(ft.sleeps) == 1
+
+
+def test_note_counts_without_sleeping() -> None:
+    ft = FakeTime()
+    b = make_budget(ft, limit_per_hour=2)
+    b.note()
+    b.note(3)
+    assert b.used() == 4
+    assert ft.sleeps == []
+
+
+def test_wait_for_blocks_until_slots_and_pause_clear() -> None:
+    ft = FakeTime()
+    b = make_budget(ft, limit_per_hour=3)
+    b.note(3)
+    b.pause_until(ft.t + 4000.0)
+    assert b.paused_until == pytest.approx(ft.t + 4000.0)
+    start = ft.t
+    b.wait_for(2)
+    assert ft.t - start >= 4000.0  # the later of the pause and the slot release
+    assert b.used() == 0  # old writes aged out
+    b.wait_for(3)  # fits now, no more sleeping
+    n = len(ft.sleeps)
+    b.wait_for(3)
+    assert len(ft.sleeps) == n
+
+
+def test_rest_rate_limit_is_a_fault_and_pauses_the_budget() -> None:
+    ft = FakeTime()
+    b = make_budget(ft)
+    rest = make_rest(
+        lambda r: httpx2.Response(
+            403,
+            headers={"retry-after": "30"},
+            json={"message": "You have exceeded a secondary rate limit"},
+        ),
+        b,
+    )
+    with pytest.raises(GitHubFault):
+        rest.write("POST", "/issues", {"title": "t"})
+    assert b.rate_limit_faults == 1
+    assert b.paused_until == pytest.approx(ft.t + 30.0)
+
+
+def test_permission_403_is_a_refusal_not_a_fault() -> None:
+    ft = FakeTime()
+    b = make_budget(ft)
+    rest = make_rest(
+        lambda r: httpx2.Response(
+            403, json={"message": "Resource not accessible by personal access token"}
+        ),
+        b,
+    )
+    with pytest.raises(GitHubRefusal):
+        rest.get("/issues")
+    assert b.rate_limit_faults == 0
+    assert b.paused_until is None
+
+
+def test_404_is_a_refusal() -> None:
+    rest = make_rest(lambda r: httpx2.Response(404, json={"message": "Not Found"}))
+    with pytest.raises(GitHubRefusal):
+        rest.get("/nope")
+
+
+def test_5xx_401_and_network_errors_are_faults() -> None:
+    for status in (500, 502, 401):
+
+        def h(r: httpx2.Request, s: int = status) -> httpx2.Response:
+            return httpx2.Response(s, json={"message": "x"})
+
+        rest = make_rest(h)
+        with pytest.raises(GitHubFault):
+            rest.get("/x")
+
+    def boom(r: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError("down", request=r)
+
+    with pytest.raises(GitHubFault):
+        make_rest(boom).get("/x")
+
+
+def test_token_is_absent_from_errors_and_repr() -> None:
+    def echo(r: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(422, text=f"bad credentials {TOKEN}")
+
+    rest = make_rest(echo)
+    assert TOKEN not in repr(rest)
+    assert TOKEN not in str(rest)
+    with pytest.raises(GitHubRefusal) as ei:
+        rest.get("/x")
+    assert TOKEN not in str(ei.value)
+    assert TOKEN not in repr(ei.value)
+
+    def boom(r: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError(f"cannot reach with {TOKEN}", request=r)
+
+    with pytest.raises(GitHubFault) as ei2:
+        make_rest(boom).get("/x")
+    assert TOKEN not in str(ei2.value)
+    assert TOKEN not in repr(ei2.value)
+
+
+def test_requests_carry_auth_version_and_repo_url() -> None:
+    seen: list[httpx2.Request] = []
+
+    def h(r: httpx2.Request) -> httpx2.Response:
+        seen.append(r)
+        return httpx2.Response(200, json={"ok": True})
+
+    rest = make_rest(h)
+    assert rest.get("/issues", state="open") == {"ok": True}
+    req = seen[0]
+    assert str(req.url) == "https://api.github.com/repos/o/r/issues?state=open"
+    assert req.headers["authorization"] == f"Bearer {TOKEN}"
+    assert req.headers["x-github-api-version"] == "2022-11-28"
+
+
+def test_write_charges_the_budget_and_handles_204() -> None:
+    ft = FakeTime()
+    b = make_budget(ft)
+    rest = make_rest(lambda r: httpx2.Response(204), b)
+    assert rest.write("DELETE", "/issues/1/lock", None) is None
+    assert b.used() == 1
+
+
+def test_classic_token_is_detected_from_the_scopes_header() -> None:
+    rest = make_rest(lambda r: httpx2.Response(200, json={}, headers={"x-oauth-scopes": "repo"}))
+    kind_before: str = rest.token_kind  # prefix only, until a response says otherwise
+    assert kind_before == "fine_grained"
+    rest.get("/")
+    assert rest.token_kind == "classic"
+    assert (
+        make_rest(lambda r: httpx2.Response(200, json={}), token="ghp_abc").token_kind == "unknown"
+    )
+
+
+def test_paged_follows_link_headers() -> None:
+    def h(r: httpx2.Request) -> httpx2.Response:
+        page = r.url.params.get("page", "1")
+        if page == "1":
+            return httpx2.Response(
+                200,
+                json=[1, 2],
+                headers={"link": '<https://api.github.com/repos/o/r/issues?page=2>; rel="next"'},
+            )
+        return httpx2.Response(200, json=[3])
+
+    assert make_rest(h).paged("/issues") == [1, 2, 3]
+
+
+def test_paged_refuses_a_next_link_on_another_host_without_sending_the_token() -> None:
+    seen: list[httpx2.Request] = []
+
+    def h(r: httpx2.Request) -> httpx2.Response:
+        seen.append(r)
+        return httpx2.Response(
+            200, json=[1], headers={"link": '<https://evil.example/steal?page=2>; rel="next"'}
+        )
+
+    with pytest.raises(GitHubFault) as ei:
+        make_rest(h).paged("/issues")
+    assert len(seen) == 1
+    assert all(r.url.host == "api.github.com" for r in seen)
+    assert TOKEN not in str(ei.value)
+
+
+def test_paged_refuses_a_look_alike_host_prefix() -> None:
+    def h(r: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            200, json=[1], headers={"link": '<https://api.github.com.evil.example/x>; rel="next"'}
+        )
+
+    with pytest.raises(GitHubFault):
+        make_rest(h).paged("/issues")
+
+
+def test_paged_raises_on_a_non_list_body() -> None:
+    for body in ({"message": "odd"}, "text", None):
+
+        def h(r: httpx2.Request, b: Any = body) -> httpx2.Response:
+            return httpx2.Response(200, json=b)
+
+        with pytest.raises(GitHubFault):
+            make_rest(h).paged("/issues")
+
+
+def test_negative_or_non_finite_retry_after_is_clamped() -> None:
+    cases = {"-5": 1.0, "0": 1.0, "nan": 60.0, "inf": 60.0, "7": 7.0}
+    for value, expected in cases.items():
+        ft = FakeTime()
+        b = make_budget(ft)
+
+        def h(r: httpx2.Request, v: str = value) -> httpx2.Response:
+            return httpx2.Response(429, headers={"retry-after": v}, json={"message": "slow"})
+
+        with pytest.raises(GitHubFault):
+            make_rest(h, b).get("/x")
+        assert b.paused_until == pytest.approx(ft.t + expected), value
+
+
+def test_429_without_any_hint_is_a_fault_with_the_default_pause() -> None:
+    ft = FakeTime()
+    b = make_budget(ft)
+    rest = make_rest(lambda r: httpx2.Response(429, json={"message": "Too Many"}), b)
+    with pytest.raises(GitHubFault):
+        rest.get("/x")
+    assert b.rate_limit_faults == 1
+    assert b.paused_until == pytest.approx(ft.t + 60.0)
+
+
+def test_exhausted_rate_limit_with_reset_time_pauses_until_the_reset() -> None:
+    ft = FakeTime()
+    b = make_budget(ft)
+    reset = time.time() + 120.0
+    rest = make_rest(
+        lambda r: httpx2.Response(
+            403,
+            headers={"x-ratelimit-remaining": "0", "x-ratelimit-reset": str(reset)},
+            json={"message": "API rate limit exceeded"},
+        ),
+        b,
+    )
+    with pytest.raises(GitHubFault):
+        rest.get("/x")
+    assert b.rate_limit_faults == 1
+    assert ft.t + 100.0 < b.paused_until < ft.t + 125.0  # type: ignore[operator]
+
+
+def test_a_huge_pause_hint_is_capped_at_one_hour() -> None:
+    for headers in (
+        {"retry-after": "999999"},
+        {"x-ratelimit-remaining": "0", "x-ratelimit-reset": str(time.time() + 86_400.0)},
+    ):
+        ft = FakeTime()
+        b = make_budget(ft)
+
+        def h(r: httpx2.Request, hd: dict[str, str] = headers) -> httpx2.Response:
+            return httpx2.Response(429, headers=hd, json={"message": "slow"})
+
+        with pytest.raises(GitHubFault):
+            make_rest(h, b).get("/x")
+        assert b.paused_until == pytest.approx(ft.t + 3600.0), headers

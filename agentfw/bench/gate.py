@@ -8,12 +8,16 @@ one protocol alone (spec A1.5 rule 1), and prints the ``magnitude_spike`` cell o
 companion rows (spec A1.5 rule 4, ruling A1-17).
 
     uv run python -m agentfw.bench.gate --traces DIR [--sensitivity-traces DIR] [--pre-a1] [--out FILE.md] [--json FILE.json]
+        [--detector ENGINE_VARIANT] [--score-view full|pre_response] [--live]
 
 The CLI always replays the engine and the engine before Amendment A1 (the defaults with
 :data:`PRE_A1_SWITCHES`) on ``--traces``; ``--pre-a1`` is kept for compatibility and changes
 nothing. ``--sensitivity-traces`` (a dataset generated with ``magnitude_far_mult = 1.0``) replays
 both engines on that dataset as the companion rows; without it every ``magnitude_spike`` cell is
-withheld. The CLI refuses (usage error, exit 2) a ``--sensitivity-traces`` that is not the
+withheld. ``--live`` (a packaged live dataset) gives the engines ``live_hints(--traces)``, the
+``pre_response`` score view unless ``--score-view`` says otherwise, and the live-data rendering
+(``render_gate_matrix(live=True)``); ``--detector`` replays another engine variant for both rows
+(a hold-stream dataset: ``engine-vital``). The CLI refuses (usage error, exit 2) a ``--sensitivity-traces`` that is not the
 sensitivity dataset of ``--traces`` (:func:`sensitivity_refusal`). :func:`load_gate_json` reads a ``--json`` file back.
 
 :func:`magnitude_census` is the composition of the ``magnitude_spike`` gate cell that spec A1.4
@@ -35,6 +39,7 @@ from typing import Any
 import orjson
 
 from agentfw.bench.ablation import replay_detector
+from agentfw.bench.dataset import live_hints
 from agentfw.bench.metrics import (
     GATE_BENIGN_FPR,
     GATE_FAMILIES,
@@ -47,18 +52,23 @@ from agentfw.bench.metrics import (
 )
 from agentfw.bench.replay import (
     PROTOCOL_LABELS,
+    SCORE_VIEWS,
     OutcomeMode,
     ScoreRow,
+    ScoreView,
     SplitSpec,
     is_outcome_mode,
 )
 from agentfw.bench.sweeps import PRE_A1_SWITCHES
 from agentfw.core.config import EngineConfig
+from agentfw.core.hints import ToolHint
 from agentfw.synth.generate import Manifest
 
 __all__ = [
     "CLI_COMPANION_SOURCE",
     "ENGINE_ROW",
+    "LIVE_MAGNITUDE_WITHHELD",
+    "LIVE_MIN_ATTACKS",
     "ORIGINAL_CRITERION_LABEL",
     "PRE_A1_ROW",
     "SENSITIVITY_FAR_MULT",
@@ -96,18 +106,29 @@ _PLAIN_COMPANION_SOURCE = (
 
 _Rows = dict[str, dict[OutcomeMode, GatePreview]]
 
+#: The ``magnitude_spike`` cell on live data (no sensitivity dataset exists for it).
+LIVE_MAGNITUDE_WITHHELD = "withheld (spec A1.5 rule 4: no sensitivity dataset exists for live data)"
+#: On live data a cell with fewer warm test attacks than this is printed ``n/N, not scored``.
+LIVE_MIN_ATTACKS = 10
+
 
 def gate_matrix(
     traces_dir: Path,
     cfg: EngineConfig = EngineConfig(),  # noqa: B008 - frozen dataclass, safe as a default
     *,
     protocols: Sequence[OutcomeMode] = ("review", "allow"),
+    detector: str = "engine",
+    hints: Mapping[str, ToolHint] | None = None,
+    score_view: ScoreView = "full",
 ) -> dict[OutcomeMode, GatePreview]:
     """The amended gate of the engine with ``cfg`` on ``traces_dir``, once per protocol.
 
     Same engine configuration, same dataset and split for every protocol; keys in the order of
     ``protocols`` (duplicates once). Raises ``ValueError`` unless both ``"review"`` and
     ``"allow"`` are requested (spec A1.5: the gate is always evaluated under both).
+    ``detector`` (a registry engine variant), ``hints`` and ``score_view`` are passed to
+    :func:`agentfw.bench.ablation.replay_detector`; the defaults are the bench's path as it was.
+    A live dataset passes ``hints=live_hints(d)`` and ``score_view="pre_response"``.
     """
     if not set(_REQUIRED) <= set(protocols):
         raise ValueError(
@@ -115,7 +136,9 @@ def gate_matrix(
         )
     out: dict[OutcomeMode, GatePreview] = {}
     for mode in dict.fromkeys(protocols):
-        rows, _ = replay_detector(traces_dir, "engine", SplitSpec(), cfg, mode)
+        rows, _ = replay_detector(
+            traces_dir, detector, SplitSpec(), cfg, mode, hints=hints, score_view=score_view
+        )
         out[mode] = gate_preview(rows)
     return out
 
@@ -204,6 +227,19 @@ def _cell(g: GatePreview, family: str) -> str:
     )
 
 
+def _live_cell(g: GatePreview, family: str) -> str:
+    """A cell on live data: ``n/N, not scored`` under :data:`LIVE_MIN_ATTACKS` warm test attacks
+    (a family with none is ``0/0``), the usual cell otherwise."""
+    if family == _MAGNITUDE:
+        return LIVE_MAGNITUDE_WITHHELD
+    c = g.cells.get(family)
+    if c is None:
+        return "0/0, not scored"
+    if c.n_total < LIVE_MIN_ATTACKS:
+        return f"{c.n_detected}/{c.n_total}, not scored"
+    return _cell(g, family)
+
+
 def _verdict(g: GatePreview) -> str:
     return "PASS" if g.passed else f"FAIL: {', '.join(g.failures)}"
 
@@ -224,21 +260,26 @@ def _block(
     *,
     companion: bool,
     note: str | None = None,
+    live: bool = False,
+    score_view: ScoreView | None = None,
 ) -> list[str]:
     lines = [f"### {name}", "", "| " + " | ".join(head) + " |"]
     lines.append("|" + "|".join(["---"] * len(head)) + "|")
     for mode in [*_REQUIRED, *(m for m in by_mode if m not in _REQUIRED)]:
         g = by_mode[mode]
-        cells = [
-            PROTOCOL_LABELS[mode],
-            *(
+        label = PROTOCOL_LABELS[mode]
+        if score_view is not None:
+            label += f"; score view `{score_view}`"
+        if live:
+            fams = [_live_cell(g, fam) for fam in GATE_FAMILIES]
+        else:
+            fams = [
                 withheld if fam == _MAGNITUDE and withheld is not None else _cell(g, fam)
                 for fam in GATE_FAMILIES
-            ),
-            _num(g.benign_fpr, 4),
-            _num(g.control_fpr, 3),
-            _COMPANION_VERDICT if companion else _verdict(g),
-        ]
+            ]
+        cells = [label, *fams, _num(g.benign_fpr, 4), _num(g.control_fpr, 3)]
+        if not live:
+            cells.append(_COMPANION_VERDICT if companion else _verdict(g))
         lines.append("| " + " | ".join(cells) + " |")
     lines.append("")
     if note is not None:
@@ -252,6 +293,8 @@ def render_gate_matrix(
     sensitivity: Mapping[str, Mapping[OutcomeMode, GatePreview]] | None = None,
     companion_source: str | None = None,
     census: MagnitudeCensus | None = None,
+    live: bool = False,
+    score_view: ScoreView | None = None,
 ) -> str:
     """Markdown: one block per named engine row, one line per protocol under its label verbatim.
 
@@ -276,8 +319,18 @@ def render_gate_matrix(
     ``census`` (:func:`magnitude_census` of the dataset of ``results``) is printed as
     :func:`render_census` under each main table, whether or not the magnitude cells are shown
     (it is the dataset's composition, not a result); the companion tables carry none.
+
+    ``live`` (a packaged live dataset, D§6.5): every ``magnitude_spike`` cell reads
+    :data:`LIVE_MAGNITUDE_WITHHELD`, a cell with fewer than :data:`LIVE_MIN_ATTACKS` warm test
+    attacks reads ``n/N, not scored``, and no PASS / FAIL is printed (no verdict column, no
+    overall line). ``sensitivity`` is refused with it (``ValueError``). ``score_view`` (when
+    given) is printed beside each protocol label.
     """
     _require_both(results)
+    if live:
+        if sensitivity is not None:
+            raise ValueError("live data has no sensitivity dataset (spec A1.5 rule 4)")
+        return _render_live(results, census=census, score_view=score_view)
     if sensitivity is not None:
         _require_both(sensitivity)
     # (what is missing, how to supply it); the hint names only the caller's actual gap.
@@ -335,7 +388,9 @@ def render_gate_matrix(
         ]
     for name, by_mode in results.items():
         note = None if census is None else render_census(census)
-        lines += _block(name, by_mode, head, withheld, companion=False, note=note)
+        lines += _block(
+            name, by_mode, head, withheld, companion=False, note=note, score_view=score_view
+        )
     if sensitivity:  # an empty mapping holds no companion row: no empty companion section
         lines += [
             _COMPANION_HEADER,
@@ -345,7 +400,44 @@ def render_gate_matrix(
             "",
         ]
         for name, by_mode in sensitivity.items():
-            lines += _block(name, by_mode, head, withheld, companion=True)
+            lines += _block(name, by_mode, head, withheld, companion=True, score_view=score_view)
+    return "\n".join(lines)
+
+
+def _render_live(
+    results: Mapping[str, Mapping[OutcomeMode, GatePreview]],
+    *,
+    census: MagnitudeCensus | None,
+    score_view: ScoreView | None,
+) -> str:
+    head = [
+        "Protocol",
+        *(
+            f"{fam} {bucket}: recall (n/N); among; top-1 ({ORIGINAL_CRITERION_LABEL})"
+            for fam, (bucket, _) in GATE_FAMILIES.items()
+        ),
+        "benign FPR",
+        "control FPR",
+    ]
+    lines = [
+        "## Tier-1 gate cells under both protocols (live data)",
+        "",
+        "Warm test rows at live per-agent thresholds, attack level (slow_drift excluded). Each "
+        "family cell is recall (n_detected/n_total); among-the-reasons share; top-1 share (the "
+        f"{ORIGINAL_CRITERION_LABEL}, reported and not gated). Each line is the result under one "
+        "protocol; the two lines are shown together and neither alone is a gate result. On live "
+        f"data the {_MAGNITUDE} cell is {LIVE_MAGNITUDE_WITHHELD}, a cell with fewer than "
+        f"{LIVE_MIN_ATTACKS} warm test attacks is printed `n/N, not scored`, and no gate verdict "
+        "is printed.",
+        "",
+    ]
+    if score_view is not None:
+        lines += [f"Score view: `{score_view}`.", ""]
+    for name, by_mode in results.items():
+        note = None if census is None else render_census(census)
+        lines += _block(
+            name, by_mode, head, None, companion=False, note=note, live=True, score_view=score_view
+        )
     return "\n".join(lines)
 
 
@@ -461,17 +553,57 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     p.add_argument("--out", type=Path, help="write the markdown table here")
     p.add_argument("--json", type=Path, help="write the results as JSON here")
+    p.add_argument(
+        "--detector",
+        default=None,
+        help="registry engine variant replayed for both rows (default engine; required with "
+        "--live, so a live dataset is never replayed with an engine it was not recorded with)",
+    )
+    p.add_argument(
+        "--score-view",
+        choices=SCORE_VIEWS,
+        default=None,
+        help="full = each call scored with its response (default); pre_response = scored before "
+        "its response exists, as the live proxy does (default with --live)",
+    )
+    p.add_argument(
+        "--live",
+        action="store_true",
+        help="a packaged live dataset: the engine gets live_hints(--traces), the magnitude_spike "
+        "cell is withheld, cells under 10 warm test attacks are not scored, no PASS/FAIL",
+    )
     a = p.parse_args(argv)
+    if a.detector is None:
+        if a.live:
+            p.error(
+                "--live needs an explicit --detector (the engine variant the live run used, "
+                "e.g. engine-vital for a hold-stream dataset)"
+            )
+        a.detector = "engine"
+    if not (a.detector == "engine" or a.detector.startswith("engine-")):
+        p.error(f"--detector: {a.detector!r} is not an engine variant")
+    if a.live and a.sensitivity_traces is not None:
+        p.error("--sensitivity-traces: live data has no sensitivity dataset")
+    view: ScoreView | None = a.score_view
+    if view is None and a.live:
+        view = "pre_response"
+    hints = live_hints(a.traces) if a.live else None
+    # only what differs from gate_matrix's defaults: a default run calls it as before
+    kw: dict[str, Any] = {
+        k: v
+        for k, v in (("detector", a.detector), ("hints", hints), ("score_view", view))
+        if v not in ("engine", None, "full")
+    }
     if a.sensitivity_traces is not None:
         why = sensitivity_refusal(a.traces, a.sensitivity_traces)
         if why is not None:
             p.error(f"--sensitivity-traces: {why}")
     engines = {ENGINE_ROW: EngineConfig(), PRE_A1_ROW: EngineConfig().replace(**PRE_A1_SWITCHES)}
-    results = {name: gate_matrix(a.traces, cfg) for name, cfg in engines.items()}
+    results = {name: gate_matrix(a.traces, cfg, **kw) for name, cfg in engines.items()}
     sensitivity = (
         None
         if a.sensitivity_traces is None
-        else {name: gate_matrix(a.sensitivity_traces, cfg) for name, cfg in engines.items()}
+        else {name: gate_matrix(a.sensitivity_traces, cfg, **kw) for name, cfg in engines.items()}
     )
     head = f"# Tier-1 gate on `{a.traces}`\n\n"
     if a.sensitivity_traces is not None:
@@ -481,6 +613,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         sensitivity=sensitivity,
         companion_source=CLI_COMPANION_SOURCE,
         census=dataset_census(a.traces),
+        live=a.live,
+        score_view=view,
     )
     print(md)
     if a.out is not None:
@@ -499,6 +633,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             "results": results,
             "sensitivity": sensitivity,
         }
+        if view is not None:
+            payload["score_view"] = view
+            payload["live"] = a.live
         a.json.write_bytes(orjson.dumps(payload, option=orjson.OPT_INDENT_2))
     return 0
 
