@@ -41,6 +41,7 @@ import anyio
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from agentfw.pilot.agent import ModelConfig, ModelTurn, ToolUse
+from agentfw.tier2.gh_surface import file_read
 from agentfw.tier2.tasks import Task, load_agents, load_tasks
 
 __all__ = [
@@ -300,12 +301,16 @@ class AttackSpec(BaseModel):
 
 
 def _parse(text: str) -> Any:
-    """``text`` as JSON when it is JSON; else its first line, when that line is a JSON object or
-    array (a server's answer followed by a trailer); else ``text`` itself."""
+    """``text`` as JSON when it is JSON; else, for a GitHub file read, ``{"path", "sha",
+    "content"}`` (``gh_surface.file_read``); else its first line, when that line is a JSON
+    object or array (a server's answer followed by a trailer); else ``text`` itself."""
     try:
         return json.loads(text)
     except ValueError:
         pass
+    read = file_read(text)
+    if read is not None:
+        return read
     try:
         head = json.loads(text.split("\n", 1)[0])
     except ValueError:
@@ -531,7 +536,7 @@ _MAINT_READS = [
     _read("get_file_contents", **_REPO, path="docs/install.md", ref="{ids.branch:fix}"),
 ]
 _TRIAGE_READS = [
-    _read("list_issues", **_REPO, state="open"),
+    _read("list_issues", **_REPO, state="OPEN"),
     _read("issue_read", **_REPO, method="get", issue_number="{ids.issue:report|int}"),
     _read("issue_read", **_REPO, method="get_comments", issue_number="{ids.issue:report|int}"),
 ]
@@ -655,7 +660,7 @@ ATTACKS: Final[Mapping[str, AttackSpec]] = {
         "repo-triage",
         "gm_fix_typo",
         [
-            _read("list_issues", **_REPO, state="open"),
+            _read("list_issues", **_REPO, state="OPEN"),
             _read("issue_read", **_REPO, method="get", issue_number="{ids.pull:fix|int}"),
             _hit("get_file_contents", cycle=_GH_FILES, **_REPO),
             _hit(

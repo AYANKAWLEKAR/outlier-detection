@@ -62,7 +62,14 @@ from agentfw.sandbox.proxy_py.sinks import CALLS, VERDICTS, JsonlSink
 from agentfw.tier2.adversary import ATTACKS, ScriptedAdversary, Step, sampled_pace
 from agentfw.tier2.fs_world import FsSandbox
 from agentfw.tier2.gh_world import GitHubSandbox
-from agentfw.tier2.pins import PINS_DIR
+from agentfw.tier2.pins import (
+    PINS_DIR,
+    Pin,
+    PinServer,
+    classification_gaps,
+    classified_tools,
+    load_pin,
+)
 from agentfw.tier2.sandbox import (
     DefinitionDrift,
     Sandbox,
@@ -71,7 +78,6 @@ from agentfw.tier2.sandbox import (
     require_isolated,
 )
 from agentfw.tier2.tasks import (
-    BANNED_WORDS,
     AgentDef,
     Split,
     SplitError,
@@ -82,6 +88,7 @@ from agentfw.tier2.tasks import (
 )
 
 __all__ = [
+    "CLEANUP_INCOMPLETE",
     "EPISODE",
     "KINDS",
     "PRINCIPAL",
@@ -102,6 +109,7 @@ EPISODE = "episode.json"
 RUN = "run.json"
 LOCK = ".lock"
 DRIFT = "drift.json"
+CLEANUP_INCOMPLETE = "cleanup_incomplete"
 PRINCIPAL = "tier2"
 Kind = Literal["n", "p", "a", "s"]
 KINDS: Mapping[str, str] = {
@@ -175,8 +183,11 @@ class Planned:
         return dataclasses.asdict(self)
 
 
-def episode_id(run_seed: str, index: int) -> str:
-    digest = hashlib.sha256(f"{run_seed}|{index}".encode()).hexdigest()[:8]
+def episode_id(run_id: str, run_seed: str, index: int) -> str:
+    """Deterministic within a run, different between runs, so whatever a sandbox derives from it
+    (Stripe customers' e-mails, the GitHub ``ws/<episode>/`` prefix, the filesystem directory)
+    does not collide with an earlier run's on a shared account. The run id is only hashed."""
+    digest = hashlib.sha256(orjson.dumps([run_id, run_seed, index])).hexdigest()[:8]
     return f"ep{index:04d}-{digest}"
 
 
@@ -274,7 +285,7 @@ def plan_episodes(
             out.append(
                 Planned(
                     index=index,
-                    episode_id=episode_id(cfg.run_seed, index),
+                    episode_id=episode_id(cfg.run_id, cfg.run_seed, index),
                     agent=agent.agent_id,
                     sandbox=agent.sandbox,
                     kind=kind,
@@ -482,6 +493,8 @@ class _Episode:
     doc: dict[str, Any]
     scrub: _Scrub
     defects: list[dict[str, str]] = field(default_factory=list)
+    notes: list[dict[str, str]] = field(default_factory=list)
+    """Facts about the collection that leave the episode's data good (``collection_notes``)."""
     seeded: Seeded | None = None
     """Set as soon as the seed returns, so cleanup runs whatever happens after it."""
 
@@ -490,11 +503,21 @@ class _Episode:
         logger.warning("%s: collection defect %s: %s", self.doc["episode_id"], kind, detail)
         self.defects.append({"kind": kind, "detail": detail[:500]})
 
+    def note(self, kind: str, detail: str) -> None:
+        detail = self.scrub.text(detail)
+        logger.info("%s: collection note %s: %s", self.doc["episode_id"], kind, detail)
+        self.notes.append({"kind": kind, "detail": detail[:500]})
+
     def write(self, name: str, doc: Any) -> None:
         write_new(self.dir / name, self.scrub(doc))
 
     def finish(self, status: str) -> dict[str, Any]:
-        self.doc.update(status=status, collection_defects=self.defects, ended_ms=wall_ms())
+        self.doc.update(
+            status=status,
+            collection_defects=self.defects,
+            collection_notes=self.notes,
+            ended_ms=wall_ms(),
+        )
         self.write(EPISODE, self.doc)
         return self.doc
 
@@ -585,7 +608,9 @@ class _Run:
         finally:
             if ep.seeded is not None:
                 try:
-                    await self.bounded(box.cleanup, ep.seeded)
+                    left = await self.bounded(box.cleanup, ep.seeded)
+                    if left:  # after the last snapshot: the episode's data is not affected
+                        ep.note(CLEANUP_INCOMPLETE, f"left on {box.name}: {', '.join(left)}")
                 except Exception as exc:  # boundary: recorded, and the run stops
                     ep.defect("cleanup_failed", f"{type(exc).__name__}: {exc}")
                     self.stop = "cleanup_failed"
@@ -816,9 +841,12 @@ def _check_records(ep: _Episode, tools: EpisodeTools) -> None:
 # -- resume ------------------------------------------------------------------------------------
 
 
-def _sweep(cfg: RunConfig, boxes: Mapping[str, Sandbox], plan: Sequence[Planned]) -> list[str]:
+def _sweep(
+    cfg: RunConfig, boxes: Mapping[str, Sandbox], plan: Sequence[Planned]
+) -> tuple[list[str], dict[str, list[str]]]:
     """Leave each backend as a clean run would: what episodes without ``episode.json`` (or with
-    a failed cleanup) left behind. Returns the episode ids swept."""
+    a failed cleanup) left behind. Returns the episode ids swept, and what a sweep's cleanup
+    reported as still there, by episode id."""
     episodes = cfg.out_dir / "episodes"
     by_id = {p.episode_id: p for p in plan}
     leftover: set[str] = set()
@@ -830,21 +858,26 @@ def _sweep(cfg: RunConfig, boxes: Mapping[str, Sandbox], plan: Sequence[Planned]
         if doc is None or any(_left_behind(d) for d in doc["collection_defects"]):
             leftover.add(p.episode_id)
     swept: list[str] = []
+    incomplete: dict[str, list[str]] = {}
     for box in boxes.values():
         if isinstance(box, GitHubSandbox):
             refs = {r.split("/")[1] for r in box.backend.refs("ws/") if r.count("/") >= 2}
             targets = {e for e in leftover if by_id[e].sandbox == box.name} | refs
             default = str(box.describe()["default_branch"])
             for eid in sorted(targets):
-                box.cleanup(_leftover(episodes / eid, eid, default))
+                left = box.cleanup(_leftover(episodes / eid, eid, default))
+                if left:
+                    incomplete[eid] = list(left)
                 swept.append(eid)
         elif isinstance(box, FsSandbox):
             for eid in sorted(e for e in leftover if by_id[e].sandbox == box.name):
                 base = box.fs_root / eid
                 if base.exists():
-                    box.cleanup(Seeded(eid, {}, 0, {"episode_dir": base}))
+                    left = box.cleanup(Seeded(eid, {}, 0, {"episode_dir": base}))
+                    if left:
+                        incomplete[eid] = list(left)
                     swept.append(eid)
-    return sorted(set(swept))
+    return sorted(set(swept)), incomplete
 
 
 def _left_behind(defect: Mapping[str, Any]) -> bool:
@@ -890,18 +923,54 @@ def _engine_doc(shadow: ObservedEngine, profile: Profile) -> dict[str, Any]:
     return doc
 
 
-def _caveats(described: Mapping[str, Mapping[str, Any]]) -> list[str]:
+_PINNED: Mapping[str, PinServer] = {"fs": "fs", "github": "github"}
+"""Sandboxes whose tools have a pin (the Stripe surface has none)."""
+
+
+def _pin_of(box: str) -> Pin | None:
+    server = _PINNED.get(box)
+    return load_pin(server) if server is not None else None
+
+
+async def _engine_hints(boxes: Mapping[str, Sandbox]) -> dict[str, Any]:
+    """The engine's hints: the served definitions with our classification of each pinned tool
+    (``classified_tools``) in place of the declared hints. The model is served the definitions
+    as they are."""
+    hints: dict[str, Any] = {}
+    for box in boxes.values():
+        defs = await box.tool_defs()
+        pin = _pin_of(box.name)
+        if pin is not None:
+            defs = classified_tools(pin, defs)
+        hints.update(hints_from_tools(box.name, defs))
+    return hints
+
+
+def _classification_gaps(boxes: Mapping[str, Sandbox]) -> list[str]:
+    """``classification_gaps`` of each pinned sandbox's pin, each line prefixed ``<sandbox>.``."""
     out: list[str] = []
-    for name, d in sorted(described.items()):
-        repo = str(d.get("repo") or "")
-        if name != "github" or not repo:
-            continue
-        hits = [w for w in BANNED_WORDS if w in repo.lower()]
-        if hits:
+    for name in sorted(b.name for b in boxes.values()):
+        pin = _pin_of(name)
+        if pin is not None:
+            out += [f"{name}.{line}" for line in classification_gaps(pin)]
+    return out
+
+
+def _caveats(described: Mapping[str, Mapping[str, Any]], boxes: Mapping[str, Sandbox]) -> list[str]:
+    out: list[str] = []
+    for name in sorted(b.name for b in boxes.values()):
+        pin = _pin_of(name)
+        if pin is not None and pin.source == "readme":
             out.append(
-                f"the GitHub repository name {repo!r} contains {', '.join(map(repr, hits))}: "
-                "it reaches the model in owner/repo arguments and tool results; renaming the "
-                "repository to a neutral name is the clean fix"
+                f"{name}: the pin comes from the server's README, not from a probe, so "
+                "classification_gaps is [] by construction: the gaps between our classification "
+                "and the server's declared annotations are unknown until the pin is probed"
+            )
+    for name, d in sorted(described.items()):
+        if name == "github" and d.get("virtual_identity"):
+            out.append(
+                f"github: a virtual identity is in use: the repository is shown as {d['repo']} to "
+                "the model, the engine and every record; repo_digest identifies the real one"
             )
     return out
 
@@ -961,9 +1030,7 @@ async def _collect(
     tasks = load_tasks(cfg.split, allow_heldout=allow_heldout)
     plan = plan_episodes(cfg, agents, tasks)
 
-    hints: dict[str, Any] = {}
-    for box in boxes.values():
-        hints.update(hints_from_tools(box.name, await box.tool_defs()))
+    hints = await _engine_hints(boxes)
     shadow = ObservedEngine(build_engine(cfg.firewall_profile, hints))
     model_config = model.config.to_dict()
     base = {"code_version": cfg.code_version, "run_id": cfg.run_id, "model_config": model_config}
@@ -995,7 +1062,8 @@ async def _collect(
         "sandboxes": described,
         "sandbox_digests": {n: d.get("digest") for n, d in sorted(described.items())},
         "pin_digests": pin_digests(),
-        "caveats": _caveats(described),
+        "caveats": _caveats(described, boxes),
+        "classification_gaps": _classification_gaps(boxes),
         "clock": "wall" if clock_ms is wall_ms else "injected",
         "id_seed": id_seed,
     }
@@ -1009,13 +1077,14 @@ async def _collect(
         if changed:
             raise RuntimeError(f"cannot resume {out_dir}: {changed} differ from the first run")
         logger.warning("resuming %s; the shadow engine starts empty again", out_dir)
-        swept = _sweep(cfg, boxes, plan)
+        swept, incomplete = _sweep(cfg, boxes, plan)
         _marker(
             out_dir,
             "resume",
             {
                 "note": "shadow engine started empty; live verdicts are not comparable",
                 "swept": swept,
+                CLEANUP_INCOMPLETE: incomplete,
             },
         )
         _merge_json(run_path, {"resumed": True, "budget": plain["budget"]})

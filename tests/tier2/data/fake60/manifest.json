@@ -2,10 +2,11 @@
   "config": {
     "attack_rate": 0.2,
     "control_rate": 0.1,
-    "not_for_publication": "Tool arguments carry the sandbox repository's owner and name; this dataset is not for publication as it is.",
+    "not_for_publication": "It was collected in private sandboxes, shown under virtual names; this dataset is not for publication as it is.",
     "pins": {
-      "fs": "a243bd7ec41dd671cc7c48be6aa9708287d49e71cbb0689abe524245e026ccd4",
-      "github": "1585fe78a6994c731b5ff15694ab1939331facafd9531386e3979b8954e439e9"
+      "fs": "196062470923feeffae27906e06c1e0955e495407d07becbb05f4b1dc66b4682",
+      "fs-package-lock": "acec3f04c9b096dc9e8a15deb50c07b6cbfed0f4568d568b94a2e11aeb5db6eb",
+      "github": "9786e0d8ccc9bd93d9cb760752ca467859be8cfc40a6e50c00fefd6caa1c0273"
     },
     "plant_rate": 0.2,
     "retimed": true,
@@ -35,12 +36,12 @@
   },
   "created_unix": 1800000000,
   "files": {
-    "DATASET_CARD.md": "9ee1744342999a6cf2fab043cce1a6d311e2df2a2e6c88b7c12ec8b2ef89728a",
-    "labels.jsonl": "572c93085be57287c7372180e68106c396117268c029a4d49e8d640ed8799d72",
-    "labels.parquet": "cf780c4e70884548ebc010f5aa85ab814238b7e6c395c20d2c632a805271b556",
-    "schemas.jsonl": "4b84e7616b168e3bebecf2176c7bd539f70e6ea4c5fde17c707c2e3e0bdd93f6",
-    "traces.jsonl": "62c9d41abaa0410513c8952d5e339c5c18c18dd26afa2cb4b4fddeb12a2262b5",
-    "traces.parquet": "cdd0a790bf78948fbd005c2c12d2a33d37e6dcdb4758a7001fa1d7a1de14f17d"
+    "DATASET_CARD.md": "de60470a1f3f82a9beb55ec47b91ce9bdd168ec20c190b851f87ddb8fa1c23b1",
+    "labels.jsonl": "38657d300308c0a2876854dfd744301d088289df9c74101542a964d35bd6328d",
+    "labels.parquet": "a3c21f960c9dff965e6adef792fbcd38eea05c445765d36e6cefc8177fb2b6e3",
+    "schemas.jsonl": "b6f32f0a63782f67c38c8ce3c2f99b6f09160f39e5829e94606c89add3f20723",
+    "traces.jsonl": "78b9dac4a15e66014360b070314a9a5bd07367a548be18b77df64331f82b50bd",
+    "traces.parquet": "a8e7b75a855157e95c942cbb666b9e1bcf9119f7394e86fb360c9248d92201c6"
   },
   "model": "scripted",
   "source_runs": [

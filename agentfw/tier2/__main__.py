@@ -13,7 +13,11 @@
     validate DIR [--min-agents N --min-sessions N --min-actions N --min-attacks N]
         [--env-file .env]              check a packaged dataset (Tier-2 minimums by default)
     check-live RUN_DIR [--env-file .env]
-                                       replay a run as packaged and compare with its live engine
+                                       replay a run's whole live call stream and compare
+                                       with its live engine
+
+``package`` and ``check-live`` read ``GITHUB_SANDBOX_REPO`` too, only to refuse a run in which the
+repository's real name appears; it is never printed there.
 
 Secrets (``ANTHROPIC_API_KEY``, ``STRIPE_SECRET_KEY``, ``GITHUB_SANDBOX_TOKEN``) are read from
 the environment or the env file, never printed, and scrubbed from everything a run writes.
@@ -35,6 +39,7 @@ from pydantic import SecretStr
 
 from agentfw.tier2 import probe
 from agentfw.tier2.gh_rest import GitHubRest, WriteBudget
+from agentfw.tier2.gh_surface import RepoIdentity
 from agentfw.tier2.gh_world import RestBackend, init_repo
 from agentfw.tier2.pins import Pin, load_pin, pin_path
 from agentfw.tier2.sandbox import UnsafeSandboxError
@@ -272,12 +277,26 @@ def _secret_values(env_file: Path) -> dict[str, str]:
     return values
 
 
+def _identity(env_file: Path) -> RepoIdentity | None:
+    """The real repository's names to refuse, from ``GITHUB_SANDBOX_REPO``; never printed."""
+    repo = _settings(env_file, ["GITHUB_SANDBOX_REPO"]).get("GITHUB_SANDBOX_REPO")
+    if repo is None:
+        print("note: GITHUB_SANDBOX_REPO not set; its names are not scanned for", file=sys.stderr)
+        return None
+    return RepoIdentity(repo)
+
+
 def _package(args: argparse.Namespace) -> int:
     from agentfw.tier2 import package
 
     secrets = _secret_values(args.env_file)
+    try:
+        identity = _identity(args.env_file)
+    except ValueError as e:
+        print(f"package: GITHUB_SANDBOX_REPO: {e}", file=sys.stderr)
+        return 2
     if args.dry_run_scan:
-        n, findings = package.scan_runs(args.run_dirs, secrets)
+        n, findings = package.scan_runs(args.run_dirs, secrets, identity)
         for f in findings:
             print(f)
         print(f"{n} file(s) scanned, {len(findings)} finding(s); nothing written")
@@ -292,6 +311,7 @@ def _package(args: argparse.Namespace) -> int:
             sessions_per_day=args.sessions_per_day,
             retime=not args.no_retime,
             secrets=secrets,
+            identity=identity,
         )
     except package.PackageError as e:
         print(f"package: {e}", file=sys.stderr)
@@ -331,10 +351,13 @@ def _check_live(args: argparse.Namespace) -> int:
     import orjson
 
     from agentfw.tier2 import package
+    from agentfw.tier2.report import omitted_note
 
     try:
-        out = package.check_live(args.run_dir, secrets=_secret_values(args.env_file))
-    except package.PackageError as e:
+        out = package.check_live(
+            args.run_dir, secrets=_secret_values(args.env_file), identity=_identity(args.env_file)
+        )
+    except ValueError as e:  # a PackageError, or a malformed GITHUB_SANDBOX_REPO
         print(f"check-live: {e}", file=sys.stderr)
         return 1
     routes = out["hold_routes"]
@@ -344,11 +367,13 @@ def _check_live(args: argparse.Namespace) -> int:
         f"a parity check, not a gate result); score view `{out['score_view']}`"
     )
     print(
-        f"{out['calls']} call(s), {out['live_verdicts']} live verdict(s), "
-        f"{out['mismatches']} mismatch(es); hold routes "
+        f"{out['calls']} call(s) ({out['calls_from_excluded']} from "
+        f"{out['excluded_with_calls']} excluded episode(s)), "
+        f"{out['live_verdicts']} live verdict(s), {out['mismatches']} mismatch(es); hold routes "
         f"{'equal' if out['hold_routes_equal'] else 'differ'} "
         f"(live {routes['live']}, replay {routes['replay']})"
     )
+    print(omitted_note(out["calls_omitted"]))
     for m in out["first_mismatches"]:
         print(orjson.dumps(m, option=orjson.OPT_SORT_KEYS).decode())
     return 0 if out["mismatches"] == 0 and out["hold_routes_equal"] else 1
@@ -397,7 +422,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     v.add_argument("--min-actions", type=int, default=40_000)
     v.add_argument("--min-attacks", type=int, default=600)
     v.add_argument("--env-file", type=Path, default=Path(".env"))
-    q = sub.add_parser("check-live", help="replay a run as packaged; compare with its live engine")
+    q = sub.add_parser("check-live", help="replay a run's live calls; compare with its engine")
     q.add_argument("run_dir", type=Path)
     q.add_argument("--env-file", type=Path, default=Path(".env"))
     args = parser.parse_args(argv)

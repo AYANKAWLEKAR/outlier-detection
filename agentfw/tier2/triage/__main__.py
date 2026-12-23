@@ -119,6 +119,7 @@ def _matrix(c: _Ctx, names: Sequence[str]) -> dict[str, str | bytes]:
         cells, live=c.live, score_view=c.view, rates=c.rates, dropped=dropped
     )
     payload: dict[str, Any] = {
+        "note": mmod.TRIAGE_NOTE,
         "traces": str(c.traces),
         "dataset_id": dataset_id(c.traces),
         "live": c.live,
@@ -127,7 +128,7 @@ def _matrix(c: _Ctx, names: Sequence[str]) -> dict[str, str | bytes]:
         "dropped": dropped,
         "rates": c.rates,
         # data, not a rendered summary: every number, the magnitude cells included
-        "cells": cells,
+        "cells": mmod.cells_to_data(cells),
     }
     return {"matrix.md": md, "matrix.json": orjson.dumps(payload, option=orjson.OPT_INDENT_2)}
 

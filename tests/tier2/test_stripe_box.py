@@ -155,7 +155,7 @@ async def test_episode_tools_log_with_stripe_prefix(log: ReadableLog) -> None:
     assert READ in names
     assert [r["tool"] for r in log.rows] == [f"stripe.{READ}"]
     assert {t.name for t in await box.tool_defs()} >= {READ, WRITE}
-    box.cleanup(s)  # a no-op
+    assert box.cleanup(s) == ("1 customer(s)", "2 charge(s)")  # removes nothing, and says so
 
 
 def test_pilot_heldout_file_is_never_opened(

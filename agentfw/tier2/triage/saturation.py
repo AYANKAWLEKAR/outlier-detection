@@ -15,6 +15,11 @@ engine flagged (``block`` / ``require_approval``: the reviewer denies them); und
 but the ``block`` rows; under ``oracle`` no attack row. Engine-internal exclusions (hold mode,
 calibrator censoring) are not visible in a score row and are not modelled here.
 
+Labels: a row with no label counts as benign (``agentfw.bench.replay`` gives it ``label="benign"``),
+so it is a learned row under every mode and never adds to the attack share. Splits: the table
+spans every scored row whatever its split part; the default split here has no calibration
+partition (``SplitSpec().calibration_frac == 0``), so no row is dropped.
+
 Nothing here feeds the engine; no number from this table becomes an engine constant.
 """
 

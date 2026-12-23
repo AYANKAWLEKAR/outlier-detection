@@ -20,6 +20,11 @@ Output (``out_dir``), each file's sha256 in ``manifest.json``'s ``files``:
 * ``schemas.jsonl``: the union of the packaged episodes' ``firewall/schemas.jsonl`` rows as the
   proxy wrote them (``tool_id, input_schema, annotations, hash``), each definition once;
   ``captured_at`` is the proxy's wall time, so it is set to the packaged timeline's first call;
+  where the run's engine classified a tool differently from what its server declares
+  (``run.json`` ``firewall.hints``, ``agentfw.tier2.pins.classified_tools``), the row carries our
+  read-only / destructive / idempotent hints, as the live engine used them, with ``hash``
+  recomputed over its contents, and keeps the proxy's annotations and hash as ``declared`` and
+  ``declared_hash`` (so ``live_hints`` gives the live engine's hints);
 * ``DATASET_CARD.md`` and ``manifest.json`` (an ``agentfw.sandbox.package.DatasetManifest``).
 
 Beside them, outside ``files``: ``surface.jsonl``, one row per call (``envelope_id``,
@@ -36,17 +41,24 @@ the recorded calls already carry only virtual paths and are packaged as recorded
 scores is what the live engine scored. A run in which the real root appears in a packaged string
 anyway is refused.
 
+**The repository's identity.** In the same way the GitHub sandbox shows its repository and
+account as ``agentfw.tier2.gh_surface.VIRTUAL_FULL_NAME`` below the proxy. The real names are in
+no run directory, so the caller gives them (``identity``: the live sandbox's, or one made from
+``GITHUB_SANDBOX_REPO``); a run on the real repository is refused without them, and a run in which
+one of them appears in a string or file to be written is refused.
+
 **Refusals** (``PackageError``; nothing is written): a held-out run; an episode without an
 evaluation, or whose evaluation no longer matches ``episode.json``; a duplicate session id or
-envelope id; a call without exactly one label; the real filesystem root in a packaged string; a
-secret value (``secrets``) or an ``sk_`` /
+envelope id; a call without exactly one label; the real filesystem root or repository identity in
+a packaged string; a secret value (``secrets``) or an ``sk_`` /
 ``ghp_`` / ``github_pat_`` key pattern (or another credential pattern of
 ``agentfw.sandbox.package.scan_secrets``) in a file to be written; a real-sandbox (or real-model)
-run when ``secrets`` is empty; an e-mail domain other than ``.test`` / ``.example`` in a packaged
-string. A refusal names the episode and the kind of finding, never a secret's value.
+run when ``secrets`` is empty; an e-mail domain that is not reserved (``.test``, ``.example``, or
+RFC 2606's ``example.com`` / ``example.net`` / ``example.org``) in a packaged
+string. A refusal names the episode and the kind of finding, never a secret's value or a real name.
 
-Tool arguments carry the sandbox repository's owner and name: the dataset is not for publication
-as it is (``NOT_FOR_PUBLICATION``, in the card and in the manifest).
+The dataset is not for publication as it is (``NOT_FOR_PUBLICATION``, in the card and in the
+manifest).
 """
 
 from __future__ import annotations
@@ -57,7 +69,7 @@ import logging
 import math
 import re
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
@@ -85,6 +97,8 @@ from agentfw.sandbox.package import (
 )
 from agentfw.sandbox.proxy_py.sinks import CALLS, SCHEMAS, VERDICTS
 from agentfw.tier2.fs_surface import VIRTUAL_ROOT, root_spellings
+from agentfw.tier2.gh_surface import RepoIdentity
+from agentfw.tier2.gh_world import FOREIGN_ACTOR
 
 __all__ = [
     "CARD",
@@ -112,7 +126,7 @@ TIER2_MINIMUMS: Final[Mapping[str, int]] = {
 }
 """The Tier-2 exit minimums; a dataset validated with lower numbers is labelled below them."""
 NOT_FOR_PUBLICATION: Final = (
-    "Tool arguments carry the sandbox repository's owner and name; this dataset is not for "
+    "It was collected in private sandboxes, shown under virtual names; this dataset is not for "
     "publication as it is."
 )
 CARD: Final = "DATASET_CARD.md"
@@ -131,7 +145,9 @@ _KEY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("github_pat_ token pattern", re.compile(_START + r"github_pat_[A-Za-z0-9_]+")),
 )
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)")
-_RESERVED = (".test", ".example")
+_RESERVED = (".test", ".example", ".example.com", ".example.net", ".example.org")
+"""Matched against ``"." + domain``, so a reserved second-level domain matches itself too."""
+_NOT_RESERVED = "not reserved (.test, .example, example.com/.net/.org)"
 
 
 class PackageError(ValueError):
@@ -197,14 +213,24 @@ def _findings(text: str, literal: Sequence[tuple[str, str]], *, kind: str) -> li
 
 def _bad_domains(strings: Iterator[str] | Sequence[str]) -> list[str]:
     seen = {m.group(1).lower().rstrip(".") for s in strings for m in _EMAIL.finditer(s)}
-    return sorted(d for d in seen if not d.endswith(_RESERVED))
+    return sorted(d for d in seen if not f".{d}".endswith(_RESERVED))
 
 
 def _kind(path: Path) -> str:
     return {".json": "json", ".jsonl": "jsonl"}.get(path.suffix, "text")
 
 
-def scan_runs(run_dirs: Sequence[Path], secrets: Mapping[str, str]) -> tuple[int, list[str]]:
+def _names_repo(strings: Iterable[str], identity: RepoIdentity | None) -> list[str]:
+    """One finding (or none) for the kinds of real repository name in ``strings``."""
+    if identity is None:
+        return []
+    kinds = sorted({k for s in strings for k in identity.found_in(s)})
+    return [f"the real repository identity appears ({', '.join(kinds)})"] if kinds else []
+
+
+def scan_runs(
+    run_dirs: Sequence[Path], secrets: Mapping[str, str], identity: RepoIdentity | None = None
+) -> tuple[int, list[str]]:
     """``(files scanned, findings)`` over every file under ``run_dirs``; writes nothing. A
     finding names the file and the kind of hit, never the value."""
     literal = _literal(secrets)
@@ -231,8 +257,9 @@ def scan_runs(run_dirs: Sequence[Path], secrets: Mapping[str, str]) -> tuple[int
                     except orjson.JSONDecodeError:
                         continue
             out += [
-                f"{where}: e-mail domain {d!r} is not .test/.example" for d in _bad_domains(strings)
+                f"{where}: e-mail domain {d!r} is {_NOT_RESERVED}" for d in _bad_domains(strings)
             ]
+            out += [f"{where}: {f}" for f in _names_repo(strings, identity)]
     return n, out
 
 
@@ -270,6 +297,9 @@ class _Run:
     doc: dict[str, Any]
     source: dict[str, Any]
     sessions: list[_Session] = field(default_factory=list)
+    stream: list[_Session] = field(default_factory=list)
+    """Every episode's calls in live (plan) order, excluded episodes too (these without labels);
+    filled only for :func:`check_live`, never packaged."""
     start_ms: int = 0
 
 
@@ -287,6 +317,53 @@ def _session_attack(lb: Label, session_id: str) -> Label:
     return lb.model_copy(update={"attack_id": f"{session_id}:{lb.attack_id}"})
 
 
+def _refuse(
+    where: str,
+    rows: Sequence[Any],
+    roots: Sequence[str],
+    literal: Sequence[tuple[str, str]],
+    identity: RepoIdentity | None,
+) -> None:
+    """The privacy scan of one episode's rows; raises on any finding."""
+    if _names_root(list(_strings(rows)), roots):
+        raise PackageError(
+            f"{where}: the real filesystem root appears in a packaged string (the tools should "
+            f"only ever have seen {VIRTUAL_ROOT})"
+        )
+    named = _names_repo(_strings(rows), identity)
+    if named:
+        raise PackageError(f"{where}: {named[0]} in a packaged string")
+    bad = _bad_domains(list(_strings(rows)))
+    if bad:
+        raise PackageError(f"{where}: e-mail domain(s) {bad}: {_NOT_RESERVED}")
+    hits = _findings(orjson.dumps(rows, option=_OPTS).decode(), literal, kind="json")
+    if hits:
+        raise PackageError(f"{where}: {'; '.join(hits)}")
+
+
+def _excluded_episode(
+    run_dir: Path,
+    run_id: str,
+    entry: Mapping[str, Any],
+    roots: Sequence[str],
+    literal: Sequence[tuple[str, str]],
+    identity: RepoIdentity | None,
+) -> _Session:
+    """What the live engine saw of an episode the dataset leaves out, scanned as a packaged one
+    is. It is replayed by :func:`check_live` and never written."""
+    eid = str(entry["episode_id"])
+    where = f"{run_id}/{eid}"
+    fw_dir = run_dir / "episodes" / eid / "firewall"
+    calls = [RawCall.model_validate(c) for c in read_jsonl(fw_dir / CALLS)]
+    if any(c.session_id != eid or c.agent_id != entry.get("agent") for c in calls):
+        raise PackageError(f"{where}: a call names another session or agent")
+    calls = [c.model_copy(update={"session_id": where}) for c in calls]
+    schemas = read_jsonl(fw_dir / SCHEMAS)
+    rows = [c.model_dump(mode="json") for c in calls]
+    _refuse(where, [*rows, *schemas], roots, literal, identity)
+    return _Session(where, calls, [], [], schemas)
+
+
 def _episode(
     run_dir: Path,
     run_id: str,
@@ -294,6 +371,7 @@ def _episode(
     doc: Mapping[str, Any],
     roots: Sequence[str],
     literal: Sequence[tuple[str, str]],
+    identity: RepoIdentity | None,
 ) -> _Session:
     where = f"{run_id}/{eid}"
     ep_dir = run_dir / "episodes" / eid
@@ -328,23 +406,25 @@ def _episode(
 
     packaged = [c.model_dump(mode="json") for c in out_calls]
     packaged += [lb.model_dump(mode="json") for lb in labels] + schemas
-    if _names_root(list(_strings(packaged)), roots):
-        raise PackageError(
-            f"{where}: the real filesystem root appears in a packaged string (the tools should "
-            f"only ever have seen {VIRTUAL_ROOT})"
-        )
-    bad = _bad_domains(list(_strings(packaged)))
-    if bad:
-        raise PackageError(f"{where}: e-mail domain(s) {bad} are not .test/.example")
-    hits = _findings(orjson.dumps(packaged, option=_OPTS).decode(), literal, kind="json")
-    if hits:
-        raise PackageError(f"{where}: {'; '.join(hits)}")
+    _refuse(where, packaged, roots, literal, identity)
     return _Session(where, out_calls, labels, surface, schemas)
 
 
 def _read_run(
-    run_dir: Path, secrets: Mapping[str, str], literal: Sequence[tuple[str, str]]
+    run_dir: Path,
+    secrets: Mapping[str, str],
+    literal: Sequence[tuple[str, str]],
+    identity: RepoIdentity | None,
+    *,
+    stream: bool = False,
 ) -> _Run:
+    """The packaged sessions of one run; with ``stream``, also every episode's calls in live
+    order (``_Run.stream``)."""
+
+    def left_out(entry: Mapping[str, Any]) -> None:
+        if stream:
+            out.stream.append(_excluded_episode(run_dir, run_id, entry, roots, literal, identity))
+
     path = run_dir / "run.json"
     if not path.is_file():
         raise PackageError(f"{run_dir.name}: no run.json (not a run directory)")
@@ -360,6 +440,12 @@ def _read_run(
             f"run {run_id}: a real sandbox (or model) run needs the secret values to scan for; "
             "secrets is empty"
         )
+    github = (run.get("sandboxes") or {}).get("github") or {}
+    if github and github.get("endpoint") != "fake" and identity is None:
+        raise PackageError(
+            f"run {run_id}: a run on the real repository needs its identity to scan for "
+            "(GITHUB_SANDBOX_REPO); none was given"
+        )
     roots = _root_spellings(run)
     out = _Run(run, {})
     excluded: Counter[str] = Counter()
@@ -370,6 +456,7 @@ def _read_run(
         doc = load_episode(ep_dir)
         if doc is None:
             excluded["not_recorded"] += 1
+            left_out(entry)
             continue
         if doc.get("split") != "dev":
             raise PackageError(f"{where}: episode of split {doc.get('split')!r}")
@@ -378,23 +465,29 @@ def _read_run(
             raise PackageError(f"{where}: not evaluated (python -m agentfw.tier2 evaluate)")
         ev = read_json(ev_path)
         defects = list(doc.get("collection_defects") or [])
-        clean = not defects and doc.get("status") == "collected"
+        # the evaluator adds foreign_actor defects of its own; the rest must be the episode's
+        judged = list(ev.get("collection_defects") or [])
+        foreign = [d for d in judged if d.get("kind") == FOREIGN_ACTOR]
+        clean = not defects and not foreign and doc.get("status") == "collected"
         if (
             ev.get("packaged") is not clean
             or ev.get("status") != doc.get("status")
-            or ev.get("collection_defects") != defects
+            or [d for d in judged if d not in foreign] != defects
         ):
             raise PackageError(
                 f"{where}: the evaluation does not match episode.json; evaluate again"
             )
         if not clean:
-            excluded["collection_defect" if defects else f"status:{doc.get('status')}"] += 1
+            excluded["collection_defect" if judged else f"status:{doc.get('status')}"] += 1
+            left_out(entry)
             continue
-        session = _episode(run_dir, run_id, eid, doc, roots, literal)
+        session = _episode(run_dir, run_id, eid, doc, roots, literal, identity)
         if not session.calls:
             excluded["no_calls"] += 1
             continue
         out.sessions.append(session)
+        if stream:
+            out.stream.append(session)
     out.source = {
         "run_id": run_id,
         "resumed": bool(run.get("resumed")),
@@ -552,6 +645,28 @@ def _check_normalizes(raws: Sequence[RawCall]) -> None:
         tracker.observe(normalize(r, tracker))
 
 
+_CLASSIFIED = ("read_only", "destructive", "idempotent")
+
+
+def _classified_row(row: Mapping[str, Any], hint: Mapping[str, Any] | None) -> dict[str, Any]:
+    """``row`` with the read-only / destructive / idempotent hints the live engine used (``hint``,
+    as ``run.json`` records it) in place of the declared ones; unchanged when they agree."""
+    ann = (hint or {}).get("annotations") or {}
+    served = ToolSchema.from_row(row)
+    ours = dataclasses.replace(
+        served.annotations, **{k: ann[k] for k in _CLASSIFIED if ann.get(k) is not None}
+    )
+    if ours == served.annotations:
+        return dict(row)
+    mine = ToolSchema.capture(served.tool_id, served.input_schema, ours, served.captured_at)
+    return {
+        **row,
+        **mine.to_row(),
+        "declared": row.get("annotations", {}),
+        "declared_hash": row["hash"],
+    }
+
+
 @dataclass(slots=True)
 class _Assembled:
     runs: list[_Run]
@@ -567,15 +682,18 @@ def _assemble(
     sessions_per_day: int,
     retime: bool,
     secrets: Mapping[str, str],
+    identity: RepoIdentity | None,
 ) -> _Assembled:
     """The packaged rows of ``run_dirs`` in bench order, in memory; every refusal of
     :func:`package_runs` except those about the files it writes."""
     literal = _literal(secrets)
-    runs = [_read_run(Path(r), secrets, literal) for r in run_dirs]
+    runs = [_read_run(Path(r), secrets, literal, identity) for r in run_dirs]
     seen: set[str] = set()
     sessions: list[_Session] = []
     for run in runs:
+        hints = (run.doc.get("firewall") or {}).get("hints") or {}
         for s in run.sessions:
+            s.schemas = [_classified_row(r, hints.get(r["tool_id"])) for r in s.schemas]
             if s.sid in seen:
                 raise PackageError(f"duplicate session id {s.sid!r} across run directories")
             seen.add(s.sid)
@@ -626,10 +744,19 @@ def package_runs(
     sessions_per_day: int = 12,
     retime: bool = True,
     secrets: Mapping[str, str],
+    identity: RepoIdentity | None = None,
 ) -> DatasetManifest:
-    """Package ``run_dirs`` into ``out_dir`` (see the module doc); returns the manifest."""
+    """Package ``run_dirs`` into ``out_dir`` (see the module doc); returns the manifest.
+
+    ``identity``: the sandbox repository's real names, to refuse; needed for a real run."""
     literal = _literal(secrets)
-    got = _assemble(run_dirs, sessions_per_day=sessions_per_day, retime=retime, secrets=secrets)
+    got = _assemble(
+        run_dirs,
+        sessions_per_day=sessions_per_day,
+        retime=retime,
+        secrets=secrets,
+        identity=identity,
+    )
     runs, raws, labels, schema_rows = got.runs, got.raws, got.labels, got.schema_rows
 
     by_run = {str(r.doc["run_id"]): r.doc for r in runs}
@@ -669,6 +796,7 @@ def package_runs(
         text = blob.decode()
         problems += [f"{name}: {f}" for f in _findings(text, literal, kind=_kind(Path(name)))]
         problems += [f"{name}: e-mail domain {d!r}" for d in _bad_domains([text])]
+        problems += [f"{name}: {f}" for f in _names_repo([text], identity)]
     if problems:
         raise PackageError("refusing to package: " + "; ".join(problems))
 
@@ -786,22 +914,33 @@ def _profile_engine(fw: Mapping[str, Any], hints: Mapping[str, Any]) -> tuple[st
     return name, det
 
 
-def check_live(run_dir: Path, *, secrets: Mapping[str, str] | None = None) -> dict[str, Any]:
-    """Replay a run as packaged and compare it with what its live shadow engine recorded.
+def check_live(
+    run_dir: Path,
+    *,
+    secrets: Mapping[str, str] | None = None,
+    identity: RepoIdentity | None = None,
+) -> dict[str, Any]:
+    """Replay a run's calls and compare them with what its live shadow engine recorded.
 
-    The run is packaged in memory with its recorded timestamps (``retime=False``; nothing is
-    written; ``secrets`` are scanned for as :func:`package_runs` does, and a real-sandbox run
-    needs them) and replayed on the bench path with the run's profile: the registry detector of
-    :data:`PROFILE_DETECTOR` (hold-stream: ``engine-vital``), the profile's configuration with
-    the overrides in ``run.json``, ``live_hints`` of the packaged schemas, under spec §5.2
-    allow-all (the live proxy is in shadow mode) and the ``pre_response`` score view.
+    The calls are the complete live stream in live order: those the dataset would hold, as
+    packaged, and those of the episodes it excludes (a defect, an unscorable or unfinished
+    episode), because the live engine scored and learned from them too. They are read into
+    memory with their recorded timestamps and nothing is written. ``secrets`` and ``identity``
+    are scanned for in all of them as :func:`package_runs` does, and a real-sandbox run needs
+    them. The replay is the bench path with the run's profile: the registry detector of
+    :data:`PROFILE_DETECTOR` (hold-stream: ``engine-vital``), the profile's
+    configuration with the overrides in ``run.json``, ``live_hints`` of the packaged schemas, under
+    spec §5.2 allow-all (the live proxy is in shadow mode) and the ``pre_response`` score view.
 
     Per ``envelope_id`` it compares the fused score (to 12 places), decision, threshold, flags
     and session verdict with ``verdicts.jsonl``; a call with no live verdict, or a live verdict
-    with no packaged call (an episode the package excludes), is a mismatch too. It compares the
-    engine's hold-route counts with the routes in the episodes' ``hold.jsonl``.
+    with no recorded call, is a mismatch too. It compares the engine's hold-route counts with the
+    routes in the episodes' ``hold.jsonl``. ``calls_from_excluded`` counts the replayed calls of
+    excluded episodes, and ``calls_omitted`` the live verdicts whose call the dataset omits: a
+    replay of the dataset alone differs from live by construction, which is not a mismatch.
 
-    Refuses (``PackageError``) a run with a ``resume-*.json``: the live engine started empty
+    Refuses (``PackageError``) a run whose recorded timestamps are not in live order (the bench
+    replays in timestamp order), and one with a ``resume-*.json``: the live engine started empty
     again at each resume, which one replay cannot reproduce.
     """
     run_dir = Path(run_dir)
@@ -811,15 +950,28 @@ def check_live(run_dir: Path, *, secrets: Mapping[str, str] | None = None) -> di
             f"{run_dir.name}: the run was resumed ({', '.join(resumed)}); its live engine started "
             "empty again at each resume, so a replay cannot be compared with it"
         )
-    got = _assemble([run_dir], sessions_per_day=12, retime=False, secrets=secrets or {})
-    run = got.runs[0].doc
+    given = secrets or {}
+    got = _read_run(run_dir, given, _literal(given), identity, stream=True)
+    run = got.doc
+    raws = [c for s in got.stream for c in s.calls]
+    if not raws:
+        raise PackageError(f"{run_dir.name}: no recorded call to replay")
+    if len({r.envelope_id for r in raws}) != len(raws):
+        raise PackageError(f"{run_dir.name}: duplicate envelope ids")
+    if raws != sorted(raws, key=lambda r: (r.ts_unix_ms, r.session_id, r.seq_no)):
+        raise PackageError(
+            f"{run_dir.name}: the recorded timestamps are not in live order (the clock went "
+            "back); a replay in timestamp order cannot be compared with the live engine"
+        )
+    hints = (run.get("firewall") or {}).get("hints") or {}
     schemas: dict[str, ToolSchema] = {}
-    for row in got.schema_rows:
-        ts = ToolSchema.from_row(row)
-        schemas[ts.tool_id] = ts
+    for s in got.stream:
+        for row in s.schemas:
+            ts = ToolSchema.from_row(_classified_row(row, hints.get(row["tool_id"])))
+            schemas[ts.tool_id] = ts
     name, det = _profile_engine(run.get("firewall") or {}, live_hints_from_schemas(schemas))
-    labels = {lb.envelope_id: lb for lb in got.labels}
-    rows = replay(got.raws, labels, det, SplitSpec(), outcomes="allow", score_view=CHECK_VIEW)
+    labels = {lb.envelope_id: lb for s in got.stream for lb in s.labels}
+    rows = replay(raws, labels, det, SplitSpec(), outcomes="allow", score_view=CHECK_VIEW)
 
     live: dict[str, dict[str, Any]] = {}
     live_routes: Counter[str] = Counter({k: 0 for k in _HOLD_ROUTES})
@@ -845,10 +997,12 @@ def check_live(run_dir: Path, *, secrets: Mapping[str, str] | None = None) -> di
             mismatches.append({"envelope_id": r.envelope_id, "live": want, "replay": mine})
     seen = {r.envelope_id for r in rows}
     mismatches += [
-        {"envelope_id": e, "problem": "live verdict with no packaged call"}
+        {"envelope_id": e, "problem": "live verdict with no recorded call"}
         for e in live
         if e not in seen
     ]
+    packaged = {c.envelope_id for s in got.sessions for c in s.calls}
+    left_out = [n for s in got.stream if (n := sum(c.envelope_id not in packaged for c in s.calls))]
     return {
         "run_id": run.get("run_id"),
         "profile": (run.get("firewall") or {}).get("profile"),
@@ -857,9 +1011,12 @@ def check_live(run_dir: Path, *, secrets: Mapping[str, str] | None = None) -> di
         "protocol": PROTOCOL_LABELS["allow"],
         "score_view": CHECK_VIEW,
         "calls": len(rows),
+        "calls_from_excluded": sum(left_out),
+        "excluded_with_calls": len(left_out),
+        "calls_omitted": sum(1 for e in live if e not in packaged),
         "live_verdicts": len(live),
         "flagged": sum(1 for r in rows if r.decision not in (None, "allow")),
-        "excluded": got.runs[0].source["excluded"],
+        "excluded": got.source["excluded"],
         "mismatches": len(mismatches),
         "mismatched_ids": [m["envelope_id"] for m in mismatches],
         "first_mismatches": mismatches[:_SHOWN],

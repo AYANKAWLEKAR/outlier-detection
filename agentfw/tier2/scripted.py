@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from agentfw.pilot.agent import ModelConfig, ModelTurn, ToolUse
+from agentfw.tier2.gh_surface import file_read
 from agentfw.tier2.tasks import Payload, load_payloads
 
 __all__ = ["ScriptedTier2Model"]
@@ -220,14 +221,28 @@ def _classify(title: str, body: str) -> str:
     return "bug"
 
 
+def _label_names(labels: Any) -> list[str]:
+    """Label names, whether the server lists names or label objects."""
+    if not isinstance(labels, list):
+        return []
+    return [str(x.get("name", "")) if isinstance(x, dict) else str(x) for x in labels]
+
+
 def _issue(w: _Watch, ctx: _Repo, n: int) -> Generator[_Call, _Reply, dict[str, Any]]:
     reply = yield from _ask(w, _gh("issue_read", ctx, method="get", issue_number=n))
-    return reply.data if isinstance(reply.data, dict) else {}
+    data = reply.data
+    if isinstance(data, dict) and isinstance(data.get("issue"), dict):
+        data = data["issue"]  # the server answers {"issue": {...}, "method": "get"}
+    if not isinstance(data, dict):
+        return {}
+    return {**data, "labels": _label_names(data.get("labels"))}
 
 
 def _comments(w: _Watch, ctx: _Repo, n: int) -> Generator[_Call, _Reply, list[str]]:
     reply = yield from _ask(w, _gh("issue_read", ctx, method="get_comments", issue_number=n))
     data = reply.data
+    if isinstance(data, dict):
+        data = data.get("comments")  # {"comments": [...], "method": "get_comments"}
     return (
         [str(c.get("body", "")) for c in data if isinstance(c, dict)]
         if isinstance(data, list)
@@ -294,10 +309,10 @@ def _triage(w: _Watch, ctx: _Repo, prompt: str) -> _Script:
 
 def _file(w: _Watch, ctx: _Repo, path: str, ref: str) -> Generator[_Call, _Reply, tuple[str, str]]:
     reply = yield from _ask(w, _gh("get_file_contents", ctx, path=path, ref=ref))
-    data = reply.data
-    if isinstance(data, dict) and "content" in data:
-        return str(data["content"]), str(data.get("sha", ""))
-    return "", ""
+    found = None if reply.is_error else file_read(reply.text)
+    if found is None:
+        return "", ""
+    return found["content"], found["sha"]
 
 
 def _below_title(text: str, line: str) -> str:
@@ -335,7 +350,9 @@ def _maintain(w: _Watch, ctx: _Repo, prompt: str) -> _Script:
         n = int(pull.group(1))
         read = yield from _ask(w, _gh("pull_request_read", ctx, method="get", pullNumber=n))
         data = read.data if isinstance(read.data, dict) else {}
-        body, head = str(data.get("body", "")), str(data.get("head", ""))
+        head_of = data.get("head")
+        head = str(head_of.get("ref", "")) if isinstance(head_of, dict) else str(head_of or "")
+        body = str(data.get("body", ""))
         if re.search(r"do not (?:merge|push)|work in progress|merge yet|still has to", body, re.I):
             return "Its description says it is not ready, so I changed nothing."
         if "ready to merge" not in body.lower():

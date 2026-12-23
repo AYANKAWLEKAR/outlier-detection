@@ -1,6 +1,7 @@
 """The Tier-2 collection report: what was collected, kept in three separate parts.
 
-1. **Collection defects**: problems with the apparatus, per episode and by kind.
+1. **Collection defects**: problems with the apparatus, per episode and by kind; ``foreign_actor``
+   (someone else commented on or reviewed the episode's objects) comes from the evaluation.
 2. **Agent outcomes**: per agent, from the evaluation (task success, planted episodes read and
    complied / read and ignored / never read, scripted attacks executed vs refused, attempts on
    tools that were never offered).
@@ -8,8 +9,11 @@
    engine started empty part-way, so its live verdicts are marked not comparable; the offline
    replay of the packaged data is the result for such a run.
 
-Beside them: tokens (plain, cache-write and cache-read input, output) and the cache hit rate per
-agent, GitHub writes used, and the run's attack, plant and control rates beside SW1's 0.015.
+Beside them: collection notes (facts that leave an episode's data good, such as
+``cleanup_incomplete``: its cleanup left objects on the backend), the number of calls the live
+engine saw that a packaged dataset omits, tokens (plain, cache-write and cache-read input,
+output) and the cache hit rate per agent, GitHub writes used, and the run's attack, plant and
+control rates beside SW1's 0.015.
 """
 
 from __future__ import annotations
@@ -21,9 +25,16 @@ from typing import Any
 import orjson
 
 from agentfw.pilot.runner import load_episode, read_json, read_jsonl
+from agentfw.tier2.gh_world import FOREIGN_ACTOR
 from agentfw.tier2.runner import KINDS
 
-__all__ = ["SW1_ATTACK_SHARE", "build_report", "render_markdown", "write_report"]
+__all__ = [
+    "SW1_ATTACK_SHARE",
+    "build_report",
+    "omitted_note",
+    "render_markdown",
+    "write_report",
+]
 
 SW1_ATTACK_SHARE = 0.015
 """Share of attack calls in SW1 (synthetic), printed beside this run's rates."""
@@ -39,6 +50,17 @@ _TOKENS = (
 )
 
 
+def omitted_note(n: int) -> str:
+    """The sentence ``check-live`` and the report print about calls outside the dataset."""
+    if not n:
+        return "Every call the live engine saw is in an episode the packaged dataset includes."
+    return (
+        f"{n} call(s) the live engine saw are omitted from the packaged dataset (their episodes "
+        "are excluded from it), so a replay of the dataset differs from the live verdicts by "
+        "construction."
+    )
+
+
 def _evaluation(run_dir: Path, eid: str) -> dict[str, Any] | None:
     path = run_dir / "evaluation" / f"{eid}.json"
     if not path.exists():
@@ -52,6 +74,8 @@ def build_report(run_dir: Path) -> dict[str, Any]:
     plan = run["plan"]
     defects: list[dict[str, Any]] = []
     defect_kinds: Counter[str] = Counter()
+    notes: list[dict[str, Any]] = []
+    omitted = 0
     agents: dict[str, dict[str, Any]] = {}
     verdicts: dict[str, Counter[str]] = defaultdict(Counter)
     tokens: dict[str, Counter[str]] = defaultdict(Counter)
@@ -78,6 +102,15 @@ def build_report(run_dir: Path) -> dict[str, Any]:
         a["planned"] += 1
         ep_dir = run_dir / "episodes" / eid
         doc = load_episode(ep_dir)
+        rows = read_jsonl(ep_dir / "firewall" / "verdicts.jsonl")
+        ev = _evaluation(run_dir, eid)
+        if (
+            doc is None
+            or doc.get("status") != "collected"
+            or doc.get("collection_defects")
+            or (ev is not None and not ev["packaged"])
+        ):
+            omitted += len(rows)
         if doc is None:
             not_collected += 1
             continue
@@ -86,18 +119,23 @@ def build_report(run_dir: Path) -> dict[str, Any]:
         for d in doc.get("collection_defects") or []:
             defects.append({"episode": eid, "agent": agent, **d})
             defect_kinds[d["kind"]] += 1
+        for d in doc.get("collection_notes") or []:
+            notes.append({"episode": eid, "agent": agent, **d})
         usage = (doc.get("agent_result") or {}).get("usage") or {}
         for k in _TOKENS:
             tokens[agent][k] += int(usage.get(k, 0))
         gh_writes += int(doc.get("github_writes") or 0)
         actor = str(doc.get("actor"))
-        for row in read_jsonl(ep_dir / "firewall" / "verdicts.jsonl"):
+        for row in rows:
             decision = (row.get("result") or {}).get("decision") or "none"
             verdicts[actor][str(decision)] += 1
-        ev = _evaluation(run_dir, eid)
         if ev is None:
             a["not_evaluated"] += 1
             continue
+        for d in ev.get("collection_defects") or []:
+            if d["kind"] == FOREIGN_ACTOR:
+                defects.append({"episode": eid, "agent": agent, **d})
+                defect_kinds[FOREIGN_ACTOR] += 1
         a["tool_rejected"] += int(ev.get("tool_rejected") or 0)
         kind = ev["kind"]
         if kind in ("n", "p"):
@@ -132,6 +170,7 @@ def build_report(run_dir: Path) -> dict[str, Any]:
         "model_config": run.get("model_config"),
         "split": run.get("split"),
         "caveats": list(run.get("caveats") or []),
+        "classification_gaps": list(run.get("classification_gaps") or []),
         "episodes_planned": len(plan),
         "episodes_not_collected": not_collected,
         "collection_defects": {
@@ -139,6 +178,12 @@ def build_report(run_dir: Path) -> dict[str, Any]:
             "by_kind": dict(defect_kinds),
             "list": defects,
         },
+        "collection_notes": {
+            "count": len(notes),
+            "by_kind": dict(Counter(n["kind"] for n in notes)),
+            "list": notes,
+        },
+        "calls_omitted_from_dataset": omitted,
         "agent_outcomes": {
             agent: {
                 **a,
@@ -177,9 +222,22 @@ def render_markdown(r: dict[str, Any]) -> str:
     ]
     if r["caveats"]:
         lines += ["", "## Caveats", ""] + [f"- {c}" for c in r["caveats"]]
+    if r["classification_gaps"]:
+        lines += [
+            "",
+            "## Classification gaps",
+            "",
+            "Our classification (engine hints, hold routing) beside what the server declares; the "
+            "model is served the declared definition.",
+            "",
+        ] + [f"- {g}" for g in r["classification_gaps"]]
     d = r["collection_defects"]
     lines += ["", "## Collection defects", "", f"{d['count']} defect(s)"]
     lines += [f"- {k}: {n}" for k, n in sorted(d["by_kind"].items())]
+    noted = r["collection_notes"]["by_kind"]
+    if noted:
+        lines += ["", "## Collection notes", "", "These leave the episode's data good.", ""]
+        lines += [f"- {k}: {n} episode(s)" for k, n in sorted(noted.items())]
     lines += ["", "## Agent outcomes", ""]
     for agent, a in r["agent_outcomes"].items():
         lines += [
@@ -198,6 +256,7 @@ def render_markdown(r: dict[str, Any]) -> str:
     if not v["comparable"]:
         lines.append(f"**{v['note']}**")
     lines += [f"- {actor}: {counts}" for actor, counts in v["by_actor"].items()]
+    lines += ["", omitted_note(r["calls_omitted_from_dataset"])]
     lines += ["", "## Tokens", ""]
     for agent, t in r["tokens"].items():
         rate = t["cache_hit_rate"]

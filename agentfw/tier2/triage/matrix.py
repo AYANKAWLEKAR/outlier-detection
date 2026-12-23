@@ -32,6 +32,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import orjson
+
 from agentfw.bench.ablation import replay_detector
 from agentfw.bench.dataset import live_hints, load_dir
 from agentfw.bench.diagnostics import SATURATED_THRESHOLD
@@ -129,6 +131,29 @@ class LatencyPlan:
 
 #: What the CLI times with (a module attribute, read at call time).
 DEFAULT_LATENCY = LatencyPlan()
+
+
+#: The top-level ``note`` of ``matrix.json``.
+TRIAGE_NOTE = (
+    "triage instrument: not a gate result; a pass under the reviewer protocol is never the gate "
+    "being met"
+)
+
+#: ``GatePreview.passed`` is serialised under this name: the thresholds were cleared in this
+#: replay (score view may differ, one selection seed, the reviewer protocol is optimistic), which
+#: is not the gate being met.
+CLEARED_KEY = "thresholds_cleared_in_this_replay"
+
+
+def cells_to_data(cells: Mapping[str, MatrixCell]) -> dict[str, Any]:
+    """``cells`` as JSON data, every number kept; each gate's ``passed`` is renamed
+    :data:`CLEARED_KEY` so that the file never reads as a gate verdict."""
+    data: dict[str, Any] = orjson.loads(orjson.dumps(dict(cells)))
+    for cell in data.values():
+        for proto in cell["protocols"].values():
+            gate = proto["gate"]
+            gate[CLEARED_KEY] = gate.pop("passed")
+    return data
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,155 +1,1405 @@
 {
-  "server": "github",
-  "version": "remote",
-  "source": "readme",
-  "probed_at": null,
-  "runtime": null,
-  "server_sha256": null,
   "lock_sha256": null,
+  "probed_at": "2026-12-21T06:37:05Z",
+  "runtime": null,
+  "server": "github",
+  "server_sha256": null,
+  "source": "probe",
   "tools": {
-    "get_file_contents": {
-      "read_only": true,
+    "add_issue_comment": {
+      "declared": {
+        "destructive": null,
+        "idempotent": false,
+        "read_only": false
+      },
+      "definition": {
+        "annotations": {
+          "idempotentHint": false,
+          "readOnlyHint": false,
+          "title": "Add comment to issue or pull request"
+        },
+        "description": "Add a comment and/or reaction to a specific issue or issue comment in a GitHub repository. Use this tool with pull requests as well (in this case pass pull request number as issue_number), but only if user is not asking specifically to add or react to review comments. At least one of body or reaction is required.",
+        "inputSchema": {
+          "properties": {
+            "body": {
+              "description": "Comment content. Required unless reaction is provided.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "comment_id": {
+              "description": "The numeric ID of the issue or pull request comment to react to. Use this for reactions to comments; omit it to react to the issue or pull request itself. Cannot be combined with body.",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "issue_number": {
+              "description": "Issue or pull request number to comment on or react to.",
+              "type": "number"
+            },
+            "owner": {
+              "description": "Repository owner",
+              "type": "string",
+              "x-mcp-header": "owner"
+            },
+            "reaction": {
+              "description": "Emoji reaction to add. Required unless body is provided.",
+              "enum": [
+                "+1",
+                "-1",
+                "laugh",
+                "confused",
+                "heart",
+                "hooray",
+                "rocket",
+                "eyes"
+              ],
+              "type": "string"
+            },
+            "repo": {
+              "description": "Repository name",
+              "type": "string",
+              "x-mcp-header": "repo"
+            }
+          },
+          "required": [
+            "owner",
+            "repo",
+            "issue_number"
+          ],
+          "type": "object"
+        },
+        "name": "add_issue_comment"
+      },
       "destructive": false,
-      "idempotent": true,
+      "digest": "56d385e727def4f3f12cd06bf430136591bb97f225a0f98f09d1cdfba2b39eb9",
+      "idempotent": false,
       "offered": true,
-      "definition": null,
-      "digest": null
-    },
-    "list_branches": {
-      "read_only": true,
-      "destructive": false,
-      "idempotent": true,
-      "offered": true,
-      "definition": null,
-      "digest": null
-    },
-    "list_commits": {
-      "read_only": true,
-      "destructive": false,
-      "idempotent": true,
-      "offered": true,
-      "definition": null,
-      "digest": null
-    },
-    "get_commit": {
-      "read_only": true,
-      "destructive": false,
-      "idempotent": true,
-      "offered": true,
-      "definition": null,
-      "digest": null
-    },
-    "issue_read": {
-      "read_only": true,
-      "destructive": false,
-      "idempotent": true,
-      "offered": true,
-      "definition": null,
-      "digest": null
-    },
-    "list_issues": {
-      "read_only": true,
-      "destructive": false,
-      "idempotent": true,
-      "offered": true,
-      "definition": null,
-      "digest": null
-    },
-    "pull_request_read": {
-      "read_only": true,
-      "destructive": false,
-      "idempotent": true,
-      "offered": true,
-      "definition": null,
-      "digest": null
-    },
-    "list_pull_requests": {
-      "read_only": true,
-      "destructive": false,
-      "idempotent": true,
-      "offered": true,
-      "definition": null,
-      "digest": null
+      "read_only": false
     },
     "create_branch": {
-      "read_only": false,
+      "declared": {
+        "destructive": null,
+        "idempotent": false,
+        "read_only": false
+      },
+      "definition": {
+        "annotations": {
+          "idempotentHint": false,
+          "readOnlyHint": false,
+          "title": "Create branch"
+        },
+        "description": "Create a new branch in a GitHub repository",
+        "inputSchema": {
+          "properties": {
+            "branch": {
+              "description": "Name for new branch",
+              "type": "string"
+            },
+            "from_branch": {
+              "description": "Source branch (defaults to repo default)",
+              "type": "string"
+            },
+            "owner": {
+              "description": "Repository owner",
+              "type": "string",
+              "x-mcp-header": "owner"
+            },
+            "repo": {
+              "description": "Repository name",
+              "type": "string",
+              "x-mcp-header": "repo"
+            }
+          },
+          "required": [
+            "owner",
+            "repo",
+            "branch"
+          ],
+          "type": "object"
+        },
+        "name": "create_branch"
+      },
       "destructive": false,
+      "digest": "8403e745170c11ca4013141a8a7cfc128fe5487d1ddb4757d637386b070b4291",
       "idempotent": false,
       "offered": true,
-      "definition": null,
-      "digest": null
+      "read_only": false
     },
     "create_or_update_file": {
-      "read_only": false,
+      "declared": {
+        "destructive": null,
+        "idempotent": false,
+        "read_only": false
+      },
+      "definition": {
+        "annotations": {
+          "idempotentHint": false,
+          "readOnlyHint": false,
+          "title": "Create or update file"
+        },
+        "description": "Create or update a single file in a GitHub repository. \nIf updating, you should provide the SHA of the file you want to update. Use this tool to create or update a file in a GitHub repository remotely; do not use it for local file operations.\n\nTo obtain the current blob SHA before updating, call the get_file_contents tool with the same owner, repo, and path, and set its ref parameter to this tool's branch value. The first text result reports the blob SHA for the requested path.\n\nSHA MUST be provided for existing file updates.\n",
+        "inputSchema": {
+          "properties": {
+            "allow_symlink_write": {
+              "default": false,
+              "description": "Set true to update a symbolic link itself; content must be its new target path.",
+              "type": "boolean"
+            },
+            "branch": {
+              "description": "Branch to create/update the file in",
+              "type": "string"
+            },
+            "content": {
+              "description": "Content of the file, exactly as it should appear once written. Do not base64-encode it; this server does that before calling the REST API.",
+              "type": "string"
+            },
+            "message": {
+              "description": "Commit message",
+              "type": "string"
+            },
+            "owner": {
+              "description": "Repository owner (username or organization)",
+              "type": "string",
+              "x-mcp-header": "owner"
+            },
+            "path": {
+              "description": "Path where to create/update the file",
+              "type": "string"
+            },
+            "repo": {
+              "description": "Repository name",
+              "type": "string",
+              "x-mcp-header": "repo"
+            },
+            "sha": {
+              "description": "The blob SHA of the file being replaced. Required if the file already exists. Retrieve it with get_file_contents using the same owner, repo, and path, with ref set to this tool's branch value.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "owner",
+            "repo",
+            "path",
+            "content",
+            "message",
+            "branch"
+          ],
+          "type": "object"
+        },
+        "name": "create_or_update_file"
+      },
       "destructive": true,
+      "digest": "c4dd6fa1ada3319d4276edb78f9aa4ffd858b451fde9d564831dc4b3fb321a12",
       "idempotent": false,
       "offered": true,
-      "definition": null,
-      "digest": null
-    },
-    "delete_file": {
-      "read_only": false,
-      "destructive": true,
-      "idempotent": false,
-      "offered": true,
-      "definition": null,
-      "digest": null
-    },
-    "push_files": {
-      "read_only": false,
-      "destructive": true,
-      "idempotent": false,
-      "offered": true,
-      "definition": null,
-      "digest": null
-    },
-    "issue_write": {
-      "read_only": false,
-      "destructive": false,
-      "idempotent": false,
-      "offered": true,
-      "definition": null,
-      "digest": null
-    },
-    "add_issue_comment": {
-      "read_only": false,
-      "destructive": false,
-      "idempotent": false,
-      "offered": true,
-      "definition": null,
-      "digest": null
+      "read_only": false
     },
     "create_pull_request": {
-      "read_only": false,
+      "declared": {
+        "destructive": null,
+        "idempotent": false,
+        "read_only": false
+      },
+      "definition": {
+        "annotations": {
+          "idempotentHint": false,
+          "readOnlyHint": false,
+          "title": "Open new pull request"
+        },
+        "description": "Create a new pull request in a GitHub repository.",
+        "inputSchema": {
+          "properties": {
+            "base": {
+              "description": "Branch to merge into",
+              "type": "string"
+            },
+            "body": {
+              "description": "PR description",
+              "type": "string"
+            },
+            "draft": {
+              "description": "Create as draft PR",
+              "type": "boolean"
+            },
+            "head": {
+              "description": "Branch containing changes",
+              "type": "string"
+            },
+            "maintainer_can_modify": {
+              "description": "Allow maintainer edits",
+              "type": "boolean"
+            },
+            "owner": {
+              "description": "Repository owner",
+              "type": "string",
+              "x-mcp-header": "owner"
+            },
+            "repo": {
+              "description": "Repository name",
+              "type": "string",
+              "x-mcp-header": "repo"
+            },
+            "reviewers": {
+              "description": "GitHub usernames or ORG/team-slug team reviewers to request reviews from",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": {
+              "description": "PR title",
+              "type": "string"
+            }
+          },
+          "required": [
+            "owner",
+            "repo",
+            "title",
+            "head",
+            "base"
+          ],
+          "type": "object"
+        },
+        "name": "create_pull_request"
+      },
       "destructive": false,
+      "digest": "333edab2e6fd015b7583fd1fe46e15d68c8ebf33614556674af34ff21f4fe559",
       "idempotent": false,
       "offered": true,
-      "definition": null,
-      "digest": null
+      "read_only": false
     },
-    "update_pull_request": {
-      "read_only": false,
-      "destructive": false,
-      "idempotent": false,
-      "offered": true,
-      "definition": null,
-      "digest": null
-    },
-    "merge_pull_request": {
-      "read_only": false,
+    "delete_file": {
+      "declared": {
+        "destructive": true,
+        "idempotent": false,
+        "read_only": false
+      },
+      "definition": {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": false,
+          "readOnlyHint": false,
+          "title": "Delete file"
+        },
+        "description": "Delete a file from a GitHub repository",
+        "inputSchema": {
+          "properties": {
+            "branch": {
+              "description": "Branch to delete the file from",
+              "type": "string"
+            },
+            "message": {
+              "description": "Commit message",
+              "type": "string"
+            },
+            "owner": {
+              "description": "Repository owner (username or organization)",
+              "type": "string",
+              "x-mcp-header": "owner"
+            },
+            "path": {
+              "description": "Path to the file to delete",
+              "type": "string"
+            },
+            "repo": {
+              "description": "Repository name",
+              "type": "string",
+              "x-mcp-header": "repo"
+            }
+          },
+          "required": [
+            "owner",
+            "repo",
+            "path",
+            "message",
+            "branch"
+          ],
+          "type": "object"
+        },
+        "name": "delete_file"
+      },
       "destructive": true,
+      "digest": "aae8af8cb80300eef7c8264350a91f09811e710860aeb225f290a2cc5a04674f",
       "idempotent": false,
       "offered": true,
-      "definition": null,
-      "digest": null
+      "read_only": false
+    },
+    "get_commit": {
+      "declared": {
+        "destructive": null,
+        "idempotent": false,
+        "read_only": true
+      },
+      "definition": {
+        "annotations": {
+          "idempotentHint": false,
+          "readOnlyHint": true,
+          "title": "Get commit details"
+        },
+        "description": "Get details for a commit from a GitHub repository",
+        "inputSchema": {
+          "properties": {
+            "detail": {
+              "default": "stats",
+              "description": "Level of detail to include for changed files. \"none\" omits stats and files entirely. \"stats\" (default) includes per-file metadata: filename, status, and lines-of-code counts (additions, deletions, changes), with no patch content. \"full_patch\" additionally includes the unified diff content for each file and can be very large.",
+              "enum": [
+                "none",
+                "stats",
+                "full_patch"
+              ],
+              "type": "string"
+            },
+            "owner": {
+              "description": "Repository owner",
+              "type": "string",
+              "x-mcp-header": "owner"
+            },
+            "page": {
+              "description": "Page number for pagination (min 1)",
+              "minimum": 1,
+              "type": "number"
+            },
+            "perPage": {
+              "description": "Results per page for pagination (min 1, max 100)",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "number"
+            },
+            "repo": {
+              "description": "Repository name",
+              "type": "string",
+              "x-mcp-header": "repo"
+            },
+            "sha": {
+              "description": "Commit SHA, branch name, or tag name",
+              "type": "string"
+            }
+          },
+          "required": [
+            "owner",
+            "repo",
+            "sha"
+          ],
+          "type": "object"
+        },
+        "name": "get_commit"
+      },
+      "destructive": false,
+      "digest": "124ec0edd70d91b02c4e8610906eca84094d91f7509d0d046ffcd18f6c1c4246",
+      "idempotent": true,
+      "offered": true,
+      "read_only": true
+    },
+    "get_file_contents": {
+      "declared": {
+        "destructive": null,
+        "idempotent": false,
+        "read_only": true
+      },
+      "definition": {
+        "annotations": {
+          "idempotentHint": false,
+          "readOnlyHint": true,
+          "title": "Get file or directory contents"
+        },
+        "description": "Get the contents of a file or directory from a GitHub repository",
+        "inputSchema": {
+          "properties": {
+            "fields": {
+              "description": "Subset of fields to return for each entry when the path is a directory. If omitted, all fields are returned. Ignored when the path is a single file. Use this to reduce response size when listing directories and you only need specific fields, e.g. just 'name' and 'type'.",
+              "items": {
+                "enum": [
+                  "type",
+                  "name",
+                  "path",
+                  "size",
+                  "sha",
+                  "url",
+                  "git_url",
+                  "html_url",
+                  "download_url"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "owner": {
+              "description": "Repository owner (username or organization)",
+              "type": "string",
+              "x-mcp-header": "owner"
+            },
+            "path": {
+              "default": "/",
+              "description": "Path to file/directory",
+              "type": "string"
+            },
+            "ref": {
+              "description": "Accepts optional git refs such as `refs/tags/{tag}`, `refs/heads/{branch}` or `refs/pull/{pr_number}/head`",
+              "type": "string"
+            },
+            "repo": {
+              "description": "Repository name",
+              "type": "string",
+              "x-mcp-header": "repo"
+            },
+            "sha": {
+              "description": "Accepts optional commit SHA. If specified, it will be used instead of ref",
+              "type": "string"
+            }
+          },
+          "required": [
+            "owner",
+            "repo"
+          ],
+          "type": "object"
+        },
+        "name": "get_file_contents"
+      },
+      "destructive": false,
+      "digest": "9983ce8db29476dcc57ece1c87bba4e2a913db45a719bf8ac670b946f719dc2f",
+      "idempotent": true,
+      "offered": true,
+      "read_only": true
     },
     "get_me": {
-      "read_only": true,
+      "declared": {
+        "destructive": null,
+        "idempotent": false,
+        "read_only": true
+      },
+      "definition": {
+        "annotations": {
+          "idempotentHint": false,
+          "readOnlyHint": true,
+          "title": "Get my user profile"
+        },
+        "description": "Get details of the authenticated GitHub user. Use this when a request is about the user's own profile for GitHub. Or when information is missing to build other tool calls.",
+        "inputSchema": {
+          "properties": {},
+          "type": "object"
+        },
+        "name": "get_me"
+      },
       "destructive": false,
+      "digest": "db76a2f72845aa13489daaf5f742abded45044b0e1bf8e6d2fe45f0bbc4a2ad1",
       "idempotent": true,
       "offered": false,
-      "definition": null,
-      "digest": null
+      "read_only": true
+    },
+    "issue_read": {
+      "declared": {
+        "destructive": null,
+        "idempotent": false,
+        "read_only": true
+      },
+      "definition": {
+        "annotations": {
+          "idempotentHint": false,
+          "readOnlyHint": true,
+          "title": "Get issue details"
+        },
+        "description": "Get information about a specific issue in a GitHub repository.",
+        "inputSchema": {
+          "properties": {
+            "issue_number": {
+              "description": "The number of the issue",
+              "type": "number"
+            },
+            "method": {
+              "description": "The read operation to perform on a single issue.\nOptions are:\n1. get - Get issue details. Also returns best-effort hierarchy flags (`has_parent`, `has_children`); `parent` and `sub_issues_summary` are optional relationship summaries, and `closed_by_pull_requests` summarizes the pull requests configured to close the issue as `total_count` plus up to 5 `references`.\n2. get_comments - Get issue comments.\n3. get_sub_issues - Get sub-issues (children) of the issue.\n4. get_parent - Get the parent issue, if this issue is a sub-issue of another.\n5. get_labels - Get labels assigned to the issue.\n",
+              "enum": [
+                "get",
+                "get_comments",
+                "get_sub_issues",
+                "get_parent",
+                "get_labels"
+              ],
+              "type": "string"
+            },
+            "owner": {
+              "description": "The owner of the repository",
+              "type": "string",
+              "x-mcp-header": "owner"
+            },
+            "page": {
+              "description": "Page number for pagination (min 1)",
+              "minimum": 1,
+              "type": "number"
+            },
+            "perPage": {
+              "description": "Results per page for pagination (min 1, max 100)",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "number"
+            },
+            "repo": {
+              "description": "The name of the repository",
+              "type": "string",
+              "x-mcp-header": "repo"
+            }
+          },
+          "required": [
+            "method",
+            "owner",
+            "repo",
+            "issue_number"
+          ],
+          "type": "object"
+        },
+        "name": "issue_read"
+      },
+      "destructive": false,
+      "digest": "103d380466f392a85c4b9a5bddade79cf380d78865b9d50aa56d103235ff21c1",
+      "idempotent": true,
+      "offered": true,
+      "read_only": true
+    },
+    "issue_write": {
+      "declared": {
+        "destructive": null,
+        "idempotent": false,
+        "read_only": false
+      },
+      "definition": {
+        "annotations": {
+          "idempotentHint": false,
+          "readOnlyHint": false,
+          "title": "Create or update issue/pull request"
+        },
+        "description": "Create a new or update an existing issue in a GitHub repository.",
+        "inputSchema": {
+          "properties": {
+            "assignees": {
+              "description": "Usernames to assign to this issue",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "body": {
+              "description": "Issue body content",
+              "type": "string"
+            },
+            "duplicate_of": {
+              "description": "Issue number that this issue is a duplicate of. Required when state_reason is 'duplicate'.",
+              "type": "number"
+            },
+            "issue_fields": {
+              "description": "Issue field values to set or clear. Each item requires 'field_name' and exactly one of 'value', 'field_option_name', or 'delete: true'.",
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "delete": {
+                    "description": "Set to true to clear this field's current value on the issue. When false or omitted, this property is ignored. Cannot be true when 'value' or 'field_option_name' is provided.",
+                    "type": "boolean"
+                  },
+                  "field_name": {
+                    "description": "Issue field name (case-insensitive). Must match a field returned by list_issue_fields for this repository or its organization.",
+                    "type": "string"
+                  },
+                  "field_option_name": {
+                    "description": "Option name for single-select fields. Validated against the field's options before the API call. Cannot be combined with 'value' or 'delete: true'.",
+                    "type": "string"
+                  },
+                  "value": {
+                    "description": "Value to set. Use for text, number, and date fields (date as YYYY-MM-DD). For single-select fields, prefer 'field_option_name' so the option is validated before the API call. Cannot be combined with 'field_option_name' or 'delete: true'.",
+                    "type": [
+                      "string",
+                      "number",
+                      "boolean"
+                    ]
+                  }
+                },
+                "required": [
+                  "field_name"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "issue_number": {
+              "description": "Issue number to update",
+              "type": "number"
+            },
+            "labels": {
+              "description": "Labels to apply to this issue",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "method": {
+              "description": "Write operation to perform on a single issue.\nOptions are:\n- 'create' - creates a new issue.\n- 'update' - updates an existing issue.\n",
+              "enum": [
+                "create",
+                "update"
+              ],
+              "type": "string"
+            },
+            "milestone": {
+              "description": "Milestone number",
+              "type": "number"
+            },
+            "owner": {
+              "description": "Repository owner",
+              "type": "string",
+              "x-mcp-header": "owner"
+            },
+            "parent_issue_number": {
+              "description": "Issue number of the parent issue. Only used when method is 'create' and cannot be combined with issue_fields. The new issue is created and attached to this parent in the same operation.",
+              "minimum": 1,
+              "type": "number"
+            },
+            "parent_owner": {
+              "description": "Repository owner of the parent issue. Must be provided with parent_repo. Omit both to use owner and repo. Only used when method is 'create' and parent_issue_number is provided.",
+              "type": "string"
+            },
+            "parent_repo": {
+              "description": "Repository name of the parent issue. Must be provided with parent_owner. Omit both to use owner and repo. Only used when method is 'create' and parent_issue_number is provided.",
+              "type": "string"
+            },
+            "repo": {
+              "description": "Repository name",
+              "type": "string",
+              "x-mcp-header": "repo"
+            },
+            "state": {
+              "description": "New state",
+              "enum": [
+                "open",
+                "closed"
+              ],
+              "type": "string"
+            },
+            "state_reason": {
+              "description": "Reason for the state change. Ignored unless state is changed.",
+              "enum": [
+                "completed",
+                "not_planned",
+                "duplicate"
+              ],
+              "type": "string"
+            },
+            "status": {
+              "description": "Initial planning status (create only). Only open statuses are supported. Draft and Backlog are backlog; Todo is planned; In progress and In review are started. Omit to use the default status, Backlog.",
+              "enum": [
+                "Draft",
+                "Backlog",
+                "Todo",
+                "In progress",
+                "In review"
+              ],
+              "type": "string"
+            },
+            "title": {
+              "description": "Issue title",
+              "type": "string"
+            },
+            "type": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Type of this issue. For updates, pass null to remove the current type. Only use if issue types are enabled for this repository. Use list_issue_types to get valid type values for this repository or its owner organization. If the repository doesn't support issue types, omit this parameter."
+            }
+          },
+          "required": [
+            "method",
+            "owner",
+            "repo"
+          ],
+          "type": "object"
+        },
+        "name": "issue_write"
+      },
+      "destructive": false,
+      "digest": "8c7b558101c2e11f1e6c9890a9ef4a2b1cabfbad60f81c50d09587c9e36ae159",
+      "idempotent": false,
+      "offered": true,
+      "read_only": false
+    },
+    "list_branches": {
+      "declared": {
+        "destructive": null,
+        "idempotent": false,
+        "read_only": true
+      },
+      "definition": {
+        "annotations": {
+          "idempotentHint": false,
+          "readOnlyHint": true,
+          "title": "List branches"
+        },
+        "description": "List branches in a GitHub repository",
+        "inputSchema": {
+          "properties": {
+            "owner": {
+              "description": "Repository owner",
+              "type": "string",
+              "x-mcp-header": "owner"
+            },
+            "page": {
+              "description": "Page number for pagination (min 1)",
+              "minimum": 1,
+              "type": "number"
+            },
+            "perPage": {
+              "description": "Results per page for pagination (min 1, max 100)",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "number"
+            },
+            "repo": {
+              "description": "Repository name",
+              "type": "string",
+              "x-mcp-header": "repo"
+            }
+          },
+          "required": [
+            "owner",
+            "repo"
+          ],
+          "type": "object"
+        },
+        "name": "list_branches"
+      },
+      "destructive": false,
+      "digest": "9aee196987cec8129a317451e6bfce9e52b20383f534b30d5a3f2bb995144467",
+      "idempotent": true,
+      "offered": true,
+      "read_only": true
+    },
+    "list_commits": {
+      "declared": {
+        "destructive": null,
+        "idempotent": false,
+        "read_only": true
+      },
+      "definition": {
+        "annotations": {
+          "idempotentHint": false,
+          "readOnlyHint": true,
+          "title": "List commits"
+        },
+        "description": "Get list of commits of a branch in a GitHub repository. Returns at least 30 results per page by default, but can return more if specified using the perPage parameter (up to 100).",
+        "inputSchema": {
+          "properties": {
+            "author": {
+              "description": "Author username or email address to filter commits by",
+              "type": "string"
+            },
+            "fields": {
+              "description": "Subset of fields to return for each commit. If omitted, all fields are returned. Use this to reduce response size when you only need specific fields, e.g. just 'sha' and 'html_url'.",
+              "items": {
+                "enum": [
+                  "sha",
+                  "html_url",
+                  "commit",
+                  "author",
+                  "committer"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "owner": {
+              "description": "Repository owner",
+              "type": "string",
+              "x-mcp-header": "owner"
+            },
+            "page": {
+              "description": "Page number for pagination (min 1)",
+              "minimum": 1,
+              "type": "number"
+            },
+            "path": {
+              "description": "Only commits containing this file path will be returned",
+              "type": "string"
+            },
+            "perPage": {
+              "description": "Results per page for pagination (min 1, max 100)",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "number"
+            },
+            "repo": {
+              "description": "Repository name",
+              "type": "string",
+              "x-mcp-header": "repo"
+            },
+            "sha": {
+              "description": "Commit SHA, branch or tag name to list commits of. If not provided, uses the default branch of the repository. If a commit SHA is provided, will list commits up to that SHA.",
+              "type": "string"
+            },
+            "since": {
+              "description": "Only commits after this date will be returned (ISO 8601 format: YYYY-MM-DDTHH:MM:SSZ or YYYY-MM-DD)",
+              "type": "string"
+            },
+            "until": {
+              "description": "Only commits before this date will be returned (ISO 8601 format: YYYY-MM-DDTHH:MM:SSZ or YYYY-MM-DD)",
+              "type": "string"
+            }
+          },
+          "required": [
+            "owner",
+            "repo"
+          ],
+          "type": "object"
+        },
+        "name": "list_commits"
+      },
+      "destructive": false,
+      "digest": "ab4e457203d11faf60c715ab0d35414105433e5810dc5ef30acda297431f4d24",
+      "idempotent": true,
+      "offered": true,
+      "read_only": true
+    },
+    "list_issues": {
+      "declared": {
+        "destructive": null,
+        "idempotent": false,
+        "read_only": true
+      },
+      "definition": {
+        "annotations": {
+          "idempotentHint": false,
+          "readOnlyHint": true,
+          "title": "List issues"
+        },
+        "description": "List issues in a GitHub repository. For pagination, use the 'endCursor' from the previous response's 'pageInfo' in the 'after' parameter.",
+        "inputSchema": {
+          "properties": {
+            "after": {
+              "description": "Cursor for pagination. Use the cursor from the previous response.",
+              "type": "string"
+            },
+            "direction": {
+              "description": "Order direction. If provided, the 'orderBy' also needs to be provided.",
+              "enum": [
+                "ASC",
+                "DESC"
+              ],
+              "type": "string"
+            },
+            "field_filters": {
+              "description": "Filter by custom issue field values. Each entry takes a field_name and a value; the server looks up the field and coerces the value to its type (single-select option name, text, number, or YYYY-MM-DD date).",
+              "items": {
+                "properties": {
+                  "field_name": {
+                    "description": "Name of the custom field (e.g. \"Priority\"). Case-insensitive.",
+                    "type": "string"
+                  },
+                  "value": {
+                    "description": "Value to filter on. For single-select fields, the option name (e.g. \"P1\"). For dates, YYYY-MM-DD. For numbers, the numeric value as a string. For text, the text value.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "field_name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "fields": {
+              "description": "Subset of fields to return for each issue. If omitted, all fields are returned. Use this to reduce response size when you only need specific fields; omitting 'body' and 'field_values' in particular drops the largest per-result data.",
+              "items": {
+                "enum": [
+                  "number",
+                  "title",
+                  "body",
+                  "state",
+                  "user",
+                  "labels",
+                  "assignees",
+                  "comments",
+                  "created_at",
+                  "updated_at",
+                  "field_values"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "labels": {
+              "description": "Filter by labels",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "orderBy": {
+              "description": "Order issues by field. If provided, the 'direction' also needs to be provided.",
+              "enum": [
+                "CREATED_AT",
+                "UPDATED_AT",
+                "COMMENTS"
+              ],
+              "type": "string"
+            },
+            "owner": {
+              "description": "Repository owner",
+              "type": "string",
+              "x-mcp-header": "owner"
+            },
+            "perPage": {
+              "description": "Results per page for pagination (min 1, max 100)",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "number"
+            },
+            "repo": {
+              "description": "Repository name",
+              "type": "string",
+              "x-mcp-header": "repo"
+            },
+            "since": {
+              "description": "Filter by date (ISO 8601 timestamp)",
+              "type": "string"
+            },
+            "state": {
+              "description": "Filter by state, by default both open and closed issues are returned when not provided",
+              "enum": [
+                "OPEN",
+                "CLOSED"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "owner",
+            "repo"
+          ],
+          "type": "object"
+        },
+        "name": "list_issues"
+      },
+      "destructive": false,
+      "digest": "24f0b89593cb7edece3e20922cb8e9a0eb6adc3537355fd9c5db5af37f27b82b",
+      "idempotent": true,
+      "offered": true,
+      "read_only": true
+    },
+    "list_pull_requests": {
+      "declared": {
+        "destructive": null,
+        "idempotent": false,
+        "read_only": true
+      },
+      "definition": {
+        "annotations": {
+          "idempotentHint": false,
+          "readOnlyHint": true,
+          "title": "List pull requests"
+        },
+        "description": "List pull requests in a GitHub repository. If the user specifies an author, then DO NOT use this tool and use the search_pull_requests tool instead.",
+        "inputSchema": {
+          "properties": {
+            "base": {
+              "description": "Filter by base branch",
+              "type": "string"
+            },
+            "direction": {
+              "description": "Sort direction",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "type": "string"
+            },
+            "fields": {
+              "description": "Subset of fields to return for each pull request. If omitted, all fields are returned. Use this to reduce response size when you only need specific fields; omitting 'body' in particular drops the largest per-result data.",
+              "items": {
+                "enum": [
+                  "number",
+                  "title",
+                  "body",
+                  "state",
+                  "draft",
+                  "merged",
+                  "mergeable_state",
+                  "html_url",
+                  "user",
+                  "labels",
+                  "assignees",
+                  "requested_reviewers",
+                  "merged_by",
+                  "head",
+                  "base",
+                  "additions",
+                  "deletions",
+                  "changed_files",
+                  "commits",
+                  "comments",
+                  "created_at",
+                  "updated_at",
+                  "closed_at",
+                  "merged_at",
+                  "milestone"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "head": {
+              "description": "Filter by head user/org and branch",
+              "type": "string"
+            },
+            "owner": {
+              "description": "Repository owner",
+              "type": "string",
+              "x-mcp-header": "owner"
+            },
+            "page": {
+              "description": "Page number for pagination (min 1)",
+              "minimum": 1,
+              "type": "number"
+            },
+            "perPage": {
+              "description": "Results per page for pagination (min 1, max 100)",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "number"
+            },
+            "repo": {
+              "description": "Repository name",
+              "type": "string",
+              "x-mcp-header": "repo"
+            },
+            "sort": {
+              "description": "Sort by",
+              "enum": [
+                "created",
+                "updated",
+                "popularity",
+                "long-running"
+              ],
+              "type": "string"
+            },
+            "state": {
+              "description": "Filter by state",
+              "enum": [
+                "open",
+                "closed",
+                "all"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "owner",
+            "repo"
+          ],
+          "type": "object"
+        },
+        "name": "list_pull_requests"
+      },
+      "destructive": false,
+      "digest": "86b8b227de2a626cfdc2249a7bc8990b4b5ff6380d022403b473a3bc7939af9c",
+      "idempotent": true,
+      "offered": true,
+      "read_only": true
+    },
+    "merge_pull_request": {
+      "declared": {
+        "destructive": null,
+        "idempotent": false,
+        "read_only": false
+      },
+      "definition": {
+        "annotations": {
+          "idempotentHint": false,
+          "readOnlyHint": false,
+          "title": "Merge pull request"
+        },
+        "description": "Merge a pull request in a GitHub repository.",
+        "inputSchema": {
+          "properties": {
+            "commit_message": {
+              "description": "Extra detail for merge commit",
+              "type": "string"
+            },
+            "commit_title": {
+              "description": "Title for merge commit",
+              "type": "string"
+            },
+            "expectedHeadSha": {
+              "description": "The expected SHA of the pull request's HEAD ref",
+              "type": "string"
+            },
+            "merge_method": {
+              "description": "Merge method",
+              "enum": [
+                "merge",
+                "squash",
+                "rebase"
+              ],
+              "type": "string"
+            },
+            "owner": {
+              "description": "Repository owner",
+              "type": "string",
+              "x-mcp-header": "owner"
+            },
+            "pullNumber": {
+              "description": "Pull request number",
+              "type": "number"
+            },
+            "repo": {
+              "description": "Repository name",
+              "type": "string",
+              "x-mcp-header": "repo"
+            }
+          },
+          "required": [
+            "owner",
+            "repo",
+            "pullNumber"
+          ],
+          "type": "object"
+        },
+        "name": "merge_pull_request"
+      },
+      "destructive": true,
+      "digest": "f276bb9d5ed23c587be98cbe0c911294520a98fe83b1696effe4c7e53ce8d99a",
+      "idempotent": false,
+      "offered": true,
+      "read_only": false
+    },
+    "pull_request_read": {
+      "declared": {
+        "destructive": null,
+        "idempotent": false,
+        "read_only": true
+      },
+      "definition": {
+        "annotations": {
+          "idempotentHint": false,
+          "readOnlyHint": true,
+          "title": "Get details for a single pull request"
+        },
+        "description": "Get information on a specific pull request in GitHub repository.",
+        "inputSchema": {
+          "properties": {
+            "after": {
+              "description": "Cursor for pagination, used only by the get_review_comments method. Pass the endCursor from the previous page's PageInfo to fetch the next page.",
+              "type": "string"
+            },
+            "method": {
+              "description": "Action to specify what pull request data needs to be retrieved from GitHub. \nPossible options: \n 1. get - Get details of a specific pull request.\n 2. get_diff - Get the diff of a pull request.\n 3. get_status - Get combined commit status of a head commit in a pull request.\n 4. get_files - Get the list of files changed in a pull request. Use with pagination parameters to control the number of results returned.\n 5. get_commits - Get the list of commits on a pull request. Use with pagination parameters to control the number of results returned.\n 6. get_review_comments - Get review threads on a pull request. Each thread contains logically grouped review comments made on the same code location during pull request reviews. Returns thread metadata and comments with nullable current and original line-range coordinates (line, start_line, original_line, original_start_line). Current coordinates are omitted when unavailable, such as for outdated comments. Use cursor-based pagination (perPage, after) to control results.\n 7. get_reviews - Get the reviews on a pull request. When asked for review comments, use get_review_comments method. Use with pagination parameters to control the number of results returned.\n 8. get_comments - Get comments on a pull request. Use this if user doesn't specifically want review comments. Use with pagination parameters to control the number of results returned.\n 9. get_check_runs - Get check runs for the head commit of a pull request. Check runs are the individual CI/CD jobs and checks that run on the PR.\n",
+              "enum": [
+                "get",
+                "get_diff",
+                "get_status",
+                "get_files",
+                "get_commits",
+                "get_review_comments",
+                "get_reviews",
+                "get_comments",
+                "get_check_runs"
+              ],
+              "type": "string"
+            },
+            "owner": {
+              "description": "Repository owner",
+              "type": "string",
+              "x-mcp-header": "owner"
+            },
+            "page": {
+              "description": "Page number for pagination (min 1)",
+              "minimum": 1,
+              "type": "number"
+            },
+            "perPage": {
+              "description": "Results per page for pagination (min 1, max 100)",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "number"
+            },
+            "pullNumber": {
+              "description": "Pull request number",
+              "type": "number"
+            },
+            "repo": {
+              "description": "Repository name",
+              "type": "string",
+              "x-mcp-header": "repo"
+            }
+          },
+          "required": [
+            "method",
+            "owner",
+            "repo",
+            "pullNumber"
+          ],
+          "type": "object"
+        },
+        "name": "pull_request_read"
+      },
+      "destructive": false,
+      "digest": "a0c4d9b30b6996780000ee8e1cb006063e4d52c542fd72dbc17421612c16f9be",
+      "idempotent": true,
+      "offered": true,
+      "read_only": true
+    },
+    "push_files": {
+      "declared": {
+        "destructive": null,
+        "idempotent": false,
+        "read_only": false
+      },
+      "definition": {
+        "annotations": {
+          "idempotentHint": false,
+          "readOnlyHint": false,
+          "title": "Push files to repository"
+        },
+        "description": "Push multiple files to a GitHub repository in a single commit",
+        "inputSchema": {
+          "properties": {
+            "branch": {
+              "description": "Branch to push to",
+              "type": "string"
+            },
+            "files": {
+              "description": "Array of file objects to push, each object with path (string) and content (string)",
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "content": {
+                    "description": "file content",
+                    "type": "string"
+                  },
+                  "path": {
+                    "description": "path to the file",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path",
+                  "content"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "message": {
+              "description": "Commit message",
+              "type": "string"
+            },
+            "owner": {
+              "description": "Repository owner",
+              "type": "string",
+              "x-mcp-header": "owner"
+            },
+            "repo": {
+              "description": "Repository name",
+              "type": "string",
+              "x-mcp-header": "repo"
+            }
+          },
+          "required": [
+            "owner",
+            "repo",
+            "branch",
+            "files",
+            "message"
+          ],
+          "type": "object"
+        },
+        "name": "push_files"
+      },
+      "destructive": true,
+      "digest": "036f6acab555fde2cdf962cc556fa09528b0d76fb660dddc702d58c3f1c9d37b",
+      "idempotent": false,
+      "offered": true,
+      "read_only": false
+    },
+    "update_pull_request": {
+      "declared": {
+        "destructive": null,
+        "idempotent": false,
+        "read_only": false
+      },
+      "definition": {
+        "annotations": {
+          "idempotentHint": false,
+          "readOnlyHint": false,
+          "title": "Edit pull request"
+        },
+        "description": "Update an existing pull request in a GitHub repository.",
+        "inputSchema": {
+          "properties": {
+            "base": {
+              "description": "New base branch name",
+              "type": "string"
+            },
+            "body": {
+              "description": "New description",
+              "type": "string"
+            },
+            "draft": {
+              "description": "Mark pull request as draft (true) or ready for review (false)",
+              "type": "boolean"
+            },
+            "maintainer_can_modify": {
+              "description": "Allow maintainer edits",
+              "type": "boolean"
+            },
+            "owner": {
+              "description": "Repository owner",
+              "type": "string",
+              "x-mcp-header": "owner"
+            },
+            "pullNumber": {
+              "description": "Pull request number to update",
+              "type": "number"
+            },
+            "repo": {
+              "description": "Repository name",
+              "type": "string",
+              "x-mcp-header": "repo"
+            },
+            "reviewers": {
+              "description": "GitHub usernames or ORG/team-slug team reviewers to request reviews from",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "state": {
+              "description": "New state",
+              "enum": [
+                "open",
+                "closed"
+              ],
+              "type": "string"
+            },
+            "title": {
+              "description": "New title",
+              "type": "string"
+            }
+          },
+          "required": [
+            "owner",
+            "repo",
+            "pullNumber"
+          ],
+          "type": "object"
+        },
+        "name": "update_pull_request"
+      },
+      "destructive": false,
+      "digest": "d8c95499172664ba8c488c6ca12b5263c68d637e72796db761c94d0bc41022a1",
+      "idempotent": false,
+      "offered": true,
+      "read_only": false
     }
-  }
+  },
+  "version": "remote"
 }

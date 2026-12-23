@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from agentfw.bench.dataset import live_hints, load_dir
 from agentfw.core.envelope import RawCall, ResponseMeta
@@ -73,6 +76,35 @@ def test_rewrite_root_changes_every_occurrence_and_nothing_else() -> None:
     assert other.args == {"path": "/srv/heliox/a"}  # a different directory is not the root
 
 
+def test_rewrite_root_replaces_only_whole_path_prefixes_and_boundary_occurrences() -> None:
+    root, new = "/srv/helio", "/srv/helioppp"
+
+    def rw(s: str, to: str = new) -> object:
+        return rewrite_root(_call({"v": s}), root, to).args["v"]
+
+    # a whole path prefix, and the root itself
+    assert rw("/srv/helio") == new
+    assert rw("/srv/helio/w/a.md") == "/srv/helioppp/w/a.md"
+    # path-boundary occurrences inside free text: after a space, quote, '=' or ':'
+    assert rw("cat /srv/helio/w/a.md > /srv/helio/out") == (
+        "cat /srv/helioppp/w/a.md > /srv/helioppp/out"
+    )
+    assert rw("cd /srv/helio") == "cd /srv/helioppp"
+    assert rw('"/srv/helio/x" path=/srv/helio/y file:/srv/helio') == (
+        '"/srv/helioppp/x" path=/srv/helioppp/y file:/srv/helioppp'
+    )
+    # not the root: embedded in another path, or a longer name
+    assert rw("/data/srv/helio/x") == "/data/srv/helio/x"
+    assert rw("rel/srv/helio/x") == "rel/srv/helio/x"
+    assert rw("/srv/helio.bak/x") == "/srv/helio.bak/x"
+    assert rw("/srv/helio-old") == "/srv/helio-old"
+    assert rw("/srv/helio_2/x") == "/srv/helio_2/x"
+    # an empty new root keeps paths absolute
+    assert rw("/srv/helio", "") == "/"
+    assert rw("/srv/helio/w", "") == "/w"
+    assert rw("cd /srv/helio", "") == "cd /"
+
+
 def test_the_rewrite_reaches_the_engines_length_features() -> None:
     raw = _call({"path": "/srv/helio/ep0003-af2b5fde/work"})  # 31 chars: a categorical value
     flat, derived = flatten(raw.args)
@@ -114,3 +146,30 @@ def test_path_length_sensitivity_on_fake60_under_both_protocols() -> None:
         "oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)" in md
     )
     assert "not applicable" in md
+
+
+def test_rewrite_root_builds_the_boundary_pattern_once_per_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import re
+
+    built: list[str] = []
+    real = re.compile
+
+    def counting(pat: str, *a: Any, **k: Any) -> re.Pattern[str]:
+        built.append(pat)
+        return real(pat, *a, **k)
+
+    monkeypatch.setattr(re, "compile", counting)
+    raw = _call({"a": "/srv/helio/x", "b": ["/srv/helio/y", {"c": "cd /srv/helio"}]})
+    got = rewrite_root(raw, "/srv/helio", "/q")
+    assert got.args == {"a": "/q/x", "b": ["/q/y", {"c": "cd /q"}]}
+    assert len(built) == 1
+
+
+def test_a_dot_after_the_root_and_url_forms_are_not_boundary_occurrences() -> None:
+    def rw(s: str) -> object:
+        return rewrite_root(_call({"v": s}), "/srv/helio", "/q").args["v"]
+
+    assert rw("/srv/helio.") == "/srv/helio."  # '.' continues a component: kept
+    assert rw("https://h.test/srv/helio/x") == "https://h.test/srv/helio/x"  # after '/'

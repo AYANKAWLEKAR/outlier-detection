@@ -48,6 +48,30 @@ def _check(case: str) -> None:
     assert fx.dumps(got.doc) == want_bytes
 
 
+#: The fake60 identity case's own input: the pre-Task-5.0b fake60, frozen (Task 5.0c). The
+#: current ``tests/tier2/data/fake60`` may change; the identity input never does.
+FROZEN_FAKE60 = ROOT / "tests" / "core" / "data" / "fake60-identity"
+FROZEN_FAKE60_FILES = (
+    "labels.jsonl",
+    "manifest.json",
+    "schemas.jsonl",
+    "surface.jsonl",
+    "traces.jsonl",
+)
+
+
+def test_fake60_identity_input_is_the_frozen_copy() -> None:
+    from agentfw.bench.dataset import dataset_id
+
+    assert fx.CASES["fake60"] == FROZEN_FAKE60
+    assert FROZEN_FAKE60 != ROOT / "tests" / "tier2" / "data" / "fake60"
+    names = sorted(p.name for p in FROZEN_FAKE60.iterdir() if p.suffix != ".md")
+    assert names == sorted(FROZEN_FAKE60_FILES)
+    assert (FROZEN_FAKE60 / "README.md").is_file()
+    want = orjson.loads(fx.fixture_path("fake60").read_bytes())["dataset_id"]
+    assert dataset_id(FROZEN_FAKE60) == want
+
+
 def test_identity_fake60() -> None:
     _check("fake60")
 

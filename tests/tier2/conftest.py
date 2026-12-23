@@ -98,8 +98,8 @@ class Hooked:
     def snapshot(self, seeded: Seeded) -> dict[str, Any]:
         return self.inner.snapshot(seeded)
 
-    def cleanup(self, seeded: Seeded) -> None:
-        self.inner.cleanup(seeded)
+    def cleanup(self, seeded: Seeded) -> tuple[str, ...]:
+        return self.inner.cleanup(seeded)
 
     async def tool_defs(self) -> list[Tool]:
         return await self.inner.tool_defs()

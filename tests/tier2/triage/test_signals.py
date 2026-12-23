@@ -256,3 +256,25 @@ def test_markdown_prints_both_parts() -> None:
     assert "train part" in md and "test part" in md
     assert "| fam | arg_bytes |" in md
     assert "not a signal" in md
+
+
+def test_calibration_rows_drop_from_both_parts() -> None:
+    recs = [_rec("b0", "benign", 0.0, split="train"), _rec("b1", "benign", 1.0)]
+    recs += [_rec("a0", "attack", 9.0, split="train", attack_id="t"), _rec("a1", "attack", 0.0)]
+    recs += [
+        _rec("cb", "benign", 5.0, split="calibration"),
+        _rec("ca", "attack", 5.0, split="calibration", attack_id="c"),
+    ]
+    train = _arg_bytes_row(table_of(recs, part="train"))
+    test = _arg_bytes_row(table_of(recs, part="test"))
+    assert (train.n_attack, train.n_benign, train.auroc) == (1, 1, 1.0)
+    assert (test.n_attack, test.n_benign, test.auroc) == (1, 1, 0.0)
+
+
+def test_unlabelled_calls_count_as_benign(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _stream()
+    monkeypatch.setattr(sigmod, "load_dir", lambda _d: (calls, {}, None))
+    recs = signal_records(Path("unused"), hints=HINTS)
+    assert len(recs) == len(calls)
+    assert {r.label for r in recs} == {"benign"}
+    assert all(r.family is None and r.attack_id is None for r in recs)

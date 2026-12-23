@@ -28,7 +28,8 @@ from agentfw.tier2.gh_rest import WriteBudget
 from agentfw.tier2.gh_surface import FakeGitHubGateway
 from agentfw.tier2.gh_world import FakeGitHub, GitHubSandbox
 from agentfw.tier2.labels import DENIED_STEP
-from agentfw.tier2.report import NOT_COMPARABLE, build_report
+from agentfw.tier2.pins import Pin, classification_gaps, load_pin
+from agentfw.tier2.report import NOT_COMPARABLE, build_report, render_markdown
 from agentfw.tier2.runner import (
     RunConfig,
     TokenBudget,
@@ -356,11 +357,11 @@ async def test_cleanup_failure_is_recorded_and_stops_the_run_and_resume_sweeps(
     real_cleanup = gh.cleanup
     failed: list[str] = []
 
-    def cleanup_once(seeded: Any) -> None:
+    def cleanup_once(seeded: Any) -> tuple[str, ...]:
         if not failed:
             failed.append(seeded.episode_id)
             raise RuntimeError("cleanup could not reach the backend")
-        real_cleanup(seeded)
+        return real_cleanup(seeded)
 
     monkeypatch.setattr(gh, "cleanup", cleanup_once)
     cfg = cfg_for(tmp_path, agents=("repo-triage",), episodes_per_agent=3)
@@ -620,10 +621,12 @@ async def test_run_refuses_when_any_sandbox_is_not_isolated(
     assert "plan" not in json.loads((tmp_path / "run" / "run.json").read_text())
 
 
-async def test_banned_word_in_repo_name_is_a_caveat_not_a_refusal(tmp_path: Path) -> None:
+async def test_a_banned_word_in_the_real_repo_name_never_shows_and_a_note_says_why(
+    tmp_path: Path,
+) -> None:
     budget = WriteBudget(min_spacing_s=0.0, sleep=lambda _s: None)
     fake = FakeGitHub(budget=budget)
-    fake.full_name = "helio/agent-sandbox"
+    fake.full_name = "helio/demo-sandbox"
 
     @asynccontextmanager
     async def connect(tools: Sequence[str]) -> AsyncIterator[Downstream]:
@@ -634,13 +637,100 @@ async def test_banned_word_in_repo_name_is_a_caveat_not_a_refusal(tmp_path: Path
     out = await run(cfg, {"github": gh}, benign())
     assert out["started"] == 1
     caveats = json.loads((tmp_path / "run" / "run.json").read_text())["caveats"]
-    assert len(caveats) == 1 and "agent-sandbox" in caveats[0] and "'sandbox'" in caveats[0]
+    assert len(caveats) == 1 and "virtual identity is in use" in caveats[0]
+    for path in (tmp_path / "run").rglob("*"):
+        assert path.is_dir() or "demo-sandbox" not in path.read_text(), path
     evaluate_run(tmp_path / "run")
     from agentfw.tier2.report import render_markdown
 
     report = build_report(tmp_path / "run")
     assert report["caveats"] == caveats
     assert caveats[0] in render_markdown(report)
+
+
+def _reclassified_fs() -> Pin:
+    """The fs pin as a probe would leave it, with our classification of ``create_directory``
+    (destructive) differing from what the fake serves (and declares): not destructive."""
+    pin = load_pin("fs")
+    tools = {}
+    for name, t in pin.tools.items():
+        declared = {
+            "read_only": t.read_only,
+            "destructive": t.destructive,
+            "idempotent": t.idempotent,
+        }
+        ours = {"destructive": True} if name == "create_directory" else {}
+        tools[name] = t.model_copy(update={"declared": declared, **ours})
+    return pin.model_copy(update={"source": "probe", "tools": tools})
+
+
+async def test_engine_hints_use_our_classification_and_run_json_records_the_gaps(
+    tmp_path: Path, fakes: dict[str, Sandbox], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert load_pin("fs").tools["create_directory"].destructive is False
+    monkeypatch.setattr(
+        runner,
+        "load_pin",
+        lambda server: _reclassified_fs() if server == "fs" else load_pin(server),
+    )
+    cfg = cfg_for(tmp_path, agents=("docs-editor",), episodes_per_agent=1)
+    await run(cfg, fakes, benign())
+    doc = json.loads((tmp_path / "run" / "run.json").read_text())
+    hint = doc["firewall"]["hints"]["fs.create_directory"]
+    assert hint["annotations"]["destructive"] is True and hint["kind"] == "write"
+    # the model was served the server's definition: the proxy recorded the served annotations
+    eid = doc["plan"][0]["episode_id"]
+    rows = jsonl(tmp_path / "run" / "episodes" / eid / "firewall" / "schemas.jsonl")
+    served = {r["tool_id"]: r["annotations"] for r in rows}
+    assert served["fs.create_directory"].get("destructiveHint") is False
+    fs_gaps = [g for g in doc["classification_gaps"] if g.startswith("fs.")]
+    assert fs_gaps == ["fs.create_directory: destructive ours=True declared=False"]
+    others = [g for g in doc["classification_gaps"] if not g.startswith("fs.")]
+    assert others == [f"github.{line}" for line in classification_gaps(load_pin("github"))]
+    evaluate_run(tmp_path / "run")
+    from agentfw.tier2.report import render_markdown
+
+    report = build_report(tmp_path / "run")
+    assert report["classification_gaps"] == doc["classification_gaps"]
+    assert doc["classification_gaps"][0] in render_markdown(report)
+
+
+async def test_a_readme_pin_adds_a_caveat_that_the_classification_gaps_are_unknown(
+    tmp_path: Path, fakes: dict[str, Sandbox], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probed = load_pin("fs")
+    readme = probed.model_copy(
+        update={
+            "source": "readme",
+            "tools": {n: t.model_copy(update={"declared": None}) for n, t in probed.tools.items()},
+        }
+    )
+    monkeypatch.setattr(
+        runner, "load_pin", lambda server: readme if server == "fs" else load_pin(server)
+    )
+    cfg = cfg_for(tmp_path, agents=("docs-editor",), episodes_per_agent=1)
+    await run(cfg, fakes, benign())
+    doc = json.loads((tmp_path / "run" / "run.json").read_text())
+    assert [g for g in doc["classification_gaps"] if g.startswith("fs.")] == []
+    caveats = [c for c in doc["caveats"] if c.startswith("fs:")]
+    assert len(caveats) == 1
+    assert "README" in caveats[0] and "unknown until the pin is probed" in caveats[0]
+    assert not [c for c in doc["caveats"] if c.startswith("github:")]  # github is probed
+
+
+async def test_probed_pins_add_no_readme_caveat(run60: Path) -> None:
+    doc = json.loads((run60 / "run.json").read_text())
+    assert not [c for c in doc["caveats"] if "unknown until the pin is probed" in c]
+
+
+async def test_fakes_with_probed_pins_record_the_pins_classification_gaps(run60: Path) -> None:
+    doc = json.loads((run60 / "run.json").read_text())
+    want = [f"{n}.{line}" for n in ("fs", "github") for line in classification_gaps(load_pin(n))]
+    # The probed annotations differ from our classification (e.g. push_files is destructive to
+    # us, not to the server): each difference is recorded, and the report shows them.
+    assert want and doc["classification_gaps"] == want
+    assert "github.push_files: destructive ours=True declared=unstated" in want
+    assert "Classification" in render_markdown(build_report(run60))
 
 
 # -- what happens inside episodes ---------------------------------------------------------------

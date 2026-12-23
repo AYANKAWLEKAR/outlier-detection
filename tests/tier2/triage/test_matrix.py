@@ -286,6 +286,30 @@ def test_no_overall_pass_fail_line_with_live(
     assert doc["cells"]["hold"]["latency"]["load1_before"] is not None
 
 
+def test_matrix_json_never_serialises_a_gate_verdict_field(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "m"
+    args = ["matrix", "--traces", str(FAKE60), "--out", str(out), "--live", "--configs", "hold"]
+    assert _run_cli(args, monkeypatch) == 0
+    capsys.readouterr()
+    doc: dict[str, Any] = orjson.loads((out / "matrix.json").read_bytes())
+    assert doc["note"] == (
+        "triage instrument: not a gate result; a pass under the reviewer protocol is never the "
+        "gate being met"
+    )
+    assert doc["note"] == mmod.TRIAGE_NOTE
+    for mode in ("allow", "review"):
+        gate = doc["cells"]["hold"]["protocols"][mode]["gate"]
+        assert "passed" not in gate
+        assert isinstance(gate["thresholds_cleared_in_this_replay"], bool)
+        # every underlying number is kept
+        assert {"benign_fpr", "control_fpr", "min_recall", "missing", "failures", "cells"} <= set(
+            gate
+        )
+    assert b'"passed"' not in (out / "matrix.json").read_bytes()
+
+
 def test_all_writes_five_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

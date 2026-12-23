@@ -9,6 +9,9 @@ from agentfw.tier2.pins import (
     Pin,
     PinnedTool,
     check_against_pin,
+    classification_gaps,
+    classified_tools,
+    declared_of,
     definition_of,
     load_pin,
     tool_digest,
@@ -33,12 +36,14 @@ def _tool(
     )
 
 
-def _pin(*tools: Tool, with_digest: bool = False, **flags: Any) -> Pin:
+def _pin(*tools: Tool, with_digest: bool = False, probed: bool = False, **flags: Any) -> Pin:
+    """A pin of ``tools``; ``probed`` records their annotations as ``declared``."""
     pinned = {
         t.name: PinnedTool(
             read_only=bool(t.annotations and t.annotations.read_only_hint),
             destructive=bool(t.annotations and t.annotations.destructive_hint),
             idempotent=bool(t.annotations and t.annotations.idempotent_hint),
+            declared=declared_of(t) if probed else None,
             definition=definition_of(t) if with_digest else None,
             digest=tool_digest(t) if with_digest else None,
         )
@@ -49,7 +54,7 @@ def _pin(*tools: Tool, with_digest: bool = False, **flags: Any) -> Pin:
     return Pin(
         server="test",
         version="1",
-        source="readme",
+        source="probe" if probed else "readme",
         probed_at=None,
         runtime=None,
         server_sha256=None,
@@ -66,7 +71,8 @@ def test_pins_load_and_never_hold_repository_level_or_search_tools() -> None:
     assert gh.tools["merge_pull_request"].destructive and gh.tools["issue_read"].read_only
     assert gh.tools["get_me"].offered is False
     fs = load_pin("fs")
-    assert fs.version == "2.5.0" and fs.source == "readme"
+    # Both pins hold the probed definitions (probe github/fs --write, tree a5407d8).
+    assert fs.version == "2.5.0" and fs.source == "probe" and gh.source == "probe"
     assert fs.tools["delete_directory"].destructive and fs.tools["read_text_file"].read_only
     assert {n for n, t in fs.tools.items() if not t.offered} == {
         "read_file",
@@ -86,9 +92,146 @@ def test_check_against_pin_reports_each_kind_of_difference() -> None:
     extra = check_against_pin(pin, [a, b, _tool("c")])
     assert len(extra) == 1 and "c" in extra[0] and "not pinned" in extra[0]
 
-    flipped = check_against_pin(pin, [a, _tool("b", ro=True, destructive=False)])
+    probed = _pin(a, b, probed=True)
+    flipped = check_against_pin(probed, [a, _tool("b", ro=True, destructive=False)])
     assert any("b" in d and "read_only" in d for d in flipped)
     assert any("b" in d and "destructive" in d for d in flipped)
+
+
+def test_check_against_pin_of_a_readme_pin_reports_no_annotation_drift_but_set_differences() -> (
+    None
+):
+    a, b = _tool("a"), _tool("b", ro=False, destructive=True)
+    pin = _pin(a, b)  # README: nothing declared to drift from
+    assert pin.tools["b"].declared is None
+    assert check_against_pin(pin, [a, _tool("b", ro=True, destructive=False)]) == []
+    assert check_against_pin(pin, [_tool("a", ro=False, idempotent=True), b]) == []
+    assert check_against_pin(pin, [a]) == ["b: pinned as offered but not served"]
+    assert check_against_pin(pin, [a, b, _tool("c")]) == ["c: served but not pinned"]
+
+
+def test_check_against_pin_of_a_probed_pin_judges_annotations_against_declared() -> None:
+    a = _tool("a", ro=False, destructive=None, idempotent=True)
+    # our classification (destructive) differs from what is declared (not stated): no drift
+    pin = _pin(a, probed=True, a={"destructive": True, "idempotent": False})
+    # a hint the server does not state is recorded as unstated (None), never as a stated False
+    assert pin.tools["a"].declared == {"read_only": False, "destructive": None, "idempotent": True}
+    assert check_against_pin(pin, [a]) == []  # unstated vs unstated: no drift
+    assert check_against_pin(pin, [_tool("a", ro=False, destructive=None, idempotent=False)]) == [
+        "a: idempotent declared True, served False"
+    ]
+    assert check_against_pin(pin, [_tool("a", ro=False, destructive=True, idempotent=True)]) == [
+        "a: destructive declared unstated, served True"
+    ]
+    # stating False where nothing was stated is drift too (Task 5.0c)
+    assert check_against_pin(pin, [_tool("a", ro=False, destructive=False, idempotent=True)]) == [
+        "a: destructive declared unstated, served False"
+    ]
+    # and so is a stated hint the server stops stating
+    assert check_against_pin(pin, [_tool("a", ro=False, destructive=None, idempotent=None)]) == [
+        "a: idempotent declared True, served unstated"
+    ]
+
+
+def test_declared_of_leaves_an_unstated_hint_unstated() -> None:
+    assert declared_of(_tool("a", ro=False, destructive=None, idempotent=False)) == {
+        "read_only": False,
+        "destructive": None,
+        "idempotent": False,
+    }
+    bare = Tool(name="b", description="b", input_schema={"type": "object"})
+    assert declared_of(bare) == {"read_only": None, "destructive": None, "idempotent": None}
+
+
+def test_a_legacy_false_whose_pinned_definition_states_nothing_reads_as_unstated() -> None:
+    # Pins written before Task 5.0c recorded an unstated hint as False. The pinned definition
+    # (annotations without None values) shows the server stated nothing, so it reads as unstated.
+    push = _tool("push_files", ro=False, destructive=None, idempotent=False)
+    legacy = {"read_only": False, "destructive": False, "idempotent": False}
+    pin = _pin(push, probed=True, with_digest=True, push_files={"destructive": True})
+    pin.tools["push_files"] = pin.tools["push_files"].model_copy(update={"declared": legacy})
+    assert pin.tools["push_files"].declared == legacy  # the stored value stays False
+    assert check_against_pin(pin, [push]) == []
+    assert classification_gaps(pin) == ["push_files: destructive ours=True declared=unstated"]
+    # a False the pinned definition does state stays a stated False
+    stated = _tool("push_files", ro=False, destructive=False, idempotent=False)
+    pin2 = _pin(stated, probed=True, with_digest=True, push_files={"destructive": True})
+    assert pin2.tools["push_files"].declared == legacy
+    assert classification_gaps(pin2) == ["push_files: destructive ours=True declared=False"]
+    drift = check_against_pin(pin2, [push])
+    assert "push_files: destructive declared False, served unstated" in drift
+
+
+def test_the_committed_pins_load_and_agree_with_their_own_definitions() -> None:
+    for server in ("fs", "github"):
+        pin = load_pin(server)
+        assert pin.source == "probe"
+        served = [
+            Tool.model_validate(
+                {
+                    "name": t.definition["name"],
+                    "description": t.definition["description"],
+                    "inputSchema": t.definition["inputSchema"],
+                    "annotations": t.definition["annotations"],
+                }
+            )
+            for t in pin.tools.values()
+            if t.definition is not None
+        ]
+        assert len(served) == len(pin.tools)
+        assert check_against_pin(pin, served) == []
+    gaps = classification_gaps(load_pin("github"))
+    assert "push_files: destructive ours=True declared=unstated" in gaps
+    assert "merge_pull_request: destructive ours=True declared=unstated" in gaps
+    assert not any(g.startswith("delete_file:") for g in gaps)  # stated destructive, agrees
+
+
+def test_classification_gaps_lists_exactly_the_differing_tools() -> None:
+    same = _tool("same", ro=True, idempotent=True)
+    push = _tool("push_files", ro=False, destructive=None)
+    copy = _tool("copy_file", ro=False, destructive=False, idempotent=True)
+    pin = _pin(
+        same,
+        push,
+        copy,
+        probed=True,
+        push_files={"destructive": True},
+        copy_file={"idempotent": False},
+    )
+    assert classification_gaps(pin) == [
+        "copy_file: idempotent ours=False declared=True",
+        "push_files: destructive ours=True declared=unstated",
+        "push_files: idempotent ours=False declared=unstated",
+    ]
+    assert classification_gaps(_pin(same, push, push_files={"destructive": True})) == []
+
+
+def test_an_unstated_hint_is_a_gap_only_on_a_tool_we_classify_destructive() -> None:
+    quiet = _tool("quiet", ro=None, destructive=None, idempotent=None)
+    pin = _pin(quiet, probed=True)  # ours: all False, nothing stated
+    assert classification_gaps(pin) == []
+    loud = _pin(quiet, probed=True, quiet={"destructive": True})
+    assert classification_gaps(loud) == [  # per tool, in hint order
+        "quiet: read_only ours=False declared=unstated",
+        "quiet: destructive ours=True declared=unstated",
+        "quiet: idempotent ours=False declared=unstated",
+    ]
+
+
+def test_classified_tools_carry_our_classification_and_leave_the_served_definition_alone() -> None:
+    push = _tool("push_files", ro=False, destructive=None)
+    other = _tool("not_pinned", ro=True)
+    pin = _pin(push, probed=True, push_files={"destructive": True, "idempotent": False})
+    before = (definition_of(push), tool_digest(push), definition_of(other))
+    ours = classified_tools(pin, [push, other])
+    assert [t.name for t in ours] == ["push_files", "not_pinned"]
+    a = ours[0].annotations
+    assert a is not None
+    assert (a.read_only_hint, a.destructive_hint, a.idempotent_hint) == (False, True, False)
+    assert ours[1] == other  # a tool the pin does not hold keeps what is served
+    # the served tools, their definitions and digests are untouched
+    assert (definition_of(push), tool_digest(push), definition_of(other)) == before
+    assert push.annotations is not None and push.annotations.destructive_hint is None
 
 
 def test_digest_difference_is_reported_only_when_the_pin_has_one() -> None:

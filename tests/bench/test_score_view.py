@@ -48,7 +48,12 @@ FAKE60 = Path(__file__).resolve().parents[1] / "tier2" / "data" / "fake60"
 PINNED = "8da865d3efa00f6c33808906034f50965e1169ea76da7081363443b5d1185328"
 PINNED_REVIEW = "07a845b335f046d9f3082cbd0b6d0cadec6bd942a1ca47d00998b122480b2474"
 PINNED_IFOREST = "a6b0fa458a820a7e0e8faa8e41b9a6a849bd67377d2ea64eae52b2d3ec2dff98"
-PINNED_FAKE60_REVIEW = "4cf29c0785783a0b7be19debb4d7fc62178023d724de2d33da5968cc75da35b4"
+#: Re-pinned in Task 5.0d, where fake60 was regenerated (GitHub answers in the real server's
+#: shapes); the old value, 4cf29c07..., still holds on the fake60 of the tree before it.
+#: Re-pinned in Task 5.1c, where fake60 was regenerated (episode ids are derived from the run id
+#: too, which changes session ids, fixture e-mails, branches, paths and what derives from them);
+#: the old value, 8bae89df..., still holds on the fake60 of the tree before it (a3b3401).
+PINNED_FAKE60_REVIEW = "5f60e45eba89f63f01ef5ffc675961a2487694535dab2cf17e6f255d0e243c0a"
 
 
 def digest(rows: Sequence[ScoreRow]) -> str:

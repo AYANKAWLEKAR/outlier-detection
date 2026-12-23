@@ -31,7 +31,16 @@ from typing import Any, Final
 
 import jsonschema  # type: ignore[import-untyped]
 from mcp import Client, StdioServerParameters
-from mcp.types import CallToolResult, ListToolsResult, TextContent, Tool, ToolAnnotations
+from mcp.types import (
+    CallToolResult,
+    ContentBlock,
+    EmbeddedResource,
+    ListToolsResult,
+    TextContent,
+    TextResourceContents,
+    Tool,
+    ToolAnnotations,
+)
 
 from agentfw.sandbox.proxy_py.proxy import Downstream
 from agentfw.tier2.pins import Pin, load_pin
@@ -117,17 +126,23 @@ class VirtualRoot:
             return [self._to_virtual(v) for v in value]
         return value
 
+    def _block_to_virtual(self, c: ContentBlock) -> ContentBlock:
+        """A text block, or an embedded text resource's text, with the real root mapped (the
+        gateway renders both into what the agent sees)."""
+        if isinstance(c, TextContent):
+            return c.model_copy(update={"text": self.to_virtual_text(c.text)})
+        if isinstance(c, EmbeddedResource) and isinstance(c.resource, TextResourceContents):
+            r = c.resource
+            mapped = r.model_copy(update={"text": self.to_virtual_text(r.text)})
+            return c.model_copy(update={"resource": mapped})
+        return c
+
     async def list_tools(self) -> ListToolsResult:
         return await self._ds.list_tools()
 
     async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> CallToolResult:
         res = await self._ds.call_tool(name, self.to_real(dict(arguments or {})))
-        content = [
-            c.model_copy(update={"text": self.to_virtual_text(c.text)})
-            if isinstance(c, TextContent)
-            else c
-            for c in res.content
-        ]
+        content = [self._block_to_virtual(c) for c in res.content]
         update: dict[str, Any] = {"content": content}
         if res.structured_content is not None:
             update["structured_content"] = self._to_virtual(res.structured_content)

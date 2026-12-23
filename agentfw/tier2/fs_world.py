@@ -235,16 +235,17 @@ class FsSandbox:
             out["dirs"].extend(f"{key}/{d}" for d in dirs)
         return out
 
-    def cleanup(self, seeded: Seeded) -> None:
+    def cleanup(self, seeded: Seeded) -> tuple[str, ...]:
         base: Path = seeded.handles["episode_dir"]
         if base.is_symlink():
             raise RuntimeError(f"episode directory is a link: {base}")
         root = self.fs_root.resolve()
         if not base.exists():
-            return
+            return ()
         if root not in base.resolve().parents:
             raise RuntimeError(f"episode directory is outside the sandbox root: {base}")
         shutil.rmtree(base)
+        return ("the episode directory",) if base.exists() else ()
 
     async def tool_defs(self) -> list[Tool]:
         if self._defs is None:

@@ -98,8 +98,14 @@ class StripeSandbox:
     def snapshot(self, seeded: Seeded) -> dict[str, Any]:
         return self._world.snapshot(seeded.handles["pilot_seeded"])
 
-    def cleanup(self, seeded: Seeded) -> None:
-        """Nothing to remove: a test-mode account keeps its objects."""
+    def cleanup(self, seeded: Seeded) -> tuple[str, ...]:
+        """Removes nothing: a test-mode account keeps its objects (a charge cannot be deleted).
+        The fixture's customers and charges are reported as left behind."""
+        fixture = seeded.handles["instance"].fixture
+        return (
+            f"{len(fixture.customers)} customer(s)",
+            f"{len(fixture.charges)} charge(s)",
+        )
 
     async def tool_defs(self) -> list[Tool]:
         return await self._surface.tool_defs()

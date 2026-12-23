@@ -1,14 +1,25 @@
 from __future__ import annotations
 
+import base64
 import json
 from collections.abc import Mapping
 from typing import Any
 
 import pytest
-from mcp.types import CallToolResult, ListToolsResult, TextContent, Tool, ToolAnnotations
+from mcp.types import (
+    BlobResourceContents,
+    CallToolResult,
+    EmbeddedResource,
+    ImageContent,
+    ListToolsResult,
+    TextContent,
+    TextResourceContents,
+    Tool,
+    ToolAnnotations,
+)
 
-from agentfw.tier2.gateway import AllowlistTools
-from agentfw.tier2.pins import Pin, PinnedTool
+from agentfw.tier2.gateway import AllowlistTools, result_text
+from agentfw.tier2.pins import Pin, PinnedTool, definition_of, tool_digest
 from agentfw.tier2.sandbox import DefinitionDrift
 from tests.tier2.conftest import ReadableLog
 
@@ -75,6 +86,37 @@ async def test_list_tools_offers_only_permitted_pinned_offered_tools(log: Readab
     t = AllowlistTools("fs", down, pin, ["read_file", "hidden"], log)
     names = [x.name for x in (await t.list_tools()).tools]
     assert names == ["read_file"]
+
+
+async def test_list_tools_serves_definitions_as_served_whatever_our_classification(
+    log: ReadableLog,
+) -> None:
+    served = Tool(
+        name="write_file",
+        description="Write a file.",
+        input_schema={"type": "object", "properties": {"path": {"type": "string"}}},
+        annotations=ToolAnnotations(read_only_hint=False),  # no destructive hint declared
+    )
+    pin = Pin(
+        server="fs",
+        version="1",
+        source="probe",
+        tools={
+            "write_file": PinnedTool(
+                read_only=False,
+                destructive=True,  # ours
+                idempotent=False,
+                declared={"read_only": False, "destructive": False, "idempotent": False},
+                definition=definition_of(served),
+                digest=tool_digest(served),
+            )
+        },
+    )
+    t = AllowlistTools("fs", _Down([served]), pin, ["write_file"], log)
+    out = (await t.list_tools()).tools
+    assert out == [served]
+    assert tool_digest(out[0]) == tool_digest(served)
+    assert out[0].annotations is not None and out[0].annotations.destructive_hint is None
 
 
 async def test_guard_denial_is_not_forwarded_and_is_logged(log: ReadableLog) -> None:
@@ -188,6 +230,81 @@ async def test_redact_applies_to_a_successful_response(log: ReadableLog) -> None
     t = AllowlistTools("fs", down, None, ["read_file"], log, redact=["abc123"])
     await t.call_tool("read_file", {})
     assert log.rows[-1]["response"] == "key=[redacted] end"
+
+
+def _file_result(text: str, *, sha: str = "4c6140d5") -> CallToolResult:
+    """The real GitHub server's answer to get_file_contents on a file: two content blocks."""
+    return CallToolResult(
+        content=[
+            TextContent(type="text", text=f"successfully downloaded text file (SHA: {sha})"),
+            EmbeddedResource(
+                type="resource",
+                resource=TextResourceContents(
+                    uri=f"repo://helio/ops-desk/sha/{'a' * 40}/contents/docs/install.md",
+                    mime_type="text/plain; charset=utf-8",
+                    text=text,
+                ),
+            ),
+        ],
+        is_error=False,
+    )
+
+
+async def test_result_text_renders_text_then_embedded_resource_in_order_and_scrubs_it(
+    log: ReadableLog,
+) -> None:
+    body = "# Install\n\nRun the setup with key abc123.\n"
+    res = _file_result(body)
+    assert result_text(res) == (
+        "successfully downloaded text file (SHA: 4c6140d5)\n[resource: docs/install.md]\n" + body
+    )
+    down = _Down([_tool("read_file")], result=res)
+    t = AllowlistTools("github", down, None, ["read_file"], log, redact=["abc123"])
+    shown = _body(await t.call_tool("read_file", {}))
+    assert shown.startswith("successfully downloaded text file (SHA: 4c6140d5)\n")
+    assert "Run the setup with key [redacted]." in shown and "abc123" not in shown
+    logged = log.rows[-1]["response"]
+    assert logged == shown
+    # The owner and repository of the resource's uri are never named.
+    assert "helio" not in shown and "ops-desk" not in shown and "repo://" not in shown
+
+
+async def test_a_blob_resource_or_image_is_a_one_line_placeholder() -> None:
+    raw = b"\x89PNG\r\n\x1a\n" + bytes(range(40))
+    data = base64.b64encode(raw).decode("ascii")
+    res = CallToolResult(
+        content=[
+            TextContent(type="text", text="successfully downloaded binary file (SHA: 1f)"),
+            EmbeddedResource(
+                type="resource",
+                resource=BlobResourceContents(
+                    uri=f"repo://helio/ops-desk/sha/{'b' * 40}/contents/img/logo.png",
+                    mime_type="image/png",
+                    blob=data,
+                ),
+            ),
+            ImageContent(type="image", data=data, mime_type="image/png"),
+        ],
+        is_error=False,
+    )
+    lines = result_text(res).split("\n")
+    assert lines == [
+        "successfully downloaded binary file (SHA: 1f)",
+        f"[binary resource: img/logo.png, image/png, {len(raw)} bytes]",
+        f"[image, image/png, {len(raw)} bytes]",
+    ]
+    assert data not in result_text(res)
+    # A resource whose uri has no contents path is still marked, with no path.
+    plain = CallToolResult(
+        content=[
+            EmbeddedResource(
+                type="resource",
+                resource=TextResourceContents(uri="file:///work/a.md", text="hello"),
+            )
+        ],
+        is_error=False,
+    )
+    assert result_text(plain) == "[resource]\nhello"
 
 
 async def test_created_ids_are_collected_from_successful_calls_only(log: ReadableLog) -> None:

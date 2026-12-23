@@ -18,7 +18,10 @@ Cases:
   20,000 in replay order, each slice replayed from a fresh engine; ``Engine()`` and the
   hold-stream profile, under ``allow`` and ``review`` (full view), plus once each in the
   pre-response pattern (``allow``).
-* ``fake60``: ``tests/tier2/data/fake60`` (live hints), the same replays over the whole dataset.
+* ``fake60``: ``tests/core/data/fake60-identity`` (live hints), the same replays over the whole
+  dataset. That folder is the pre-Task-5.0b ``tests/tier2/data/fake60``, frozen byte for byte as
+  this case's own input (Task 5.0c): the current fake60 may be regenerated, the identity input
+  never is.
 * ``pilot-002``: ``runs/mcp-holdstream-002``'s recorded calls through the hold-stream profile, in
   the pilot replay's order with its hints (one tracker per episode, scored before the response,
   which is the pre-response pattern), under ``allow`` and ``review``.
@@ -73,7 +76,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT / "tests" / "core" / "data"
 SLICE_N = 20_000
 SW1_DIR = ROOT / "traces" / "sw1-seed0"
-FAKE60_DIR = ROOT / "tests" / "tier2" / "data" / "fake60"
+#: The frozen identity input (not the current ``tests/tier2/data/fake60``; see its README).
+FAKE60_DIR = ROOT / "tests" / "core" / "data" / "fake60-identity"
 PILOT_DIR = ROOT / "runs" / "mcp-holdstream-002"
 #: The documented SW1 seed-0 generation command (scripts/build_leaderboard.py writes it).
 SW1_GENERATE = "uv run python scripts/build_leaderboard.py --traces traces/sw1-seed0"

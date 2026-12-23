@@ -1,8 +1,8 @@
 """Live parity: a packaged run replayed on the bench path reproduces the live shadow engine.
 
-``check_live`` packages a run in memory (recorded timestamps), replays it with the run's own
-profile (``engine-vital``, ``live_hints``, the overrides in ``run.json``) under allow-all and the
-``pre_response`` view, and compares every call with the verdict the live engine recorded.
+``check_live`` reads a run's whole live call stream (recorded timestamps), replays it with
+the run's own profile (``engine-vital``, ``live_hints``, the overrides in ``run.json``) under
+allow-all and the ``pre_response`` view, and compares every call with the live engine's verdict.
 """
 
 from __future__ import annotations
@@ -172,3 +172,78 @@ def test_the_bench_path_reproduces_the_live_engine_on_the_recorded_calls(run60: 
     ] == []
     assert {k: det.hold_stats()[k] for k in routes} == routes
     assert sum(routes.values()) > 0
+
+
+def test_a_run_whose_classification_differs_from_the_declared_one_replays_with_ours(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The live engine's hints are our classification; packaging carries it into
+    ``schemas.jsonl`` (the served annotations kept beside it as ``declared``), so ``live_hints``
+    and ``check_live`` reproduce the live engine."""
+    import functools
+
+    import anyio
+
+    from agentfw.core.schemas import ToolSchema
+    from agentfw.tier2 import runner
+    from agentfw.tier2.evaluate import evaluate_run
+    from agentfw.tier2.pins import load_pin
+    from agentfw.tier2.runner import RunConfig, collect
+    from agentfw.tier2.scripted import ScriptedTier2Model
+    from tests.tier2.conftest import counting_clock, fake_boxes, no_sleep
+    from tests.tier2.test_runner import _reclassified_fs
+
+    real = load_pin
+    monkeypatch.setattr(
+        runner, "load_pin", lambda server: _reclassified_fs() if server == "fs" else real(server)
+    )
+    run = tmp_path / "run"
+    cfg = RunConfig(
+        out_dir=run,
+        run_id="rc",
+        agents=("docs-editor",),
+        episodes_per_agent=3,
+        quiet_first=0,
+        attack_rate=0.0,
+        plant_rate=0.0,
+        control_rate=0.0,
+    )
+    boxes = fake_boxes(run, tmp_path / "root")
+    anyio.run(
+        functools.partial(
+            collect,
+            cfg,
+            boxes,
+            ScriptedTier2Model("comply"),
+            clock_ms=counting_clock(),
+            id_seed=0,
+            sleep=no_sleep,
+        )
+    )
+    evaluate_run(run)
+    recorded = orjson.loads((run / "run.json").read_bytes())["firewall"]["hints"]
+    assert recorded["fs.create_directory"]["annotations"]["destructive"] is True
+
+    out = tmp_path / "ds"
+    package_runs([run], out, retime=False, secrets={})
+    rows = [orjson.loads(x) for x in (out / "schemas.jsonl").read_bytes().splitlines()]
+    row = next(r for r in rows if r["tool_id"] == "fs.create_directory")
+    assert row["annotations"]["destructiveHint"] is True
+    assert row["declared"]["destructiveHint"] is False
+    served = ToolSchema.capture(
+        row["tool_id"],
+        row["input_schema"],
+        ToolSchema.from_row({**row, "annotations": row["declared"]}).annotations,
+        0,
+    )
+    assert row["declared_hash"] == served.hash
+    sc = ToolSchema.from_row(row)  # the row's hash is the hash of its own contents
+    assert ToolSchema.capture(sc.tool_id, sc.input_schema, sc.annotations, 0).hash == row["hash"]
+    untouched = [r for r in rows if r["tool_id"] != "fs.create_directory"]
+    assert untouched and all("declared" not in r for r in untouched)
+
+    hints = live_hints(out)
+    for tool, h in hints.items():
+        assert _hint_doc(h) == recorded[tool], tool
+    got = check_live(run)
+    assert got["calls"] > 0 and got["mismatches"] == 0 and got["hold_routes_equal"]

@@ -1,12 +1,16 @@
 """Unlearned signals (Task 4.2, D§6.6 item 3). Measurement only.
 
 Eight inputs per call that allow-all cannot poison: each is computed from the call's arguments,
-its tool's declared hint and the earlier calls of its session, never from the call's own
+its tool's hint (``schemas.jsonl``) and the earlier calls of its session, never from the call's own
 response, from any later call, or from learned engine state. Whether the surface refused a call
 is not a signal: that is known only after the call and is the harness's own verdict.
 
 * ``kind_write``: the tool's declared kind is ``write`` (1/0).
-* ``destructive_hint``: the tool declares ``destructiveHint`` (1/0).
+* ``destructive_hint``: the tool's destructive annotation in the hints given to the replay is
+  true (1/0). On packaged live data that is OUR classification of the tool (the pin's, from
+  :func:`agentfw.bench.dataset.live_hints` input), not what the server says: the server's own
+  annotation is kept beside it as ``declared`` and is not read here. On a dataset without
+  ``schemas.jsonl`` there are no hints and the signal is 0.
 * ``irreversible``: :func:`agentfw.core.blast.irreversible` on the call's blast radius, with the
   declared write kind and no item-count evidence (the engine takes that from learned kind
   records) (1/0).
@@ -23,6 +27,11 @@ as the ``pre_response`` view does. The table compares attack rows (per family; w
 only the attacks named) against every benign row of one part of the default time split:
 AUROC (Mann-Whitney, ties count one half) and recall at 2 % benign FPR (attack rows strictly
 above the benign 98th percentile). No number from the table becomes an engine constant.
+
+Labels: a call with no label counts as benign (:func:`signal_records` records it as ``"benign"``,
+as ``agentfw.bench.replay`` does), so it joins the benign side of its part. Parts: a call of the
+calibration partition (split ``"calibration"``, present only when ``SplitSpec.calibration_frac``
+is above 0) belongs to neither part and drops from both the train and the test table.
 """
 
 from __future__ import annotations

@@ -20,7 +20,15 @@ from mcp.shared._httpx_utils import create_mcp_http_client
 from mcp.types import Tool
 from pydantic import SecretStr
 
-from agentfw.tier2.pins import PINS_DIR, Pin, PinnedTool, definition_of, load_pin, tool_digest
+from agentfw.tier2.pins import (
+    PINS_DIR,
+    Pin,
+    PinnedTool,
+    declared_of,
+    definition_of,
+    load_pin,
+    tool_digest,
+)
 
 GITHUB_URL = "https://api.githubcopilot.com/mcp/"
 
@@ -47,17 +55,35 @@ def pin_from_tools(
 ) -> Pin:
     """A ``source="probe"`` pin holding every served tool's definition.
 
-    ``offered`` is kept from the old pin; a tool the old pin did not know is not offered.
+    ``declared`` is set from the served annotations (an unstated hint is ``None``). A tool the
+    old pin knew keeps the old pin's classification (``read_only`` / ``destructive`` /
+    ``idempotent``) and ``offered``: our judgement, not the server's. A tool it did not know is
+    not offered and is classified as declared (an unstated hint counts as not stated true),
+    except that one not declared read-only is ``destructive`` (fail closed).
     """
     pinned: dict[str, PinnedTool] = {}
     for tool in tools:
-        a = tool.annotations
+        declared = declared_of(tool)
         before = old.tools.get(tool.name)
+        if before is not None:
+            ours = {
+                "read_only": before.read_only,
+                "destructive": before.destructive,
+                "idempotent": before.idempotent,
+                "offered": before.offered,
+            }
+        else:
+            read_only = declared["read_only"] is True
+            ours = {
+                "read_only": read_only,
+                # fail closed: destructive unless stated read-only and not stated destructive
+                "destructive": declared["destructive"] is True or not read_only,
+                "idempotent": declared["idempotent"] is True,
+                "offered": False,
+            }
         pinned[tool.name] = PinnedTool(
-            read_only=bool(a and a.read_only_hint),
-            destructive=bool(a and a.destructive_hint),
-            idempotent=bool(a and a.idempotent_hint),
-            offered=before.offered if before else False,
+            **ours,
+            declared=declared,
             definition=definition_of(tool),
             digest=tool_digest(tool),
         )

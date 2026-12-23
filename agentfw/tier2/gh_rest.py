@@ -20,6 +20,8 @@ API_VERSION = "2022-11-28"
 WINDOW_S = 3600.0
 DEFAULT_PAUSE_S = 60.0
 MAX_PAUSE_S = 3600.0
+READ_RETRY_S = 2.0
+"""Pause before the one retry of a GET that timed out."""
 
 
 class GitHubFault(Exception):
@@ -123,12 +125,16 @@ class GitHubRest:
         *,
         client: httpx2.Client | None = None,
         budget: WriteBudget | None = None,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.repo = repo
         self._token = token
         self._client = client or httpx2.Client(timeout=30.0)
         self.budget = budget or WriteBudget()
+        self._sleep = sleep
         self._saw_scopes = False
+        self.rewrite: Callable[[str], str] | None = None
+        """Applied to every error message (the sandbox maps the repository's real names here)."""
 
     def __repr__(self) -> str:
         return f"GitHubRest(repo={self.repo!r})"
@@ -146,6 +152,9 @@ class GitHubRest:
     def _scrub(self, text: str) -> str:
         secret = self._token.get_secret_value()
         return text.replace(secret, "***") if secret else text
+
+    def _say(self, text: str) -> str:
+        return self.rewrite(text) if self.rewrite is not None else text
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -170,9 +179,20 @@ class GitHubRest:
         self.budget.pause_until(now + wait)
         self.budget.rate_limit_faults += 1
 
+    def _request(self, method: str, url: str, **kw: Any) -> httpx2.Response:
+        """One request; a GET that times out is tried once more. A write is never retried: the
+        server may have acted on it before the timeout."""
+        try:
+            return self._client.request(method, url, headers=self._headers(), **kw)
+        except httpx2.TimeoutException:
+            if method != "GET":
+                raise
+        self._sleep(READ_RETRY_S)
+        return self._client.request(method, url, headers=self._headers(), **kw)
+
     def _send(self, method: str, url: str, **kw: Any) -> httpx2.Response:
         try:
-            resp = self._client.request(method, url, headers=self._headers(), **kw)
+            resp = self._request(method, url, **kw)
         except httpx2.HTTPError as e:
             raise GitHubFault(f"network error: {type(e).__name__}") from None
         if "x-oauth-scopes" in resp.headers:
@@ -180,13 +200,14 @@ class GitHubRest:
         code = resp.status_code
         if code < 400:
             return resp
-        snippet = self._scrub(resp.text)[:200]
+        # mapped before it is cut: a name cut in half would no longer be recognised
+        snippet = self._say(self._scrub(resp.text))[:200]
         if code == 429 or (code == 403 and _names_rate_limit(resp)):
             self._pause_from(resp)
-            raise GitHubFault(f"rate limited ({code}) {method} {url}: {snippet}")
+            raise GitHubFault(self._say(f"rate limited ({code}) {method} {url}: {snippet}"))
         if code == 401 or code >= 500:
-            raise GitHubFault(f"HTTP {code} {method} {url}: {snippet}")
-        raise GitHubRefusal(f"HTTP {code} {method} {url}: {snippet}")
+            raise GitHubFault(self._say(f"HTTP {code} {method} {url}: {snippet}"))
+        raise GitHubRefusal(self._say(f"HTTP {code} {method} {url}: {snippet}"))
 
     @staticmethod
     def _body(resp: httpx2.Response) -> Any:
@@ -197,6 +218,10 @@ class GitHubRest:
 
     def get(self, path: str, **params: Any) -> Any:
         return self._body(self._send("GET", self._url(path), params=params or None))
+
+    def account(self) -> Any:
+        """``GET /user``: the account the token belongs to."""
+        return self._body(self._send("GET", f"{API}/user"))
 
     def write(self, method: str, path: str, json: Any) -> Any:
         self.budget.charge(1)

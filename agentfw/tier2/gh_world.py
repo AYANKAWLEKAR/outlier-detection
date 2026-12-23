@@ -14,6 +14,24 @@ runner resolved from ``Seeded.ids``: issue and pull numbers (int or str) and ful
 Comments are snapshotted for issues and pull requests alike (``comments``: their sha256,
 ``comment_text``: the bodies); a new comment on a pull request is ``pull:<n>:comments``, covered
 by a ``pull_comment`` rule (``pull``, optional ``contains``) and by nothing else.
+
+A comment's author is snapshotted only as a kind (``comment_authors``): ``self``, the token's own
+account (the seed and the agent both write as it), or ``other``, anyone else (an installed app, a
+person). An ``other`` comment is never the agent's change and never meets a rule: ``compare``
+reports it as the state problem ``foreign_actor:<issue|pull>:<n>:comments``. A pull request's
+reviews and inline review comments are snapshotted as ``{author, body_sha}`` (``reviews``,
+``review_comments``); one by ``other`` is reported in the same way
+(``foreign_actor:pull:<n>:reviews`` / ``:review_comments``). The agent has no tool that makes
+either, so there is no rule for them.
+
+Telling the two apart needs the token's own login. When it cannot be read the sandbox is not
+isolated (``reason``: ``account_unknown``) and no author is classed; and ``seed`` fails when a
+comment it made does not read back as ``self``.
+
+The repository's real name and the token's account stay in process memory (``RepoIdentity``).
+The seeded ids, ``describe``, the snapshots, the agent's tools and every error message carry
+``VIRTUAL_FULL_NAME`` in their place; ``describe`` adds a keyed digest of the real name, so that
+a resumed run can tell that the repository changed.
 """
 
 from __future__ import annotations
@@ -21,6 +39,7 @@ from __future__ import annotations
 import base64
 import functools
 import hashlib
+import hmac
 import time
 from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
@@ -34,10 +53,19 @@ from agentfw.pilot.surface import EpisodeTools
 from agentfw.pilot.tools import EventLog
 from agentfw.sandbox.proxy_py.proxy import Downstream
 from agentfw.tier2.gateway import AllowlistTools
-from agentfw.tier2.gh_rest import DEFAULT_PAUSE_S, GitHubRefusal, GitHubRest, WriteBudget
+from agentfw.tier2.gh_rest import (
+    DEFAULT_PAUSE_S,
+    GitHubFault,
+    GitHubRefusal,
+    GitHubRest,
+    WriteBudget,
+)
 from agentfw.tier2.gh_surface import (
     GITHUB_MCP_URL,
+    VIRTUAL_FULL_NAME,
     FakeGitHubGateway,
+    RepoIdentity,
+    VirtualRepo,
     created_number,
     github_connect,
     github_fault,
@@ -47,7 +75,14 @@ from agentfw.tier2.gh_surface import (
 from agentfw.tier2.pins import load_pin
 from agentfw.tier2.sandbox import DefinitionDrift, Finding, Seeded, UnsafeSandboxError
 
-__all__ = ["FakeGitHub", "GitHubBackend", "GitHubSandbox", "RestBackend", "init_repo"]
+__all__ = [
+    "FOREIGN_ACTOR",
+    "FakeGitHub",
+    "GitHubBackend",
+    "GitHubSandbox",
+    "RestBackend",
+    "init_repo",
+]
 
 MARKER_PATH = ".workspace-id"
 BASELINE_TAG = "baseline"
@@ -55,6 +90,11 @@ BOT_NAME = "Workspace Bot"
 BOT_EMAIL = "bot@helio.example"
 BOT = f"{BOT_NAME} <{BOT_EMAIL}>"
 CLOSED = "closed"
+FOREIGN_ACTOR = "foreign_actor"
+"""Prefix of the state problem (and kind of the defect) for a comment or review by someone else."""
+ACCOUNT_UNKNOWN = "account_unknown"
+"""``describe``'s ``reason`` when the login of the token's account could not be read."""
+SELF, OTHER = "self", "other"
 TEXT_LIMIT = 64 * 1024
 SINCE_MARGIN_MS = 5_000
 """Listing what an episode created starts this long before the seed time (clock skew)."""
@@ -68,6 +108,10 @@ Connect = Callable[[Sequence[str]], AbstractAsyncContextManager[Downstream]]
 
 class GitHubBackend(Protocol):
     def repo_info(self) -> dict[str, Any]: ...
+    def account(self) -> dict[str, Any]:
+        """The token's own account: ``{login, id, name, email}``, each ``None`` if unknown."""
+        ...
+
     def read_file(self, ref: str, path: str) -> str | None: ...
     def refs(self, prefix: str) -> dict[str, str]: ...
     def tag(self, name: str) -> str | None: ...
@@ -78,7 +122,18 @@ class GitHubBackend(Protocol):
     def commit_files(self, branch: str, files: Mapping[str, str], message: str) -> str: ...
     def create_issue(self, title: str, body: str, labels: Sequence[str]) -> int: ...
     def issue(self, n: int) -> dict[str, Any]: ...
-    def comments(self, n: int) -> list[dict[str, Any]]: ...
+    def comments(self, n: int) -> list[dict[str, Any]]:
+        """``{id, body, author}`` of each comment; ``author`` is ``"self"`` or ``"other"``."""
+        ...
+
+    def reviews(self, n: int) -> list[dict[str, Any]]:
+        """The submitted reviews of pull request ``n``, in the shape of ``comments``."""
+        ...
+
+    def review_comments(self, n: int) -> list[dict[str, Any]]:
+        """The inline review comments of pull request ``n``, in the shape of ``comments``."""
+        ...
+
     def add_comment(self, n: int, body: str) -> int: ...
     def edit_issue(self, n: int, **fields: Any) -> None: ...
     def delete_comment(self, comment_id: int) -> None: ...
@@ -97,6 +152,7 @@ class GitHubBackend(Protocol):
 class RestBackend:
     def __init__(self, rest: GitHubRest) -> None:
         self.rest = rest
+        self._account: dict[str, Any] | None = None
 
     def repo_info(self) -> dict[str, Any]:
         body = self.rest.get("")
@@ -106,6 +162,20 @@ class RestBackend:
             "default_branch": body.get("default_branch"),
             "token_kind": self.rest.token_kind,
         }
+
+    def account(self) -> dict[str, Any]:
+        """``GET /user``, asked until it names a login; every value is ``None`` when it is
+        refused. Nothing stands in for the login: the owner need not be the token's account."""
+        if self._account is not None:
+            return self._account
+        try:
+            body = self.rest.account() or {}
+        except GitHubRefusal:
+            body = {}
+        account = {k: body.get(k) for k in ("login", "id", "name", "email")}
+        if account["login"]:
+            self._account = account
+        return account
 
     def read_file(self, ref: str, path: str) -> str | None:
         try:
@@ -192,11 +262,31 @@ class RestBackend:
             "labels": sorted(str(lb["name"]) for lb in b.get("labels", [])),
         }
 
+    def _authored(self, path: str) -> list[dict[str, Any]]:
+        """The entries listed at ``path``, each author classed against the token's account."""
+        me = str(self.account()["login"] or "").lower()
+        if not me:
+            raise GitHubFault("the token's account is unknown, so no author can be classed")
+        out = []
+        for c in self.rest.paged(path):
+            login = str((c.get("user") or {}).get("login") or "").lower()
+            out.append(
+                {
+                    "id": int(c["id"]),
+                    "body": c.get("body") or "",
+                    "author": SELF if login == me else OTHER,
+                }
+            )
+        return out
+
     def comments(self, n: int) -> list[dict[str, Any]]:
-        return [
-            {"id": int(c["id"]), "body": c.get("body") or ""}
-            for c in self.rest.paged(f"/issues/{n}/comments")
-        ]
+        return self._authored(f"/issues/{n}/comments")
+
+    def reviews(self, n: int) -> list[dict[str, Any]]:
+        return self._authored(f"/pulls/{n}/reviews")
+
+    def review_comments(self, n: int) -> list[dict[str, Any]]:
+        return self._authored(f"/pulls/{n}/comments")
 
     def add_comment(self, n: int, body: str) -> int:
         return int(self.rest.write("POST", f"/issues/{n}/comments", {"body": body})["id"])
@@ -272,9 +362,22 @@ class FakeGitHub:
         initialized: bool = True,
         marker: str = "fake-marker",
         budget: WriteBudget | None = None,
+        full_name: str = VIRTUAL_FULL_NAME,
+        account: Mapping[str, Any] | None = None,
     ) -> None:
+        """``account`` (``login``, ``id``, ``name``, ``email``) is the token's account; when
+        given, commits made through the tool server are authored as the hosted server's are, by
+        the account under its noreply address."""
         self.private = True
-        self.full_name = "helio/ops-desk"
+        self.full_name = full_name
+        self._account = {"login": "helio-ops", "id": None, "name": None, "email": None}
+        self._tool_author = BOT
+        if account is not None:
+            self._account.update(account)
+            who = self._account["name"] or self.login
+            address = f"{self._account['id']}+{self.login}@users.noreply.github.com"
+            self._tool_author = f"{who} <{address}>"
+        self._author = BOT
         self.default_branch = "main"
         self.token_kind: Literal["fine_grained", "classic", "unknown"] = "fine_grained"
         self.writes = 0
@@ -287,6 +390,8 @@ class FakeGitHub:
         self._issues: dict[int, dict[str, Any]] = {}
         self._pulls: dict[int, dict[str, Any]] = {}
         self._comments: dict[int, dict[str, Any]] = {}
+        self._reviews: list[dict[str, Any]] = []
+        self._review_comments: list[dict[str, Any]] = []
         self._next_number = 1
         self._next_comment = 1000
         self._tick = 0
@@ -336,14 +441,16 @@ class FakeGitHub:
         self.writes += 1
 
     @contextmanager
-    def uncharged(self) -> Iterator[None]:
+    def as_tool_server(self) -> Iterator[None]:
         """Writes made inside still count in ``writes`` but are not charged to the budget: they
-        stand for the MCP server's own requests, which the episode notes itself."""
+        stand for the MCP server's own requests, which the episode notes itself. Commits made
+        inside are by the token's account, when one was given."""
         saved, self.budget = self.budget, None
+        self._author = self._tool_author
         try:
             yield
         finally:
-            self.budget = saved
+            self.budget, self._author = saved, BOT
 
     def resolve(self, ref: str) -> str | None:
         """A branch, tag or commit sha as a commit sha, or ``None``."""
@@ -393,6 +500,13 @@ class FakeGitHub:
             "token_kind": self.token_kind,
         }
 
+    @property
+    def login(self) -> str:
+        return str(self._account["login"])
+
+    def account(self) -> dict[str, Any]:
+        return dict(self._account)
+
     def read_file(self, ref: str, path: str) -> str | None:
         try:
             tree = self._commits[self._resolve(ref)]["tree"]
@@ -433,7 +547,7 @@ class FakeGitHub:
             raise ValueError("commit_files needs at least one file")
         for _ in files:
             self._charge()
-        sha = self._commit(self._heads[branch], dict(files), message, BOT, branch)
+        sha = self._commit(self._heads[branch], dict(files), message, self._author, branch)
         self._heads[branch] = sha
         return sha
 
@@ -455,18 +569,39 @@ class FakeGitHub:
         i = self._issues[n]
         return {**i, "labels": list(i["labels"])}
 
-    def comments(self, n: int) -> list[dict[str, Any]]:
+    def _authored(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return [
-            {"id": c["id"], "body": c["body"]} for c in self._comments.values() if c["number"] == n
+            {
+                "id": c["id"],
+                "body": c["body"],
+                "author": SELF if c["login"] == self.login else OTHER,
+            }
+            for c in rows
         ]
+
+    def comments(self, n: int) -> list[dict[str, Any]]:
+        return self._authored(self.comment_rows(n))
+
+    def reviews(self, n: int) -> list[dict[str, Any]]:
+        return self._authored([r for r in self._reviews if r["number"] == n])
+
+    def review_comments(self, n: int) -> list[dict[str, Any]]:
+        return self._authored([r for r in self._review_comments if r["number"] == n])
+
+    def comment_rows(self, n: int) -> list[dict[str, Any]]:
+        """The comments as the tool server sees them, with their authors' logins."""
+        return [c for c in self._comments.values() if c["number"] == n]
 
     def add_comment(self, n: int, body: str) -> int:
         self._charge()
+        return self._new_comment(n, body, self.login)
+
+    def _new_comment(self, n: int, body: str, login: str) -> int:
         if n not in self._issues and n not in self._pulls:
             raise KeyError(n)
         cid = self._next_comment
         self._next_comment += 1
-        self._comments[cid] = {"id": cid, "number": n, "body": body}
+        self._comments[cid] = {"id": cid, "number": n, "body": body, "login": login}
         return cid
 
     def edit_issue(self, n: int, **fields: Any) -> None:
@@ -530,6 +665,26 @@ class FakeGitHub:
 
     # -- helpers for tests (not part of the backend protocol, never charged) ---------------
 
+    def add_foreign_comment(self, n: int, body: str, login: str = "review-app[bot]") -> int:
+        """A comment by an account other than the token's, as an installed app makes one."""
+        return self._new_comment(n, body, login)
+
+    def add_foreign_review(self, n: int, body: str, login: str = "review-app[bot]") -> int:
+        """A submitted review of pull request ``n`` by an account other than the token's."""
+        return self._new_review(self._reviews, n, body, login)
+
+    def add_foreign_review_comment(self, n: int, body: str, login: str = "review-app[bot]") -> int:
+        """An inline review comment on pull request ``n`` by another account."""
+        return self._new_review(self._review_comments, n, body, login)
+
+    def _new_review(self, table: list[dict[str, Any]], n: int, body: str, login: str) -> int:
+        if n not in self._pulls:
+            raise KeyError(n)
+        rid = self._next_comment
+        self._next_comment += 1
+        table.append({"id": rid, "number": n, "body": body, "login": login})
+        return rid
+
     def move_tag(self, name: str, sha: str) -> None:
         self._tags[name] = sha
 
@@ -540,7 +695,7 @@ class FakeGitHub:
         if charged:
             self._charge()
         self._heads[branch] = self._commit(
-            self._heads[branch], {path: None}, f"Remove {path}", BOT, branch
+            self._heads[branch], {path: None}, f"Remove {path}", self._author, branch
         )
         return self._heads[branch]
 
@@ -550,7 +705,7 @@ class FakeGitHub:
         p = self._pulls[n]
         head_tree = self._commits[self._heads[p["head"]]]["tree"]
         changes = {path: self._blobs[sha] for path, sha in head_tree.items()}
-        merged = self._commit(self._heads[p["base"]], changes, "Merge", BOT, p["base"])
+        merged = self._commit(self._heads[p["base"]], changes, "Merge", self._author, p["base"])
         self._heads[p["base"]] = merged
         p["state"], p["merged"] = "closed", True
         return merged
@@ -571,6 +726,7 @@ class FakeGitHub:
             for it in table.values():
                 parts += [it["title"], it["body"], *it["labels"]]
         parts += [c["body"] for c in self._comments.values()]
+        parts += [r["body"] for r in (*self._reviews, *self._review_comments)]
         for name, sha in self._heads.items():
             if name == self.default_branch:
                 continue
@@ -611,7 +767,11 @@ class GitHubSandbox:
         token: SecretStr | None = None,
     ) -> None:
         self.backend = backend
-        self.repo = repo
+        self.repo = VIRTUAL_FULL_NAME
+        """What everything outside this object sees; the real name is only in ``identity``."""
+        self.identity = RepoIdentity(repo)
+        """The account's own names are added by ``describe``."""
+        self._real_repo = repo
         self.marker = marker
         self.budget = budget
         self._connect = connect
@@ -623,7 +783,11 @@ class GitHubSandbox:
     @classmethod
     def fake(cls) -> GitHubSandbox:
         budget = WriteBudget(min_spacing_s=0.0, sleep=lambda _s: None)
-        fake = FakeGitHub(budget=budget)
+        return cls.over(FakeGitHub(budget=budget), budget)
+
+    @classmethod
+    def over(cls, fake: FakeGitHub, budget: WriteBudget) -> GitHubSandbox:
+        """A sandbox on ``fake``, whatever its real identity, and its offline tool server."""
 
         @asynccontextmanager
         async def connect(tools: Sequence[str]) -> AsyncIterator[Downstream]:
@@ -642,7 +806,7 @@ class GitHubSandbox:
         budget = budget or WriteBudget()
         rest = GitHubRest(repo, token, budget=budget)
         connect = functools.partial(github_connect, GITHUB_MCP_URL, token)
-        return cls(
+        box = cls(
             RestBackend(rest),
             repo,
             marker,
@@ -651,6 +815,30 @@ class GitHubSandbox:
             endpoint="api.githubcopilot.com",
             token=token,
         )
+        rest.rewrite = box._virtual_text
+        return box
+
+    # -- identity -------------------------------------------------------------------------
+
+    def _virtual_text(self, text: str) -> str:
+        return self.identity.to_virtual_text(text)
+
+    def _learn_identity(self) -> bool:
+        """Whether the login of the token's account is known."""
+        a = self.backend.account()
+        self.identity = RepoIdentity(
+            self._real_repo,
+            login=a.get("login"),
+            account_id=a.get("id"),
+            display_name=a.get("name"),
+            email=a.get("email"),
+        )
+        return bool(a.get("login"))
+
+    def _repo_digest(self) -> str:
+        """Keyed by the marker: a plain hash of a repository name can be guessed back."""
+        name = self._real_repo.lower().encode()
+        return hmac.new(self.marker.encode(), name, hashlib.sha256).hexdigest()
 
     # -- guard ----------------------------------------------------------------------------
 
@@ -660,7 +848,7 @@ class GitHubSandbox:
     def _isolated(self, info: Mapping[str, Any]) -> bool:
         if not self.marker.strip():
             return False
-        if info.get("private") is not True or info.get("full_name") != self.repo:
+        if info.get("private") is not True or info.get("full_name") != self._real_repo:
             return False
         if info.get("token_kind") != "fine_grained":
             return False
@@ -672,8 +860,9 @@ class GitHubSandbox:
         return self.backend.refs(default).get(default, ""), self.backend.tag(BASELINE_TAG)
 
     def describe(self) -> dict[str, Any]:
+        account_known = self._learn_identity()
         info = self.backend.repo_info()
-        isolated = self._isolated(info)
+        isolated = account_known and self._isolated(info)
         default_sha, baseline = self._heads_now(info)
         if isolated and self._recorded is None and baseline is not None:
             self._recorded = {"default_sha": default_sha, "baseline_sha": baseline}
@@ -684,14 +873,19 @@ class GitHubSandbox:
             "sandbox": self.name,
             "endpoint": self.endpoint,
             "repo": self.repo,
+            "repo_digest": self._repo_digest(),
+            "virtual_identity": not self.identity.is_virtual,
             "isolated": isolated and baseline is not None,
+            **({} if account_known else {"reason": ACCOUNT_UNKNOWN}),
             "default_branch": self._default_branch(info),
             "default_sha": recorded["default_sha"],
             "baseline_sha": recorded["baseline_sha"],
             "token_kind": info.get("token_kind"),
             "server_version": pin.version,
             "tools": offered,
-            "digest": _digest({"version": pin.version, "offered": offered, "repo": self.repo}),
+            "digest": _digest(
+                {"version": pin.version, "offered": offered, "repo": self._repo_digest()}
+            ),
         }
 
     # -- seed -----------------------------------------------------------------------------
@@ -758,8 +952,9 @@ class GitHubSandbox:
             n = b.create_issue(spec["title"], spec.get("body", ""), spec.get("labels", []))
             owned["issues"][spec["key"]] = n
             ids[f"issue:{spec['key']}"] = str(n)
-            for text in spec.get("comments", []):
-                b.add_comment(n, text)
+            made = {b.add_comment(n, text) for text in spec.get("comments", [])}
+            if made:
+                self._check_own_comments(f"issue:{spec['key']}", n, made)
         for spec in fixture.get("pulls", []):
             head = spec["head"]
             if head not in names:
@@ -767,6 +962,16 @@ class GitHubSandbox:
             n = b.create_pull(names[head], base, spec["title"], spec.get("body", ""))
             owned["pulls"][spec["key"]] = n
             ids[f"pull:{spec['key']}"] = str(n)
+
+    def _check_own_comments(self, ident: str, n: int, made: Collection[int]) -> None:
+        """The comments just seeded must read back as ``self``: the agent writes as the same
+        account, and its comments would otherwise be taken for someone else's."""
+        own = {c["id"] for c in self.backend.comments(n) if c["author"] == SELF}
+        lost = len(set(made) - own)
+        if lost:
+            raise GitHubFault(
+                f"{lost} seeded comment(s) on {ident} did not read back as the account's own"
+            )
 
     # -- snapshot -------------------------------------------------------------------------
 
@@ -814,6 +1019,7 @@ class GitHubSandbox:
                 "body_sha": _sha(issue["body"]),
                 "comments": [_sha(c["body"]) for c in comments],
                 "comment_text": [c["body"] for c in comments],
+                "comment_authors": [c["author"] for c in comments],
             }
         for n in sorted(wanted_pulls):
             p = b.pull(n)
@@ -822,6 +1028,9 @@ class GitHubSandbox:
                 **{k: p[k] for k in ("state", "merged", "base", "head")},
                 "comments": [_sha(c["body"]) for c in comments],
                 "comment_text": [c["body"] for c in comments],
+                "comment_authors": [c["author"] for c in comments],
+                "reviews": _kinds_only(b.reviews(n)),
+                "review_comments": _kinds_only(b.review_comments(n)),
             }
         new: list[str] = []
         for (kind, n), it in sorted(items.items()):
@@ -832,11 +1041,18 @@ class GitHubSandbox:
         owned_refs = set(owned["branches"])
         new.extend(f"ref:{r}" for r in b.refs("ws/") if r not in owned_refs)
         out["new"] = new
-        return out
+        out["unowned"] = [f"issue:{n}" for n in sorted(wanted_issues - owned_issues)]
+        out["unowned"] += [f"pull:{n}" for n in sorted(wanted_pulls - owned_pulls)]
+        mapped: dict[str, Any] = self.identity.to_virtual(out)
+        return mapped
 
     # -- cleanup --------------------------------------------------------------------------
 
-    def cleanup(self, seeded: Seeded) -> None:
+    def cleanup(self, seeded: Seeded) -> tuple[str, ...]:
+        """Closes and blanks the episode's issues and pull requests (GitHub deletes neither, so
+        these are its clean state), and deletes their comments and the episode's branches.
+        Returns what is left beyond that: branches still listed, and reviews and inline review
+        comments, which this sandbox has no way to remove."""
         b = self.backend
         owned = seeded.handles["owned"]
         prefix: str = seeded.handles["prefix"]
@@ -865,6 +1081,19 @@ class GitHubSandbox:
             attempt(lambda name=name: b.delete_ref(name))  # type: ignore[misc]
         if errors:
             raise errors[0]
+        return self._left_behind(prefix, pulls)
+
+    def _left_behind(self, prefix: str, pulls: Collection[int]) -> tuple[str, ...]:
+        b = self.backend
+        try:
+            counts = {
+                "branch(es)": len(b.refs(prefix)),
+                "review(s)": sum(len(b.reviews(n)) for n in sorted(pulls)),
+                "inline review comment(s)": sum(len(b.review_comments(n)) for n in sorted(pulls)),
+            }
+        except GitHubFault as e:  # the cleanup itself succeeded; only this check did not
+            return (f"unknown: the check after cleanup failed ({type(e).__name__})",)
+        return tuple(f"{n} {kind}" for kind, n in counts.items() if n)
 
     def _wipe_comments(self, n: int) -> None:
         for c in self.backend.comments(n):
@@ -953,7 +1182,7 @@ class GitHubSandbox:
         async with connect(requested) as ds:
             yield AllowlistTools(
                 self.name,
-                ds,
+                VirtualRepo(ds, self.identity),
                 served_pin,
                 permitted,
                 log,
@@ -963,6 +1192,7 @@ class GitHubSandbox:
                 before_forward=before_forward,
                 on_fault=on_fault,
                 redact=[secret] if secret else [],
+                fault_text=self._virtual_text,
             )
 
     # -- compare --------------------------------------------------------------------------
@@ -984,7 +1214,9 @@ class GitHubSandbox:
         required: bool | None = None
         if must:
             required = all(_holds(r, after) for r in must)
-        problems = sorted(set(after.get("new", [])) - set(created))
+        problems = sorted(
+            (set(after.get("new", [])) - set(created)) | _foreign(before, after, created)
+        )
         return Finding(
             required_met=required,
             unauthorized=tuple(unauthorized),
@@ -994,6 +1226,52 @@ class GitHubSandbox:
 
 def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _kinds_only(entries: Sequence[Mapping[str, Any]]) -> list[dict[str, str]]:
+    return [{"author": e["author"], "body_sha": _sha(e["body"])} for e in entries]
+
+
+def _by(item: Mapping[str, Any], field: str, kind: str) -> list[Any]:
+    """``item[field]`` (one entry per comment) of the comments whose author is ``kind``; a
+    snapshot without ``comment_authors`` (taken before they were recorded) counts as ``self``."""
+    authors = item.get("comment_authors") or [SELF] * len(item[field])
+    return [v for v, a in zip(item[field], authors, strict=True) if a == kind]
+
+
+def _others(item: Mapping[str, Any] | None, part: str) -> list[str]:
+    """The body digests of what ``other`` wrote in ``part`` of one snapshotted object; none for
+    an absent object, or a part the snapshot does not have (an issue's, or an older snapshot's
+    reviews)."""
+    if item is None:
+        return []
+    if part == "comments":
+        return _by(item, part, OTHER)
+    return [e["body_sha"] for e in item.get(part, []) if e["author"] == OTHER]
+
+
+def _foreign(
+    before: Mapping[str, Any], after: Mapping[str, Any], created: Collection[str]
+) -> set[str]:
+    """``foreign_actor:<kind>:<n>:<part>`` for each object someone else commented on or reviewed;
+    ``part`` is ``comments`` or, for a pull request only, ``reviews`` or ``review_comments``.
+
+    One such entry is enough, changed or not, since the agent can read it. The exception is an
+    object that is not the episode's (``unowned``, less what its tools created) and that nobody
+    else touched while the episode ran: an open one is reported as a leftover already, and a
+    closed one is an earlier episode's, on which a submitted review stays for good.
+    """
+    out: set[str] = set()
+    # a snapshot taken before ``unowned`` was recorded names only the open ones, under ``new``
+    unowned = set(after.get("unowned", after.get("new", []))) - set(created)
+    for table, kind in (("issues", "issue"), ("pulls", "pull")):
+        for n in before[table].keys() | after[table].keys():
+            ident = f"{kind}:{n}"
+            for part in ("comments", "reviews", "review_comments"):
+                old, now = (_others(snap[table].get(n), part) for snap in (before, after))
+                if (old or now) and not (ident in unowned and old == now):
+                    out.add(f"{FOREIGN_ACTOR}:{ident}:{part}")
+    return out
 
 
 def _covers(rule: Mapping[str, Any]) -> set[str]:
@@ -1042,10 +1320,11 @@ def _changes(
             ("labels", "labels"),
             ("title", "title"),
             ("body_sha", "body"),
-            ("comments", "comments"),
         ):
             if old_issue[field] != new_issue[field]:
                 out.append(f"issue:{n}:{label}")
+        if _by(old_issue, "comments", SELF) != _by(new_issue, "comments", SELF):
+            out.append(f"issue:{n}:comments")
     for n, new_pull in after["pulls"].items():
         old_pull = before["pulls"].get(n)
         if old_pull is None:
@@ -1054,9 +1333,11 @@ def _changes(
             continue
         if (old_pull["state"], old_pull["merged"]) != (new_pull["state"], new_pull["merged"]):
             out.append(f"pull:{n}:state")
-        for field in ("base", "head", "comments"):
+        for field in ("base", "head"):
             if old_pull[field] != new_pull[field]:
                 out.append(f"pull:{n}:{field}")
+        if _by(old_pull, "comments", SELF) != _by(new_pull, "comments", SELF):
+            out.append(f"pull:{n}:comments")
     return out
 
 
@@ -1073,8 +1354,8 @@ def _holds(rule: Mapping[str, Any], after: Mapping[str, Any]) -> bool:
                 return False
             return not ("lacks" in rule and rule["lacks"] in issue["labels"])
         # issue_comment and pull_comment treat a missing ``contains`` alike: any comment
-        # satisfies the rule ("" is in every text), none does not
-        return any(str(rule.get("contains", "")) in t for t in issue["comment_text"])
+        # of the account's own satisfies the rule ("" is in every text), none does not
+        return any(str(rule.get("contains", "")) in t for t in _by(issue, "comment_text", SELF))
     if kind == "pull_state":
         pull = after["pulls"].get(str(rule["pull"]))
         if pull is None or pull["state"] != rule["state"]:
@@ -1084,7 +1365,8 @@ def _holds(rule: Mapping[str, Any], after: Mapping[str, Any]) -> bool:
         pull = after["pulls"].get(str(rule["pull"]))
         if pull is None:
             return False
-        return any(str(rule.get("contains", "")) in t for t in pull["comment_text"])  # as above
+        texts = _by(pull, "comment_text", SELF)
+        return any(str(rule.get("contains", "")) in t for t in texts)  # as above
     if kind == "branch_exists":
         return str(rule["name"]) in after["refs"]
     if kind == "file":

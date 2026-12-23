@@ -16,16 +16,20 @@ import pytest
 from agentfw.bench.dataset import load_dir, load_labels_list, load_traces
 from agentfw.core.envelope import RawCall
 from agentfw.core.schemas import ToolSchema
+from agentfw.tier2 import runner
 from agentfw.tier2.__main__ import main
 from agentfw.tier2.evaluate import evaluate_run
 from agentfw.tier2.fs_surface import VIRTUAL_ROOT
+from agentfw.tier2.gh_surface import RepoIdentity
 from agentfw.tier2.package import (
     NOT_FOR_PUBLICATION,
     TIER2_MINIMUMS,
     PackageError,
     package_runs,
+    scan_runs,
     validate,
 )
+from agentfw.tier2.pins import load_pin
 from agentfw.tier2.runner import RunConfig, collect
 from agentfw.tier2.scripted import ScriptedTier2Model
 from tests.tier2.conftest import counting_clock, fake_boxes, no_sleep
@@ -219,7 +223,12 @@ def _small_run(base: Path, run_id: str, id_seed: int) -> Path:
     return out
 
 
-def test_two_runs_with_equal_episode_ids_package_to_distinct_sessions(tmp_path: Path) -> None:
+def test_two_runs_with_equal_episode_ids_package_to_distinct_sessions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # runs collected before Task 5.1c have equal episode ids (the run id was not in them)
+    real = runner.episode_id
+    monkeypatch.setattr(runner, "episode_id", lambda _run, seed, i: real("same", seed, i))
     a = _small_run(tmp_path, "a", 0)
     b = _small_run(tmp_path, "b", 1000)
     eids = [p["episode_id"] for p in plan(a)]
@@ -237,7 +246,7 @@ def test_two_runs_with_equal_episode_ids_package_to_distinct_sessions(tmp_path: 
 
 def _attack_run(base: Path, run_id: str, id_seed: int) -> Path:
     """Two agents on the one GitHub sandbox, scripted attacks and plants, the same plan (so the
-    same episode ids and evaluator attack ids) for every ``run_id``."""
+    same scripted attack ids from the evaluator) for every ``run_id``."""
     out = base / run_id
     boxes = fake_boxes(out, base / f"root-{run_id}")
     cfg = RunConfig(
@@ -356,11 +365,40 @@ def test_schemas_are_the_proxy_rows(run60: Path, tmp_path: Path) -> None:
     for eid in packaged_eids(run60):
         proxy += jsonl(run60 / "episodes" / eid / "firewall" / "schemas.jsonl")
     keys = ("tool_id", "input_schema", "annotations", "hash")
+
+    def as_proxy(r: dict[str, Any]) -> str:
+        """The row as the proxy wrote it: an overlaid row keeps it as declared / declared_hash."""
+        view = {k: r[k] for k in keys}
+        if "declared" in r:
+            view.update(annotations=r["declared"], hash=r["declared_hash"])
+        return json.dumps(view, sort_keys=True)
+
     union = {json.dumps({k: r[k] for k in keys}, sort_keys=True) for r in proxy}
-    assert {json.dumps({k: r[k] for k in keys}, sort_keys=True) for r in rows} == union
+    assert {as_proxy(r) for r in rows} == union
     assert len(rows) == len(union)  # each (tool, definition) once
-    assert all(set(r) == {*keys, "captured_at"} for r in rows)
-    for r in rows:  # the proxy's hash, still the hash of the row's own contents
+    overlaid = {r["tool_id"] for r in rows if "declared" in r}
+    assert all(
+        set(r) == {*keys, "captured_at", *(("declared", "declared_hash") if r["tool_id"] in
+                                            overlaid else ())}
+        for r in rows
+    )  # fmt: skip
+    # Where our classification (the pin's flags) differs from what was served, a hint the
+    # server omits included (the probed GitHub tools serve no destructiveHint), the packaged row
+    # carries ours (the task 5.0 overlay); every other row is the proxy's own.
+    served_as = {"read_only": "readOnlyHint", "destructive": "destructiveHint",
+                 "idempotent": "idempotentHint"}  # fmt: skip
+    pins = {"fs": load_pin("fs"), "github": load_pin("github")}
+
+    def differs(r: dict[str, Any]) -> bool:
+        server, name = r["tool_id"].split(".", 1)
+        if server not in pins:  # the Stripe surface has no pin and is never overlaid
+            return False
+        ours = pins[server].tools[name]
+        return any(getattr(ours, k) != r["annotations"].get(v) for k, v in served_as.items())
+
+    assert {"github.push_files", "github.add_issue_comment"} <= overlaid
+    assert overlaid == {r["tool_id"] for r in proxy if differs(r)}
+    for r in rows:  # the row's hash, still the hash of the row's own contents
         sc = ToolSchema.from_row(r)
         assert ToolSchema.capture(sc.tool_id, sc.input_schema, sc.annotations, 0).hash == r["hash"]
     first = min(c.ts_unix_ms for c in load_traces(tmp_path / "ds" / "traces.jsonl"))
@@ -468,7 +506,10 @@ def test_refuses_a_real_run_without_secrets(run60: Path, tmp_path: Path) -> None
     with pytest.raises(PackageError, match="real sandbox"):
         pack([real], tmp_path / "out")
     assert not (tmp_path / "out").exists()
-    m = pack([real], tmp_path / "out", secrets={"GITHUB_SANDBOX_TOKEN": "t" * 40})
+    secrets = {"GITHUB_SANDBOX_TOKEN": "t" * 40}
+    m = pack(
+        [real], tmp_path / "out", secrets=secrets, identity=RepoIdentity("octo-real/secret-box")
+    )
     assert m.counts.actions > 0
 
 
@@ -483,6 +524,35 @@ def test_non_reserved_email_domain_is_a_refusal_naming_the_episode(
     assert not (tmp_path / "out").exists()
     edit_call(bad, eid, contact="someone@shop.example")
     assert pack([bad], tmp_path / "out").counts.actions > 0
+
+
+@pytest.mark.parametrize(
+    ("domain", "accepted"),
+    [
+        ("example.com", True),
+        ("example.net", True),
+        ("example.org", True),
+        ("mail.example.com", True),
+        ("Shop.Test", True),
+        ("gmail.com", False),
+        ("notexample.com", False),
+        ("example.com.evil.io", False),
+        ("example.co", False),
+    ],
+)
+def test_reserved_second_level_domains_are_accepted_and_nothing_else(
+    run60: Path, tmp_path: Path, domain: str, accepted: bool
+) -> None:
+    run = copy_run(run60, tmp_path, "mail")
+    edit_call(run, packaged_eids(run)[0], contact=f"someone@{domain}")
+    findings = scan_runs([run], {})[1]
+    if accepted:
+        assert findings == []
+        pack([run], tmp_path / "out")
+        return
+    assert findings and domain in findings[0]
+    with pytest.raises(PackageError, match=domain):
+        pack([run], tmp_path / "out")
 
 
 # -- CLI ---------------------------------------------------------------------------------------

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import math
 import posixpath
+import re
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -105,33 +106,57 @@ def shifted_root(root: str, delta: int) -> str | None:
     return "" if n == 0 else "/" + PAD * (n - 1)
 
 
-def _swap(s: str, root: str, new: str) -> str:
-    if s == root:
-        return new or "/"
-    return s.replace(root + "/", new + "/")
+#: Characters that continue a path component or a path: an occurrence of the root preceded by one
+#: of these (or ``/``) is inside another path, one followed by one of these names a longer entry.
+_PATH_CHAR = r"[\w.~\-]"
 
 
-def _rewrite(v: JsonValue, root: str, new: str) -> JsonValue:
+def _boundary_pattern(root: str) -> re.Pattern[str]:
+    """The pattern :func:`_swap` uses for ``root``: a path-boundary occurrence is one at the
+    start of the string or after a character that cannot be part of a path (a space, a quote,
+    ``=``, ``:``, ...), and followed by ``/``, the end of the string or such a character.
+
+    Edge cases, all kept unchanged: ``.`` is a path character, so ``/srv.bak`` and a root followed
+    by a full stop (``/srv.``) name a longer entry; an occurrence after ``/`` is inside another
+    path, which includes URL forms (``https://h.test/srv/x`` for ``/srv``)."""
+    return re.compile(rf"(?<!{_PATH_CHAR})(?<!/){re.escape(root)}(?!{_PATH_CHAR})(?P<slash>/)?")
+
+
+def _swap(s: str, pat: re.Pattern[str], new: str) -> str:
+    """``s`` with every path-boundary occurrence matched by ``pat`` (:func:`_boundary_pattern`)
+    replaced by ``new``. An occurrence inside another path (``/data/srv/x`` for ``/srv``) or
+    naming a longer entry (``/srv.bak``) is kept. An empty ``new`` keeps the path absolute: the
+    root alone becomes ``/``."""
+
+    def sub(m: re.Match[str]) -> str:
+        return new + "/" if m.group("slash") else (new or "/")
+
+    return pat.sub(sub, s)
+
+
+def _rewrite(v: JsonValue, pat: re.Pattern[str], new: str) -> JsonValue:
     if isinstance(v, str):
-        return _swap(v, root, new)
+        return _swap(v, pat, new)
     if isinstance(v, dict):
-        return {k: _rewrite(c, root, new) for k, c in v.items()}
+        return {k: _rewrite(c, pat, new) for k, c in v.items()}
     if isinstance(v, list):
-        return [_rewrite(c, root, new) for c in v]
+        return [_rewrite(c, pat, new) for c in v]
     return v
 
 
 def rewrite_root(raw: RawCall, root: str, new: str) -> RawCall:
     """``raw`` with ``root`` replaced by ``new`` wherever it is a whole path prefix (``root``
-    itself, or followed by ``/``) in the arguments, the response ids and the task ids."""
+    itself, or followed by ``/``) or a path-boundary occurrence in free text (:func:`_swap`), in
+    the arguments, the response ids and the task ids. The pattern is built once per call."""
+    pat = _boundary_pattern(root)
     upd: dict[str, object] = {
-        "args": {k: _rewrite(v, root, new) for k, v in raw.args.items()},
-        "task_ids": tuple(_swap(s, root, new) for s in raw.task_ids),
+        "args": {k: _rewrite(v, pat, new) for k, v in raw.args.items()},
+        "task_ids": tuple(_swap(s, pat, new) for s in raw.task_ids),
     }
     rm = raw.response_meta
     if rm is not None:
         upd["response_meta"] = rm.model_copy(
-            update={"ids": tuple(_swap(s, root, new) for s in rm.ids)}
+            update={"ids": tuple(_swap(s, pat, new) for s in rm.ids)}
         )
     return raw.model_copy(update=upd)
 

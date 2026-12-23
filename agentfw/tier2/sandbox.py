@@ -58,7 +58,13 @@ class Sandbox(Protocol):
 
     def snapshot(self, seeded: Seeded) -> dict[str, Any]: ...
 
-    def cleanup(self, seeded: Seeded) -> None: ...
+    def cleanup(self, seeded: Seeded) -> tuple[str, ...]:
+        """Leave the backend ready for the next episode; raises when it cannot.
+
+        Returns what is still there afterwards, as counts by kind (never an id, a name or an
+        address); empty when nothing is. The collector records it as a ``cleanup_incomplete``
+        note."""
+        ...
 
     async def tool_defs(self) -> list[Tool]: ...
 
@@ -91,9 +97,11 @@ class DefinitionDrift(RuntimeError):
 
 
 def require_isolated(boxes: Sequence[Sandbox]) -> dict[str, dict[str, Any]]:
-    """Each sandbox's ``describe()`` by name; raises unless every one reports ``isolated`` True."""
+    """Each sandbox's ``describe()`` by name; raises unless every one reports ``isolated`` True
+    (naming the ``reason``, when the description gives one)."""
     described = {b.name: b.describe() for b in boxes}
     bad = sorted(n for n, d in described.items() if d.get("isolated") is not True)
     if bad:
-        raise UnsafeSandboxError(f"sandbox not isolated: {', '.join(bad)}")
+        why = {n: f" ({r})" if (r := described[n].get("reason")) else "" for n in bad}
+        raise UnsafeSandboxError(f"sandbox not isolated: {', '.join(n + why[n] for n in bad)}")
     return described

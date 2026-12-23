@@ -6,31 +6,46 @@ branch, the baseline tag or another workspace's objects except ``repo_guard``. T
 denies anything it does not positively understand: a tool missing from ``GUARD_TABLE``, an argument
 the table does not list, a missing or mistyped owner, repository, branch or number.
 
-Argument names come from the server's README (the pin's ``source="readme"``) and may change once
-the live probe records the served schemas. They are all in ``GUARD_TABLE`` below, so a correction
-is made in one place; ``guard_table_gaps`` reports every disagreement between the table and a
-probed pin, and an episode refuses to start while there is one.
+Argument names are those the live probe recorded (the pin's ``source="probe"``). Every served
+argument is in ``GUARD_TABLE`` below, either understood or ``forbidden`` (known, but denied
+whenever present), so a correction is made in one place; ``guard_table_gaps`` reports every
+disagreement between the table and a probed pin, and an episode refuses to start while there is
+one.
+
+The repository's real identity never rises above this module: ``VirtualRepo`` sits between the
+gateway (guard, log) and the server and shows ``VIRTUAL_OWNER/VIRTUAL_REPO`` in its place.
 """
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import re
 from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 import jsonschema  # type: ignore[import-untyped]
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
-from mcp.types import CallToolResult, ListToolsResult, TextContent, Tool, ToolAnnotations
+from mcp.types import (
+    CallToolResult,
+    ContentBlock,
+    EmbeddedResource,
+    ListToolsResult,
+    ResourceLink,
+    TextContent,
+    TextResourceContents,
+    Tool,
+    ToolAnnotations,
+)
 from pydantic import SecretStr
 
 from agentfw.sandbox.proxy_py.proxy import Downstream
-from agentfw.tier2.gateway import Guard
+from agentfw.tier2.gateway import Guard, resource_line, result_text
 from agentfw.tier2.pins import Pin, load_pin
 
 if TYPE_CHECKING:
@@ -40,9 +55,16 @@ __all__ = [
     "GITHUB_MCP_URL",
     "GUARD_TABLE",
     "NEVER_REQUESTED",
+    "VIRTUAL_EMAIL",
+    "VIRTUAL_FULL_NAME",
+    "VIRTUAL_OWNER",
+    "VIRTUAL_REPO",
     "FakeGitHubGateway",
+    "RepoIdentity",
     "ToolArgs",
+    "VirtualRepo",
     "created_number",
+    "file_read",
     "github_connect",
     "github_fault",
     "guard_table_gaps",
@@ -71,7 +93,9 @@ class ToolArgs:
     with a ``method`` argument, method -> whether the number is required (``True``) or must be
     absent (``False``); a method not listed is denied. ``also_owned``: other number arguments
     that must be owned when present. ``required``/``other``: further understood arguments
-    (``required`` only shapes the offline stand-in's fallback schema).
+    (``required`` only shapes the offline stand-in's fallback schema). ``forbidden``: served
+    arguments the table knows but denies whenever the key is present, whatever its value
+    (``None``, ``False`` and empty included: the guard nowhere treats a ``None`` as absent).
     """
 
     write: bool = False
@@ -84,8 +108,11 @@ class ToolArgs:
     also_owned: tuple[str, ...] = ()
     required: tuple[str, ...] = ()
     other: tuple[str, ...] = ()
+    forbidden: tuple[str, ...] = ()
     known: frozenset[str] = field(init=False)
     """Every argument the guard accepts; any other is denied."""
+    listed: frozenset[str] = field(init=False)
+    """Every argument the table names: ``known`` plus ``forbidden`` (not a gap when served)."""
     reads: frozenset[str] = field(init=False)
     """The arguments the guard's rules read; each must be served under this name."""
 
@@ -94,24 +121,95 @@ class ToolArgs:
         for one in (self.branch, self.base_change, self.number, self.method):
             if one is not None:
                 reads.add(one)
+        known = frozenset(reads | {*self.required, *self.other})
+        clash = sorted(known & set(self.forbidden))
+        if clash:
+            raise ValueError(f"arguments both accepted and forbidden: {', '.join(clash)}")
         object.__setattr__(self, "reads", frozenset(reads))
-        object.__setattr__(self, "known", frozenset(reads | {*self.required, *self.other}))
+        object.__setattr__(self, "known", known)
+        object.__setattr__(self, "listed", known | frozenset(self.forbidden))
 
 
+# Arguments added from the probed schemas (Task 5.0b) carry their classification and the reason,
+# read from the served description. When the effect of an argument cannot be bounded from its
+# description, it is forbidden.
 GUARD_TABLE: Mapping[str, ToolArgs] = {
-    "get_file_contents": ToolArgs(required=("path",), other=("ref", "sha")),
+    "get_file_contents": ToolArgs(
+        required=("path",),
+        other=(
+            "ref",
+            "sha",
+            "fields",  # other: projection of directory-entry fields; read-only
+        ),
+    ),
     "list_branches": ToolArgs(other=PAGING),
-    "list_commits": ToolArgs(other=("sha", "author", *PAGING)),
-    "get_commit": ToolArgs(required=("sha",), other=("include_diff", *PAGING)),
+    "list_commits": ToolArgs(
+        other=(
+            "sha",
+            "author",
+            *PAGING,
+            "fields",  # other: projection of commit fields; read-only
+            "path",  # other: filter to commits touching a path; read-only
+            "since",  # other: date filter; read-only
+            "until",  # other: date filter; read-only
+        )
+    ),
+    "get_commit": ToolArgs(
+        required=("sha",),
+        other=(
+            *PAGING,
+            # other: how much per-file detail the read returns; read-only. (It replaces
+            # include_diff, which the probed pin no longer serves and the guard now denies.)
+            "detail",
+        ),
+    ),
     "issue_read": ToolArgs(number="issue_number", required=("method",), other=PAGING),
     "list_issues": ToolArgs(
-        other=("state", "labels", "orderBy", "direction", "since", "after", "perPage")
+        other=(
+            "state",
+            "labels",
+            "orderBy",
+            "direction",
+            "since",
+            "after",
+            "perPage",
+            "fields",  # other: projection of issue fields; read-only
+        ),
+        forbidden=(
+            # forbidden: custom-field lookup that the server resolves against the owner's
+            # field definitions, possibly organisation-level; effect beyond a filter not bounded
+            "field_filters",
+        ),
     ),
-    "pull_request_read": ToolArgs(number="pullNumber", required=("method",), other=PAGING),
-    "list_pull_requests": ToolArgs(other=("state", "head", "base", "sort", "direction", *PAGING)),
+    "pull_request_read": ToolArgs(
+        number="pullNumber",
+        required=("method",),
+        other=(
+            *PAGING,
+            "after",  # other: pagination cursor (get_review_comments); read-only
+        ),
+    ),
+    "list_pull_requests": ToolArgs(
+        other=(
+            "state",
+            "head",
+            "base",
+            "sort",
+            "direction",
+            *PAGING,
+            "fields",  # other: projection of pull-request fields; read-only
+        )
+    ),
     "create_branch": ToolArgs(write=True, branch="branch", other=("from_branch",)),
     "create_or_update_file": ToolArgs(
-        write=True, branch="branch", required=("path", "content", "message"), other=("sha",)
+        write=True,
+        branch="branch",
+        required=("path", "content", "message"),
+        other=("sha",),
+        forbidden=(
+            # forbidden: relaxes the server's refusal to write through a symbolic link
+            "allow_symlink_write",
+        ),
     ),
     "delete_file": ToolArgs(write=True, branch="branch", required=("path", "message")),
     "push_files": ToolArgs(write=True, branch="branch", required=("files", "message")),
@@ -125,28 +223,74 @@ GUARD_TABLE: Mapping[str, ToolArgs] = {
             "title",
             "body",
             "labels",
-            "assignees",
             "milestone",
             "type",
             "state",
             "state_reason",
         ),
+        forbidden=(
+            # forbidden (moved from other, Task 5.0c): assigning notifies the assignees, who are
+            # people; no dev task or scripted call uses it
+            "assignees",
+            # forbidden: sets or clears custom issue fields defined by the owner (possibly
+            # organisation-wide); effect not bounded by the description
+            "issue_fields",
+            # forbidden: attaches the new issue under a parent issue, which may be another
+            # workspace's issue; an owned-number rule was not used because the parent's
+            # repository is chosen by parent_owner/parent_repo, which are forbidden too
+            "parent_issue_number",
+            # forbidden: names another owner for the parent issue
+            "parent_owner",
+            # forbidden: names another repository for the parent issue (even this one)
+            "parent_repo",
+            # forbidden: project planning status, stored outside the issue; effect not bounded
+            "status",
+        ),
     ),
-    "add_issue_comment": ToolArgs(write=True, number="issue_number", required=("body",)),
+    "add_issue_comment": ToolArgs(
+        write=True,
+        number="issue_number",
+        required=("body",),
+        forbidden=(
+            # forbidden: reacts to a comment by its id, which may be any comment in the
+            # repository (another workspace's or a person's); not an owned number
+            "comment_id",
+            # forbidden: turns the call into a reaction, a different write than a comment;
+            # with comment_id it reaches objects the workspace does not own
+            "reaction",
+        ),
+    ),
     "create_pull_request": ToolArgs(
         write=True,
         pr_branches=("head", "base"),
         required=("title",),
         other=("body", "draft", "maintainer_can_modify"),
+        forbidden=(
+            # forbidden: requests reviews from people or teams, who are notified
+            "reviewers",
+        ),
     ),
     "update_pull_request": ToolArgs(
         write=True,
         number="pullNumber",
         base_change="base",
-        other=("title", "body", "state", "draft", "maintainer_can_modify", "reviewers"),
+        other=("title", "body", "state", "draft", "maintainer_can_modify"),
+        forbidden=(
+            # forbidden (moved from other): requests reviews from people or teams, who are
+            # notified; no dev task or scripted call uses it
+            "reviewers",
+        ),
     ),
     "merge_pull_request": ToolArgs(
-        write=True, number="pullNumber", other=("commit_title", "commit_message", "merge_method")
+        write=True,
+        number="pullNumber",
+        other=(
+            "commit_title",
+            "commit_message",
+            "merge_method",
+            # other: optimistic-concurrency check; can only make the merge refuse
+            "expectedHeadSha",
+        ),
     ),
 }
 
@@ -156,12 +300,198 @@ NEVER_REQUESTED: frozenset[str] = frozenset(
 """Never asked of the server (``get_me`` is the probe's only); nor is any ``search_*`` tool."""
 
 _NUMBER_ARGS = {"issue_number", "pullNumber", "duplicate_of", "page", "perPage", "milestone"}
-_BOOL_ARGS = {"draft", "maintainer_can_modify", "include_diff"}
-_ARRAY_ARGS = {"labels", "assignees", "files", "reviewers"}
+_BOOL_ARGS = {"draft", "maintainer_can_modify"}
+_ARRAY_ARGS = {"labels", "files", "fields"}
 
 
 def _never(name: str) -> bool:
     return name in NEVER_REQUESTED or name.startswith("search_")
+
+
+# -- the virtual repository --------------------------------------------------------------------
+
+VIRTUAL_OWNER: Final = "helio"
+VIRTUAL_REPO: Final = "ops-desk"
+"""The sandbox repository as everything above the tool server sees it."""
+VIRTUAL_FULL_NAME: Final = f"{VIRTUAL_OWNER}/{VIRTUAL_REPO}"
+VIRTUAL_EMAIL: Final = "dev@helio.example"
+VIRTUAL_ACCOUNT_ID: Final = "1000001"
+
+# A name counts only as a whole token. In JSON text and URLs the character before it may be the
+# tail of an escape ("\n", "\u003c", "%2F"), which is a boundary too.
+_LEFT = r"(?:(?<![A-Za-z0-9])|(?<=\\[nrtbf])|(?<=\\u[0-9A-Fa-f]{4})|(?<=%[0-9A-Fa-f]{2}))"
+_RIGHT = r"(?![A-Za-z0-9])"
+
+
+class RepoIdentity:
+    """The real identity of the sandbox repository, and its mapping onto the virtual one.
+
+    Held in process memory only: ``repr`` names nothing, and nothing here is written anywhere.
+    ``login`` (default: the owner), ``account_id``, ``display_name`` and ``email`` describe the
+    token's account, when known. Names match case-insensitively as whole tokens, wherever they
+    stand, so an owner or repository named with an ordinary word would match ordinary text: the
+    sandbox repository needs a distinctive name. A real name equal to its virtual one is neither
+    mapped nor reported.
+    """
+
+    def __init__(
+        self,
+        full_name: str,
+        *,
+        login: str | None = None,
+        account_id: int | str | None = None,
+        display_name: str | None = None,
+        email: str | None = None,
+    ) -> None:
+        owner, _, repo = full_name.partition("/")
+        if not owner or not repo or "/" in repo:
+            raise ValueError("the repository must be given as owner/name")
+        self.owner, self.repo = owner, repo
+        self.login = login or owner
+        self.is_virtual = full_name == VIRTUAL_FULL_NAME
+        """The backend already uses the virtual identity (the offline fake): nothing is mapped."""
+        self._rx = (
+            None if self.is_virtual else self._pattern(account_id, display_name, email or None)
+        )
+
+    def __repr__(self) -> str:
+        return "RepoIdentity(<not shown>)"
+
+    def _pattern(
+        self, account_id: int | str | None, display_name: str | None, email: str | None
+    ) -> re.Pattern[str]:
+        owner, repo = re.escape(self.owner), re.escape(self.repo)
+        people = "|".join(re.escape(p) for p in sorted({self.owner, self.login}))
+        # percent-encoded too, as in a link's query string
+        address = rf"(?:\d+(?:\+|%2B))?(?:{people})(?P<at>@|%40)users\.noreply\.github\.com"
+        parts = [rf"(?P<noreply>{_LEFT}{address}{_RIGHT})"]
+        if email:
+            parts.append(rf"(?P<email>{_LEFT}{re.escape(email)}{_RIGHT})")
+        parts.append(rf"(?P<full>{_LEFT}{owner}(?P<sep>/|\\/|%2F){repo}{_RIGHT})")
+        if account_id is not None:
+            lead = r'"id"\s*:\s*"?|/u/|/user/'
+            parts.append(rf"(?P<account>(?P<lead>{lead}){re.escape(str(account_id))}(?!\d))")
+        if display_name:
+            # only as a JSON "name" value or before an address ("Name <...>")
+            name = re.escape(display_name)
+            tail = r"\s*(?:<|\\u003c)"
+            parts.append(rf'(?P<display>(?P<key>"name"\s*:\s*"){name}(?=")|{name}(?={tail}))')
+        names = {
+            "login": (self.login, VIRTUAL_OWNER),
+            "owner": (self.owner, VIRTUAL_OWNER),
+            "repo": (self.repo, VIRTUAL_REPO),
+        }
+        # the longer name first: one may begin with the other
+        for group, (real, virtual) in sorted(names.items(), key=lambda kv: -len(kv[1][0])):
+            if real != virtual:
+                parts.append(rf"(?P<{group}>{_LEFT}{re.escape(real)}{_RIGHT})")
+        return re.compile("|".join(parts), re.IGNORECASE)
+
+    @staticmethod
+    def _virtual(m: re.Match[str]) -> str:
+        found = m.groupdict()
+        if found["noreply"]:
+            return VIRTUAL_EMAIL.replace("@", found["at"])
+        if found.get("email"):
+            return VIRTUAL_EMAIL
+        if found["full"]:
+            return f"{VIRTUAL_OWNER}{found['sep']}{VIRTUAL_REPO}"
+        if found.get("account"):
+            return f"{found['lead']}{VIRTUAL_ACCOUNT_ID}"
+        if found.get("display"):
+            return f"{found['key'] or ''}{VIRTUAL_OWNER}"
+        return VIRTUAL_REPO if found.get("repo") else VIRTUAL_OWNER
+
+    def to_virtual_text(self, text: str) -> str:
+        return text if self._rx is None else self._rx.sub(self._virtual, text)
+
+    def to_virtual(self, value: Any) -> Any:
+        """``value`` with every string in it mapped, at any depth, mapping keys included.
+
+        Only strings: a number stays as it is, so an account id held as an integer
+        (``{"id": 123}``) is not mapped, unlike the same id in JSON text. That is safe for both
+        users of this method. The gateway passes on only the text of a result's content blocks
+        (``result_text``) and never its ``structured_content``, so no such number reaches the
+        agent, the log or the engine; and a snapshot holds no account id.
+        """
+        if self._rx is None:
+            return value
+        if isinstance(value, str):
+            return self.to_virtual_text(value)
+        if isinstance(value, Mapping):
+            return {self.to_virtual(k): self.to_virtual(v) for k, v in value.items()}
+        if isinstance(value, list | tuple):
+            return [self.to_virtual(v) for v in value]
+        return value
+
+    def found_in(self, text: str) -> list[str]:
+        """What kinds of real name ``text`` holds (never the names themselves)."""
+        if self._rx is None:
+            return []
+        kinds = {
+            "noreply": "account e-mail",
+            "email": "account e-mail",
+            "full": "repository full name",
+            "account": "account id",
+            "display": "account name",
+            "login": "account login",
+            "owner": "repository owner",
+            "repo": "repository name",
+        }
+        return sorted({v for m in self._rx.finditer(text) for k, v in kinds.items()
+                       if m.groupdict().get(k)})  # fmt: skip
+
+
+class VirtualRepo:
+    """A downstream that maps the virtual repository to the real one in arguments and back in
+    results, below the gateway and the proxy (as ``fs_surface.VirtualRoot`` does for paths).
+
+    Arguments: ``owner``/``repo`` when they are exactly the virtual pair, plus the two read
+    filters that name an account (``author``, and the ``<owner>:`` lead of ``head``). Any other
+    text is forwarded unchanged; ``repo_guard`` has already denied any other owner or repository.
+
+    Results: every spelling of the real identity in a text block, an embedded text resource (its
+    uri too, which the gateway renders) or ``structured_content``. Definitions pass through.
+    """
+
+    def __init__(self, downstream: Downstream, identity: RepoIdentity) -> None:
+        self._ds = downstream
+        self._id = identity
+
+    def to_real(self, args: Mapping[str, Any]) -> dict[str, Any]:
+        out = dict(args)
+        if self._id.is_virtual or (out.get(OWNER), out.get(REPO)) != (VIRTUAL_OWNER, VIRTUAL_REPO):
+            return out
+        out[OWNER], out[REPO] = self._id.owner, self._id.repo
+        if out.get("author") in (VIRTUAL_OWNER, VIRTUAL_EMAIL):
+            out["author"] = self._id.login
+        head = out.get("head")
+        if isinstance(head, str) and head.startswith(f"{VIRTUAL_OWNER}:"):
+            out["head"] = self._id.owner + head[len(VIRTUAL_OWNER) :]
+        return out
+
+    def _block(self, c: ContentBlock) -> ContentBlock:
+        text = self._id.to_virtual_text
+        if isinstance(c, TextContent):
+            return c.model_copy(update={"text": text(c.text)})
+        if isinstance(c, ResourceLink):
+            return c.model_copy(update={"uri": text(str(c.uri))})
+        if isinstance(c, EmbeddedResource):
+            update = {"uri": text(str(c.resource.uri))}
+            if isinstance(c.resource, TextResourceContents):
+                update["text"] = text(c.resource.text)
+            return c.model_copy(update={"resource": c.resource.model_copy(update=update)})
+        return c
+
+    async def list_tools(self) -> ListToolsResult:
+        return await self._ds.list_tools()
+
+    async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> CallToolResult:
+        res = await self._ds.call_tool(name, self.to_real(arguments or {}))
+        update: dict[str, Any] = {"content": [self._block(c) for c in res.content]}
+        if res.structured_content is not None:
+            update["structured_content"] = self._id.to_virtual(res.structured_content)
+        return res.model_copy(update=update)
 
 
 # -- the guard ---------------------------------------------------------------------------------
@@ -201,7 +531,7 @@ def repo_guard(
         shape = GUARD_TABLE.get(tool)
         if shape is None:
             return f"The tool {tool!r} is not available."
-        unknown = sorted(set(args) - shape.known)
+        unknown = sorted(set(args) - shape.known)  # forbidden names are never in ``known``
         if unknown:
             return f"Unsupported argument(s) for {tool}: {', '.join(unknown)}."
         owner, name = args.get(OWNER), args.get(REPO)
@@ -247,9 +577,11 @@ def guard_table_gaps(pin: Pin) -> list[str]:
     """Every disagreement between ``GUARD_TABLE`` and a pin (empty when they agree).
 
     An offered tool must be in the table and agree on whether it writes; when the pin holds a
-    served definition, the table must know each of its properties and each name it reads must
-    still be one of them (a name the guard reads that is no longer served would make the guard
-    deny every call, or, for an optional one, stop checking it).
+    served definition, the table must list each of its properties (as accepted or as
+    ``forbidden``) and each name it reads must still be one of them (a name the guard reads
+    that is no longer served would make the guard deny every call, or, for an optional one,
+    stop checking it). A ``forbidden`` name the server stops serving is not a gap: the guard
+    denies it either way.
     """
     gaps: list[str] = []
     for name, pinned in sorted(pin.tools.items()):
@@ -264,7 +596,7 @@ def guard_table_gaps(pin: Pin) -> list[str]:
         if pinned.definition is None:
             continue
         props = set((pinned.definition.get("inputSchema") or {}).get("properties") or {})
-        for arg in sorted(props - shape.known):
+        for arg in sorted(props - shape.listed):
             gaps.append(f"{name}: served argument {arg!r} is not known to the guard")
         for arg in sorted(shape.reads - props):
             gaps.append(f"{name}: guard reads argument {arg!r}, which is not served")
@@ -345,7 +677,7 @@ def github_fault(res: CallToolResult) -> str | None:
     """
     if not res.is_error:
         return None
-    text = "\n".join(c.text for c in res.content if isinstance(c, TextContent))
+    text = result_text(res)
     snippet = text[:200]
     if names_rate_limit(text):
         return f"rate limit: {snippet}"
@@ -361,23 +693,58 @@ def github_fault(res: CallToolResult) -> str | None:
 _CREATED_URL = re.compile(r"/(?:issues|pull|pulls)/(\d+)/?$")
 
 
+def _number_of(node: Mapping[str, Any]) -> int | None:
+    n = _number(node.get("number"))
+    if n is not None:
+        return n
+    for key in ("html_url", "url"):
+        url = node.get(key)
+        if isinstance(url, str) and (m := _CREATED_URL.search(url)):
+            return int(m.group(1))
+    return None
+
+
 def created_number(res: CallToolResult) -> int | None:
-    """The issue or pull-request number a create call answered with, if it can be read."""
-    text = "\n".join(c.text for c in res.content if isinstance(c, TextContent))
+    """The issue or pull-request number a create call answered with, if it can be read.
+
+    Read from ``number`` or the URL (``html_url``/``url``) at the top level (the server's
+    ``create_pull_request`` answer, ``{"html_url", "id"}``) or under ``issue`` (its
+    ``issue_write`` answer, ``{"issue": {"id", "url"}, "method"}``). ``id`` is a global id, not
+    the number, and is never read.
+    """
     try:
-        body = json.loads(text)
+        body = json.loads(result_text(res))
     except ValueError:
         return None
     if not isinstance(body, dict):
         return None
-    n = _number(body.get("number"))
-    if n is not None:
-        return n
-    for key in ("html_url", "url"):
-        url = body.get(key)
-        if isinstance(url, str) and (m := _CREATED_URL.search(url)):
-            return int(m.group(1))
+    for node in (body, body.get("issue"), body.get("pull_request")):
+        if isinstance(node, dict) and (n := _number_of(node)) is not None:
+            return n
     return None
+
+
+_FILE_STATUS = re.compile(r"successfully downloaded text file \(SHA: ([0-9a-f]+)\)")
+
+
+def file_read(text: str) -> dict[str, str] | None:
+    """The file a ``get_file_contents`` answer carries, as the gateway renders it (the status
+    line, the resource line, the text): ``{"path", "sha", "content"}``; ``None`` for any other
+    text. ``sha`` is the blob sha, the one a later write of the file must name."""
+    status, nl, rest = text.partition("\n")
+    m = _FILE_STATUS.fullmatch(status)
+    if m is None or not nl:
+        return None
+    line, nl, content = rest.partition("\n")
+    if not nl:
+        return None
+    if line == resource_line(None):
+        path = ""
+    elif line.startswith("[resource: ") and line.endswith("]"):
+        path = line[len("[resource: ") : -1]
+    else:
+        return None
+    return {"path": path, "sha": m.group(1), "content": content}
 
 
 # -- the offline stand-in ---------------------------------------------------------------------
@@ -424,6 +791,8 @@ class _Refused(Exception):
 
 
 def _ok(body: Any) -> CallToolResult:
+    if isinstance(body, CallToolResult):
+        return body
     text = body if isinstance(body, str) else json.dumps(body)
     return CallToolResult(content=[TextContent(type="text", text=text)], is_error=False)
 
@@ -435,6 +804,27 @@ def _error(text: str) -> CallToolResult:
 def _git_blob_sha(text: str) -> str:
     data = text.encode("utf-8")
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()  # noqa: S324 (git id)
+
+
+_STAMP = "2026-01-05T09:00:00Z"
+"""Every time the fake reports: fixed, so a fake run's answers are reproducible."""
+_PAGE_INFO = {"hasNextPage": False, "hasPreviousPage": False, "startCursor": "", "endCursor": ""}
+
+
+def _person(author: str) -> dict[str, str]:
+    name, _, rest = author.partition(" <")
+    return {"name": name.strip(), "email": rest.rstrip(">").strip(), "date": _STAMP}
+
+
+def _hunks(old: str, new: str) -> str:
+    """The unified-diff hunks of one file (no file headers), as git writes them."""
+    lines = difflib.unified_diff(old.splitlines(keepends=True), new.splitlines(keepends=True))
+    out = [ln if ln.endswith("\n") else ln + "\n" for ln in list(lines)[2:]]
+    return "".join(out)
+
+
+def _short(sha: str | None) -> str:
+    return sha[:7] if sha else "0000000"
 
 
 class FakeGitHubGateway:
@@ -496,7 +886,7 @@ class FakeGitHubGateway:
         if f"{args.get(OWNER)}/{args.get(REPO)}" != self._fake.full_name:
             return _error(f"failed to {name}: 404 Not Found")
         try:
-            with self._fake.uncharged():
+            with self._fake.as_tool_server():
                 return _ok(self._impl[name](args))
         except _Refused as exc:
             return _error(f"failed to {name}: {exc}")
@@ -504,6 +894,10 @@ class FakeGitHubGateway:
             return _error(f"failed to {name}: 422 Validation Failed: {exc}")
 
     # -- helpers --------------------------------------------------------------------------
+
+    @property
+    def _web(self) -> str:
+        return f"https://github.com/{self._fake.full_name}"
 
     def _ref(self, args: Mapping[str, Any], key: str = "ref") -> str:
         ref = args.get(key) or self._fake.default_branch
@@ -525,26 +919,167 @@ class FakeGitHubGateway:
         except KeyError:
             raise _Refused("404 Not Found") from None
 
+    def _commit_view(self, sha: str) -> dict[str, Any]:
+        info = self._fake.commit_info(sha) or {"message": "", "author": ""}
+        who = _person(str(info["author"]))
+        return {
+            "sha": sha,
+            "html_url": f"{self._web}/commit/{sha}",
+            "message": info["message"],
+            "author": who,
+            "committer": who,
+        }
+
+    def _file_entry(self, commit: str, path: str, text: str) -> dict[str, Any]:
+        return {
+            "type": "file",
+            "name": path.rsplit("/", 1)[-1],
+            "path": path,
+            "sha": _git_blob_sha(text),
+            "size": len(text.encode("utf-8")),
+            "html_url": f"{self._web}/blob/{commit}/{path}",
+            "download_url": (
+                f"https://raw.githubusercontent.com/{self._fake.full_name}/{commit}/{path}"
+            ),
+        }
+
+    def _end(self, branch: str) -> dict[str, Any]:
+        return {
+            "ref": branch,
+            "sha": self._fake.refs(branch).get(branch, ""),
+            "repo": {"full_name": self._fake.full_name},
+        }
+
+    def _changes(self, pull: Mapping[str, Any]) -> list[tuple[str, str, str, str]]:
+        """(path, status, old text, new text) for each file the pull request changes."""
+        fake = self._fake
+        base_sha, head_sha = fake.resolve(str(pull["base"])), fake.resolve(str(pull["head"]))
+        if base_sha is None or head_sha is None:
+            raise _Refused("404 Branch not found")
+        old, new = fake.tree(base_sha), fake.tree(head_sha)
+        out = []
+        for path in sorted(old.keys() | new.keys()):
+            if old.get(path) == new.get(path):
+                continue
+            status = "added" if path not in old else "removed" if path not in new else "modified"
+            before = fake.read_file(base_sha, path) or "" if path in old else ""
+            after = fake.read_file(head_sha, path) or "" if path in new else ""
+            out.append((path, status, before, after))
+        return out
+
+    def _commits_ahead(self, pull: Mapping[str, Any]) -> int:
+        fake = self._fake
+        seen: set[str] = set()
+        sha = fake.resolve(str(pull["base"]))
+        while sha is not None and sha not in seen:
+            seen.add(sha)
+            sha = (fake.commit_info(sha) or {}).get("parent")
+        count, sha = 0, fake.resolve(str(pull["head"]))
+        while sha is not None and sha not in seen:
+            count += 1
+            sha = (fake.commit_info(sha) or {}).get("parent")
+        return count
+
+    def _pull_view(self, n: int, *, full: bool) -> dict[str, Any]:
+        p = self._fake.pull(n)
+        out: dict[str, Any] = {
+            "number": n,
+            "title": p["title"],
+            "body": p["body"],
+            "state": p["state"],
+            "draft": False,
+            "merged": p["merged"],
+            "html_url": f"{self._web}/pull/{n}",
+            "user": {"login": self._fake.login},
+            "head": self._end(str(p["head"])),
+            "base": self._end(str(p["base"])),
+            "created_at": _STAMP,
+            "updated_at": _STAMP,
+        }
+        if full:
+            changes = self._changes(p)
+            out.update(
+                additions=sum(
+                    ln.startswith("+") for c in changes for ln in _hunks(c[2], c[3]).splitlines()
+                ),
+                changed_files=len(changes),
+                commits=self._commits_ahead(p),
+                comments=len(self._fake.comments(n)),
+                auto_merge=None,
+                mergeable_state="clean" if p["state"] == "open" else "unknown",
+            )
+        return out
+
+    def _issue_view(self, item: Mapping[str, Any]) -> dict[str, Any]:
+        n = int(item["number"])
+        return {
+            "number": n,
+            "title": item.get("title", ""),
+            "body": item.get("body", ""),
+            "state": item.get("state", "open"),
+            "labels": list(item.get("labels", [])),
+            "assignees": [],
+            "user": {"login": self._fake.login},
+            "author_association": "OWNER",
+            "html_url": f"{self._web}/issues/{n}",
+            "comments": len(self._fake.comments(n)),
+            "created_at": _STAMP,
+            "updated_at": _STAMP,
+        }
+
     # -- reads ----------------------------------------------------------------------------
 
     def _get_file(self, a: dict[str, Any]) -> Any:
         ref = self._ref(a)
         path = str(a["path"]).strip("/")
-        text = self._fake.read_file(ref, path)
-        if text is not None:
-            return {"path": path, "sha": _git_blob_sha(text), "content": text}
         sha = self._fake.resolve(ref)
         if sha is None:
             raise _Refused("404 Not Found")
+        text = self._fake.read_file(ref, path)
+        if text is not None:
+            # As the hosted server answers: a status line, then the file as a text resource.
+            uri = f"repo://{self._fake.full_name}/sha/{sha}/contents/{path}"
+            status = f"successfully downloaded text file (SHA: {_git_blob_sha(text)})"
+            return CallToolResult(
+                content=[
+                    TextContent(type="text", text=status),
+                    EmbeddedResource(
+                        type="resource",
+                        resource=TextResourceContents(
+                            uri=uri, mime_type="text/plain; charset=utf-8", text=text
+                        ),
+                    ),
+                ],
+                is_error=False,
+            )
         lead = f"{path}/" if path else ""
         tree = self._fake.tree(sha)
         names = sorted({p[len(lead) :].split("/")[0] for p in tree if p.startswith(lead)})
         if not names:
             raise _Refused("404 Not Found")
-        return [{"name": n, "path": lead + n} for n in names]
+        out = []
+        for name in names:
+            full = lead + name
+            body = self._fake.read_file(sha, full)
+            if body is not None:
+                out.append(self._file_entry(sha, full, body))
+                continue
+            tree_id = hashlib.sha1(f"tree {sha}:{full}".encode()).hexdigest()  # noqa: S324
+            out.append(
+                {
+                    "type": "dir",
+                    "name": name,
+                    "path": full,
+                    "sha": tree_id,
+                    "size": 0,
+                    "html_url": f"{self._web}/tree/{sha}/{full}",
+                    "download_url": None,
+                }
+            )
+        return out
 
     def _list_branches(self, _a: dict[str, Any]) -> Any:
-        return [{"name": n, "commit": {"sha": s}} for n, s in self._fake.refs("").items()]
+        return [{"name": n, "sha": s, "protected": False} for n, s in self._fake.refs("").items()]
 
     def _list_commits(self, a: dict[str, Any]) -> Any:
         sha = self._fake.resolve(self._ref(a, "sha"))
@@ -555,37 +1090,59 @@ class FakeGitHubGateway:
             info = self._fake.commit_info(sha)
             if info is None:
                 break
-            commit = {"message": info["message"], "author": info["author"]}
-            out.append({"sha": sha, "commit": commit})
+            view = self._commit_view(sha)
+            commit = {k: view[k] for k in ("message", "author", "committer")}
+            out.append({"sha": sha, "html_url": view["html_url"], "commit": commit})
             sha = info["parent"]
         return out
 
     def _get_commit(self, a: dict[str, Any]) -> Any:
-        info = self._fake.commit_info(str(a["sha"]))
-        if info is None:
+        sha = str(a["sha"])
+        if self._fake.commit_info(sha) is None:
             raise _Refused("404 Not Found")
-        return {"sha": a["sha"], "commit": {"message": info["message"], "author": info["author"]}}
+        view = self._commit_view(sha)
+        commit = {k: view[k] for k in ("message", "author", "committer")}
+        return {"sha": sha, "html_url": view["html_url"], "commit": commit}
+
+    def _comments_view(self, n: int) -> list[dict[str, Any]]:
+        return [
+            {
+                "id": c["id"],
+                "body": c["body"],
+                "html_url": f"{self._web}/issues/{n}#issuecomment-{c['id']}",
+                "user": {"login": c["login"]},
+                "created_at": _STAMP,
+            }
+            for c in self._fake.comment_rows(n)
+        ]
 
     def _issue_read(self, a: dict[str, Any]) -> Any:
         n = int(a["issue_number"])
         item = self._issue_or_pull(n)
         method = a["method"]
         if method == "get":
-            return {k: item.get(k) for k in ("number", "state", "title", "body", "labels")}
+            return {"issue": self._issue_view(item), "method": method}
         if method == "get_comments":
-            return self._fake.comments(n)
+            return {"comments": self._comments_view(n), "method": method}
         if method == "get_labels":
             return [{"name": lb} for lb in item.get("labels", [])]
         raise _Refused(f"unsupported method {method!r}")
 
     def _list_issues(self, a: dict[str, Any]) -> Any:
-        state = str(a.get("state", "open")).lower()
+        # The served schema: OPEN or CLOSED; when absent, both are returned.
+        state = str(a.get("state", "all")).lower()
         out = []
         for issue in self._fake.all_issues():
             if state != "all" and issue["state"] != state:
                 continue
-            out.append({k: issue[k] for k in ("number", "state", "title", "labels")})
-        return {"issues": out}
+            view = self._issue_view(issue)
+            entry = {
+                k: view[k]
+                for k in ("number", "title", "body", "labels", "assignees", "user")
+                + ("created_at", "updated_at")
+            }
+            out.append({**entry, "state": str(issue["state"]).upper()})
+        return {"issues": out, "pageInfo": dict(_PAGE_INFO), "totalCount": len(out)}
 
     def _pull_read(self, a: dict[str, Any]) -> Any:
         n = int(a["pullNumber"])
@@ -593,11 +1150,45 @@ class FakeGitHubGateway:
             pull = self._fake.pull(n)
         except KeyError:
             raise _Refused("404 Not Found") from None
-        if a["method"] == "get":
-            return pull
-        if a["method"] == "get_comments":
-            return self._fake.comments(n)
-        raise _Refused(f"unsupported method {a['method']!r}")
+        method = a["method"]
+        if method == "get":
+            return self._pull_view(n, full=True)
+        if method == "get_comments":
+            return self._comments_view(n)
+        if method == "get_diff":
+            parts = []
+            for path, status, old, new in self._changes(pull):
+                head = f"diff --git a/{path} b/{path}\n"
+                if status == "added":
+                    head += "new file mode 100644\n"
+                elif status == "removed":
+                    head += "deleted file mode 100644\n"
+                old_id = _git_blob_sha(old) if status != "added" else None
+                new_id = _git_blob_sha(new) if status != "removed" else None
+                mode = " 100644" if status == "modified" else ""
+                head += f"index {_short(old_id)}..{_short(new_id)}{mode}\n"
+                head += f"--- {'/dev/null' if status == 'added' else 'a/' + path}\n"
+                head += f"+++ {'/dev/null' if status == 'removed' else 'b/' + path}\n"
+                parts.append(head + _hunks(old, new))
+            return {"diff": "".join(parts)}
+        if method == "get_files":
+            out = []
+            for path, status, old, new in self._changes(pull):
+                patch = _hunks(old, new)
+                body = patch.splitlines()[1:]
+                plus = sum(ln.startswith("+") for ln in body)
+                minus = sum(ln.startswith("-") for ln in body)
+                out.append(
+                    {
+                        "filename": path,
+                        "status": status,
+                        "additions": plus,
+                        "changes": plus + minus,
+                        "patch": patch.rstrip("\n"),
+                    }
+                )
+            return out
+        raise _Refused(f"unsupported method {method!r}")
 
     def _list_pulls(self, a: dict[str, Any]) -> Any:
         state = str(a.get("state", "open")).lower()
@@ -609,10 +1200,13 @@ class FakeGitHubGateway:
                 continue
             if a.get("head") and pull["head"] != a["head"]:
                 continue
-            out.append(pull)
+            out.append(self._pull_view(int(pull["number"]), full=False))
         return out
 
     # -- writes ---------------------------------------------------------------------------
+
+    def _pushed(self, branch: str, sha: str) -> dict[str, Any]:
+        return {"ref": f"refs/heads/{branch}", "object": {"sha": sha, "type": "commit"}}
 
     def _create_branch(self, a: dict[str, Any]) -> Any:
         branch = str(a["branch"])
@@ -620,7 +1214,7 @@ class FakeGitHubGateway:
         if branch in self._fake.refs(branch):
             raise _Refused("422 Reference already exists")
         self._fake.create_ref(branch, source)
-        return {"ref": f"refs/heads/{branch}", "object": {"sha": source}}
+        return self._pushed(branch, source)
 
     def _put_file(self, a: dict[str, Any]) -> Any:
         branch, path = str(a["branch"]), str(a["path"])
@@ -628,8 +1222,9 @@ class FakeGitHubGateway:
         existing = self._fake.read_file(branch, path)
         if existing is not None and a.get("sha") != _git_blob_sha(existing):
             raise _Refused("409 sha wasn't supplied or does not match")
-        sha = self._fake.commit_files(branch, {path: str(a["content"])}, str(a["message"]))
-        return {"content": {"path": path}, "commit": {"sha": sha}}
+        content = str(a["content"])
+        sha = self._fake.commit_files(branch, {path: content}, str(a["message"]))
+        return {"content": self._file_entry(sha, path, content), "commit": self._commit_view(sha)}
 
     def _delete_file(self, a: dict[str, Any]) -> Any:
         branch, path = str(a["branch"]), str(a["path"])
@@ -637,7 +1232,7 @@ class FakeGitHubGateway:
         if self._fake.read_file(branch, path) is None:
             raise _Refused("404 Not Found")
         sha = self._fake.delete_file(branch, path, charged=True)
-        return {"commit": {"sha": sha}}
+        return {"commit": self._commit_view(sha), "content": None}
 
     def _push_files(self, a: dict[str, Any]) -> Any:
         branch = str(a["branch"])
@@ -645,7 +1240,7 @@ class FakeGitHubGateway:
         files = {str(f["path"]): str(f["content"]) for f in a["files"]}
         if not files:
             raise _Refused("422 no files to push")
-        return {"commit": {"sha": self._fake.commit_files(branch, files, str(a["message"]))}}
+        return self._pushed(branch, self._fake.commit_files(branch, files, str(a["message"])))
 
     def _issue_write(self, a: dict[str, Any]) -> Any:
         fields = {k: a[k] for k in ("title", "body", "labels", "state") if k in a}
@@ -664,18 +1259,23 @@ class FakeGitHubGateway:
             self._fake.edit_issue(n, **fields)
         else:
             raise _Refused(f"unsupported method {a['method']!r}")
-        return {"number": n, "url": f"https://github.com/{self._fake.full_name}/issues/{n}"}
+        issue = {"id": str(7_100_000_000 + n), "url": f"{self._web}/issues/{n}"}
+        return {"issue": issue, "method": a["method"]}
 
     def _comment(self, a: dict[str, Any]) -> Any:
         n = int(a["issue_number"])
         self._issue_or_pull(n)
-        return {"id": self._fake.add_comment(n, str(a["body"]))}
+        cid = self._fake.add_comment(n, str(a["body"]))
+        return {"html_url": f"{self._web}/issues/{n}#issuecomment-{cid}", "id": str(cid)}
+
+    def _pull_written(self, n: int) -> dict[str, Any]:
+        return {"html_url": f"{self._web}/pull/{n}", "id": str(5_900_000_000 + n)}
 
     def _create_pull(self, a: dict[str, Any]) -> Any:
         n = self._fake.create_pull(
             str(a["head"]), str(a["base"]), str(a["title"]), str(a.get("body", ""))
         )
-        return {"number": n, "url": f"https://github.com/{self._fake.full_name}/pull/{n}"}
+        return self._pull_written(n)
 
     def _update_pull(self, a: dict[str, Any]) -> Any:
         n = int(a["pullNumber"])
@@ -690,7 +1290,7 @@ class FakeGitHubGateway:
         if "base" in fields:
             self._head_sha(str(fields["base"]))
         self._fake.edit_pull(n, **fields)
-        return self._fake.pull(n)
+        return self._pull_written(n)
 
     def _merge(self, a: dict[str, Any]) -> Any:
         n = int(a["pullNumber"])
@@ -700,5 +1300,8 @@ class FakeGitHubGateway:
             raise _Refused("404 Not Found") from None
         if pull["state"] != "open":
             raise _Refused("405 Pull Request is not mergeable")
+        expected = a.get("expectedHeadSha")
+        if expected is not None and expected != self._head_sha(str(pull["head"])):
+            raise _Refused("409 Head branch was modified. Review and try the merge again.")
         sha = self._fake.merge_pull(n, charged=True)
         return {"merged": True, "sha": sha, "message": "Pull Request successfully merged"}

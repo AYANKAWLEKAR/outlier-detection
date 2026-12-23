@@ -38,6 +38,60 @@ def test_pin_from_tools_keeps_flags_of_the_old_pin_and_records_definitions() -> 
     assert pin.tools["brand_new"].offered is False
 
 
+def test_pin_from_tools_keeps_our_classification_and_records_what_is_declared() -> None:
+    old = load_pin("github")
+    assert old.tools["push_files"].destructive and old.tools["push_files"].offered
+    served = [
+        Tool(
+            name="push_files",
+            description="Push files.",
+            input_schema={"type": "object"},
+            annotations=ToolAnnotations(read_only_hint=False),  # no destructive hint
+        ),
+        Tool(
+            name="list_branches",
+            description="List branches.",
+            input_schema={"type": "object"},
+            annotations=ToolAnnotations(read_only_hint=True),  # no idempotent hint
+        ),
+    ]
+    pin = probe_mod.pin_from_tools(old, served, probed_at="t")
+    push, branches = pin.tools["push_files"], pin.tools["list_branches"]
+    ours = old.tools["push_files"]
+    assert (push.read_only, push.destructive, push.idempotent, push.offered) == (
+        ours.read_only,
+        ours.destructive,
+        ours.idempotent,
+        ours.offered,
+    )
+    assert push.declared == {"read_only": False, "destructive": None, "idempotent": None}
+    assert branches.idempotent is True
+    assert branches.declared == {"read_only": True, "destructive": None, "idempotent": None}
+    # the served definition is recorded as served
+    assert push.definition == definition_of(served[0])
+    assert push.digest == tool_digest(served[0])
+
+
+def test_pin_from_tools_classifies_an_unknown_tool_not_declared_read_only_as_destructive() -> None:
+    def tool(name: str, ann: ToolAnnotations | None) -> Tool:
+        return Tool(name=name, description=name, input_schema={"type": "object"}, annotations=ann)
+
+    served = [
+        tool("new_write", ToolAnnotations(read_only_hint=False, destructive_hint=False)),
+        tool("new_silent", None),
+        tool("new_read", ToolAnnotations(read_only_hint=True, idempotent_hint=True)),
+    ]
+    pin = probe_mod.pin_from_tools(load_pin("fs"), served, probed_at="t")
+    w, s, r = (pin.tools[n] for n in ("new_write", "new_silent", "new_read"))
+    assert not (w.offered or s.offered or r.offered)
+    assert (w.read_only, w.destructive, w.idempotent) == (False, True, False)
+    assert w.declared == {"read_only": False, "destructive": False, "idempotent": None}
+    assert (s.read_only, s.destructive, s.idempotent) == (False, True, False)
+    assert s.declared == {"read_only": None, "destructive": None, "idempotent": None}
+    assert (r.read_only, r.destructive, r.idempotent) == (True, False, True)
+    assert r.declared == {"read_only": True, "destructive": None, "idempotent": True}
+
+
 def test_pin_from_tools_keeps_unoffered_flag() -> None:
     pin = probe_mod.pin_from_tools(load_pin("github"), _served("get_me"), probed_at="t")
     assert pin.tools["get_me"].offered is False
@@ -45,6 +99,8 @@ def test_pin_from_tools_keeps_unoffered_flag() -> None:
 
 def test_pin_roundtrips_through_json(tmp_path: Path) -> None:
     pin = probe_mod.pin_from_tools(load_pin("fs"), _served("read_text_file"), probed_at="t")
+    declared = pin.tools["read_text_file"].declared
+    assert declared is not None and declared["destructive"] is None  # unstated survives JSON
     path = tmp_path / "fs.json"
     probe_mod.write_pin(pin, path)
     assert Pin.model_validate(json.loads(path.read_text())) == pin

@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from mcp.types import CallToolResult, TextContent
+from mcp.types import CallToolResult, EmbeddedResource, TextContent, TextResourceContents
 
 from agentfw.tier2 import fs_surface
 from agentfw.tier2.fs_surface import (
@@ -16,6 +16,7 @@ from agentfw.tier2.fs_surface import (
     fs_connect,
     fs_server_params,
 )
+from agentfw.tier2.gateway import result_text
 from agentfw.tier2.pins import Pin, PinnedTool, load_pin
 
 
@@ -266,6 +267,38 @@ async def test_virtual_root_maps_arguments_to_the_real_root_and_results_back(
         {"path": real, "paths": [f"{real}/a"], "nested": {"p": f"{real}/ep1/work/b"}}
     ]
     assert _body(res) == f"{VIRTUAL_ROOT}/x and {VIRTUAL_ROOT}/y; {root}-sibling stays"
+
+
+class _Fixed:
+    def __init__(self, result: CallToolResult) -> None:
+        self.result = result
+
+    async def list_tools(self) -> Any:
+        raise NotImplementedError
+
+    async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> CallToolResult:
+        return self.result
+
+
+@pytest.mark.anyio
+async def test_virtual_root_maps_the_text_of_an_embedded_resource_too(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    real = os.path.realpath(root)
+    res = CallToolResult(
+        content=[
+            TextContent(type="text", text=f"read {real}/a.md"),
+            EmbeddedResource(
+                type="resource",
+                resource=TextResourceContents(uri=f"file://{real}/a.md", text=f"see {root}/b.md"),
+            ),
+        ],
+        is_error=False,
+    )
+    out = await VirtualRoot(_Fixed(res), root).call_tool("t", {})
+    shown = result_text(out)
+    assert shown == f"read {VIRTUAL_ROOT}/a.md\n[resource]\nsee {VIRTUAL_ROOT}/b.md"
+    assert real not in shown and str(root) not in shown
 
 
 @pytest.mark.anyio

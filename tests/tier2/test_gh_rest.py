@@ -11,6 +11,7 @@ import pytest
 from pydantic import SecretStr
 
 from agentfw.tier2.gh_rest import GitHubFault, GitHubRefusal, GitHubRest, WriteBudget
+from agentfw.tier2.gh_surface import RepoIdentity
 
 TOKEN = "github_pat_SECRETVALUE123"
 
@@ -166,6 +167,24 @@ def test_token_is_absent_from_errors_and_repr() -> None:
     assert TOKEN not in repr(ei2.value)
 
 
+@pytest.mark.parametrize("status", [502, 429, 422])
+def test_an_error_body_is_mapped_before_it_is_cut(status: int) -> None:
+    real = "octo-real/secret-box"
+    for before in range(200, 199 - len(real), -1):  # the real name straddles character 200
+        lead = "x" * (before - 1) + " "
+        body = f"{lead}{real} and more"
+
+        def h(r: httpx2.Request, text: str = body) -> httpx2.Response:
+            return httpx2.Response(status, text=text)
+
+        rest = make_rest(h)
+        rest.rewrite = RepoIdentity(real).to_virtual_text
+        with pytest.raises((GitHubFault, GitHubRefusal)) as caught:
+            rest.get("/x")
+        shown = str(caught.value).partition(f"/x: {lead}")[2]
+        assert shown == "helio/ops-desk and more"[: 200 - before]
+
+
 def test_requests_carry_auth_version_and_repo_url() -> None:
     seen: list[httpx2.Request] = []
 
@@ -306,3 +325,46 @@ def test_a_huge_pause_hint_is_capped_at_one_hour() -> None:
         with pytest.raises(GitHubFault):
             make_rest(h, b).get("/x")
         assert b.paused_until == pytest.approx(ft.t + 3600.0), headers
+
+
+def _timing_out(
+    times: int, error: type[httpx2.HTTPError] = httpx2.ReadTimeout
+) -> tuple[GitHubRest, list[str], list[float]]:
+    """A client whose first ``times`` requests raise ``error``; (rest, methods sent, sleeps)."""
+    sent: list[str] = []
+    sleeps: list[float] = []
+
+    def h(r: httpx2.Request) -> httpx2.Response:
+        sent.append(r.method)
+        if len(sent) <= times:
+            raise error("no answer")
+        return httpx2.Response(200, json=[{"n": 1}])
+
+    client = httpx2.Client(transport=httpx2.MockTransport(h))
+    budget = WriteBudget(min_spacing_s=0.0)
+    rest = GitHubRest("o/r", SecretStr(TOKEN), client=client, budget=budget, sleep=sleeps.append)
+    return rest, sent, sleeps
+
+
+def test_a_get_that_times_out_is_retried_once_after_two_seconds() -> None:
+    rest, sent, sleeps = _timing_out(1)
+    assert rest.get("/x") == [{"n": 1}]
+    assert sent == ["GET", "GET"] and sleeps == [2.0]
+    rest, sent, sleeps = _timing_out(1, httpx2.ConnectTimeout)
+    assert rest.paged("/x") == [{"n": 1}] and sleeps == [2.0]
+    rest, sent, sleeps = _timing_out(5)
+    with pytest.raises(GitHubFault, match="ReadTimeout"):
+        rest.get("/x")
+    assert sent == ["GET", "GET"] and sleeps == [2.0]
+
+
+def test_writes_and_other_network_errors_are_never_retried() -> None:
+    for method in ("POST", "PUT", "PATCH", "DELETE"):
+        rest, sent, sleeps = _timing_out(1)
+        with pytest.raises(GitHubFault, match="ReadTimeout"):
+            rest.write(method, "/x", {})
+        assert sent == [method] and sleeps == []
+    rest, sent, sleeps = _timing_out(1, httpx2.ConnectError)
+    with pytest.raises(GitHubFault, match="ConnectError"):
+        rest.get("/x")
+    assert sent == ["GET"] and sleeps == []

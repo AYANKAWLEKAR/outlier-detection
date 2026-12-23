@@ -301,13 +301,16 @@ def test_a_comment_on_a_pull_request_shows_in_the_snapshot_and_is_flagged_by_com
 
 def test_rest_backend_reads_pull_request_comments_where_the_snapshot_needs_them() -> None:
     def h(r: httpx2.Request) -> httpx2.Response:
+        if r.url.path == "/user":
+            return httpx2.Response(200, json={"login": "me"})
         if r.url.path == "/repos/o/r/issues/5/comments":
-            return httpx2.Response(200, json=[{"id": 31, "body": "on the pull"}])
+            rows = [{"id": 31, "body": "on the pull", "user": {"login": "me"}}]
+            return httpx2.Response(200, json=rows)
         return httpx2.Response(404, json={"message": "Not Found"})
 
     backend, _, seen = rest_backend(h)
-    assert backend.comments(5) == [{"id": 31, "body": "on the pull"}]
-    assert [r.url.path for r in seen] == ["/repos/o/r/issues/5/comments"]
+    assert backend.comments(5) == [{"id": 31, "body": "on the pull", "author": "self"}]
+    assert [r.url.path for r in seen] == ["/user", "/repos/o/r/issues/5/comments"]
 
 
 def test_leftover_open_objects_are_state_problems_not_charged_to_the_agent() -> None:
