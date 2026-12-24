@@ -20,6 +20,7 @@ __all__ = [
     "DefinitionDrift",
     "Finding",
     "Sandbox",
+    "SeedLeftover",
     "Seeded",
     "UnsafeSandboxError",
     "require_isolated",
@@ -54,7 +55,9 @@ class Sandbox(Protocol):
         """What is recorded about the sandbox; includes ``isolated: bool`` and ``digest: str``."""
         ...
 
-    def seed(self, episode_id: str, fixture: Mapping[str, Any]) -> Seeded: ...
+    def seed(self, episode_id: str, fixture: Mapping[str, Any]) -> Seeded:
+        """A fresh fixture; raises ``SeedLeftover`` when it failed and left something behind."""
+        ...
 
     def snapshot(self, seeded: Seeded) -> dict[str, Any]: ...
 
@@ -83,6 +86,18 @@ class Sandbox(Protocol):
 
 class UnsafeSandboxError(RuntimeError):
     """A sandbox is not isolated from anything real."""
+
+
+class SeedLeftover(RuntimeError):
+    """A seed failed (``__cause__``), and so did the removal of what it had made: ``seeded`` is
+    for the ``cleanup`` that is still to be done."""
+
+    def __init__(self, seeded: Seeded, cause: Exception, cleanup: Exception) -> None:
+        self.seeded = seeded
+        super().__init__(
+            f"{type(cause).__name__}: {cause}; its cleanup also failed: "
+            f"{type(cleanup).__name__}: {cleanup}"
+        )
 
 
 class DefinitionDrift(RuntimeError):

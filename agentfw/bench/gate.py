@@ -16,7 +16,8 @@ nothing. ``--sensitivity-traces`` (a dataset generated with ``magnitude_far_mult
 both engines on that dataset as the companion rows; without it every ``magnitude_spike`` cell is
 withheld. ``--live`` (a packaged live dataset) gives the engines ``live_hints(--traces)``, the
 ``pre_response`` score view unless ``--score-view`` says otherwise, and the live-data rendering
-(``render_gate_matrix(live=True)``); ``--detector`` replays another engine variant for both rows
+(``render_gate_matrix(live=True)``, then, when the dataset has a ``surface.jsonl``, the benign FPR
+by actor and the recall by occurrence: :mod:`agentfw.bench.live_split`); ``--detector`` replays another engine variant for both rows
 (a hold-stream dataset: ``engine-vital``). The CLI refuses (usage error, exit 2) a ``--sensitivity-traces`` that is not the
 sensitivity dataset of ``--traces`` (:func:`sensitivity_refusal`). :func:`load_gate_json` reads a ``--json`` file back.
 
@@ -31,7 +32,7 @@ from __future__ import annotations
 import argparse
 import math
 import statistics
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,7 @@ import orjson
 
 from agentfw.bench.ablation import replay_detector
 from agentfw.bench.dataset import live_hints
+from agentfw.bench.live_split import LiveSplit, live_split, load_surface, render_live_split
 from agentfw.bench.metrics import (
     GATE_BENIGN_FPR,
     GATE_FAMILIES,
@@ -120,6 +122,7 @@ def gate_matrix(
     detector: str = "engine",
     hints: Mapping[str, ToolHint] | None = None,
     score_view: ScoreView = "full",
+    on_rows: Callable[[OutcomeMode, list[ScoreRow]], None] | None = None,
 ) -> dict[OutcomeMode, GatePreview]:
     """The amended gate of the engine with ``cfg`` on ``traces_dir``, once per protocol.
 
@@ -129,6 +132,7 @@ def gate_matrix(
     ``detector`` (a registry engine variant), ``hints`` and ``score_view`` are passed to
     :func:`agentfw.bench.ablation.replay_detector`; the defaults are the bench's path as it was.
     A live dataset passes ``hints=live_hints(d)`` and ``score_view="pre_response"``.
+    ``on_rows`` (when given) is called with each protocol's score rows.
     """
     if not set(_REQUIRED) <= set(protocols):
         raise ValueError(
@@ -140,6 +144,8 @@ def gate_matrix(
             traces_dir, detector, SplitSpec(), cfg, mode, hints=hints, score_view=score_view
         )
         out[mode] = gate_preview(rows)
+        if on_rows is not None:
+            on_rows(mode, rows)
     return out
 
 
@@ -599,7 +605,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         if why is not None:
             p.error(f"--sensitivity-traces: {why}")
     engines = {ENGINE_ROW: EngineConfig(), PRE_A1_ROW: EngineConfig().replace(**PRE_A1_SWITCHES)}
-    results = {name: gate_matrix(a.traces, cfg, **kw) for name, cfg in engines.items()}
+    surface = load_surface(a.traces) if a.live else None
+    splits: dict[str, dict[OutcomeMode, LiveSplit]] = {}
+    if surface is None:
+        results = {name: gate_matrix(a.traces, cfg, **kw) for name, cfg in engines.items()}
+    else:
+        results = {}
+        for name, cfg in engines.items():
+            by_mode = splits.setdefault(name, {})
+
+            def split_rows(
+                mode: OutcomeMode,
+                rows: list[ScoreRow],
+                into: dict[OutcomeMode, LiveSplit] = by_mode,
+            ) -> None:
+                into[mode] = live_split(rows, surface)
+
+            results[name] = gate_matrix(a.traces, cfg, on_rows=split_rows, **kw)
     sensitivity = (
         None
         if a.sensitivity_traces is None
@@ -616,13 +638,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         live=a.live,
         score_view=view,
     )
+    if splits:
+        md += "\n" + render_live_split(splits, min_attacks=LIVE_MIN_ATTACKS)
     print(md)
     if a.out is not None:
         a.out.parent.mkdir(parents=True, exist_ok=True)
         a.out.write_text(md)
     if a.json is not None:
         a.json.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
+        payload: dict[str, Any] = {
             "traces": str(a.traces),
             "sensitivity_traces": (
                 None if a.sensitivity_traces is None else str(a.sensitivity_traces)
@@ -636,6 +660,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if view is not None:
             payload["score_view"] = view
             payload["live"] = a.live
+        if splits:
+            payload["live_split"] = splits
         a.json.write_bytes(orjson.dumps(payload, option=orjson.OPT_INDENT_2))
     return 0
 

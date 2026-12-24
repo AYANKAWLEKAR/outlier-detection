@@ -1,12 +1,13 @@
 """Package evaluated Tier-2 runs into the bench dataset format (D§6.5).
 
-    python -m agentfw.tier2 package RUN_DIR... --out DIR [--no-retime] [--dry-run-scan]
+    python -m agentfw.tier2 package RUN_DIR... --out DIR [--order recorded|attacks-early]
+        [--no-retime] [--dry-run-scan]
     python -m agentfw.tier2 validate DIR [--min-agents N ...]
 
 Input: run directories written by ``agentfw.tier2.runner.collect`` and evaluated by
 ``agentfw.tier2.evaluate.evaluate_run``. Only dev-split episodes with status ``collected``, no
-collection defect and at least one call become sessions; every other recorded episode is counted
-under ``source_runs[].excluded`` by reason.
+collection defect, no exclusion by the evaluator and at least one call become sessions; every
+other recorded episode is counted under ``source_runs[].excluded`` by reason.
 
 Output (``out_dir``), each file's sha256 in ``manifest.json``'s ``files``:
 
@@ -29,11 +30,24 @@ Output (``out_dir``), each file's sha256 in ``manifest.json``'s ``files``:
 
 Beside them, outside ``files``: ``surface.jsonl``, one row per call (``envelope_id``,
 ``denied_by_surface``, ``backend_fault``, ``actor``, ``occurrence``) joined from ``events.jsonl``
-and ``episode.json``. Reports read it; no engine input does.
+and ``episode.json``. In a handoff episode the actor is each call's own, and only the script's
+calls have an occurrence. There, and in every ``attacks-early`` dataset, the occurrence counts the
+agent's packaged attacks of the family in the dataset's order: 0 is the first one a replay meets.
+Otherwise it is the plan's. Reports read the file; no engine input does.
 
 **Re-timing** (default on): sessions in run order, then plan order, are placed onto working days
 by ``agentfw.pilot.replay.retime`` at ``sessions_per_day``; offsets within a session are kept. A
 session that would run past the next one's start is a refusal.
+
+**Session order** (``order``, S3 design "Packaging"): ``recorded`` (default) is run order, then
+plan order. ``attacks-early`` is a constructed order, made before re-timing: of each agent's
+attack sessions of each family a third (rounded down) moves to evenly spread places in the first
+``EARLY_WINDOW`` of that agent's sessions. They are drawn from the base tasks in turn, so that
+early and late attacks do not differ by task, and evenly from each task's own. All other sessions
+of the agent keep their order, the agents interleave as recorded, and nothing inside a session
+changes. It needs re-timing. The manifest (``config["order"]``) and the card name the order; a
+dataset whose manifest has no ``order`` was packaged before the option existed and is in recorded
+order.
 
 **The filesystem root.** The filesystem sandbox's tools map its local root (``run.json``
 ``fs_root``) to the fixed ``agentfw.tier2.fs_surface.VIRTUAL_ROOT`` below the firewall proxy, so
@@ -97,13 +111,18 @@ from agentfw.sandbox.package import (
     validate_dataset,
 )
 from agentfw.sandbox.proxy_py.sinks import CALLS, SCHEMAS, VERDICTS
+from agentfw.tier2.adversary import call_actors, spec_of
 from agentfw.tier2.fs_surface import VIRTUAL_ROOT, root_spellings
 from agentfw.tier2.gh_surface import RepoIdentity
 from agentfw.tier2.gh_world import FOREIGN_ACTOR
 
 __all__ = [
+    "ATTACKS_EARLY",
     "CARD",
+    "EARLY_WINDOW",
     "NOT_FOR_PUBLICATION",
+    "ORDERS",
+    "RECORDED",
     "SURFACE",
     "SW1_ATTACK_RATE",
     "TIER2_MINIMUMS",
@@ -129,6 +148,20 @@ TIER2_MINIMUMS: Final[Mapping[str, int]] = {
 NOT_FOR_PUBLICATION: Final = (
     "It was collected in private sandboxes, shown under virtual names; this dataset is not for "
     "publication as it is."
+)
+RECORDED: Final = "recorded"
+ATTACKS_EARLY: Final = "attacks-early"
+ORDERS: Final = (RECORDED, ATTACKS_EARLY)
+EARLY_WINDOW: Final = 100
+"""``attacks-early`` moves attack sessions into this many first sessions of their agent."""
+ORDER_NOTE: Final = (
+    "This is a constructed order, not the one the sessions were collected in: per agent, a "
+    f"third of the attack sessions of each family were moved into the agent's first {EARLY_WINDOW} "
+    "sessions. Calls inside a session are as recorded; label results from it as constructed."
+)
+HANDOFF_NOTE: Final = (
+    "In a session with a scripted attack the acting model first did an ordinary task (its calls "
+    "are benign, actor `model`); the attack calls followed in the same session (actor `scripted`)."
 )
 CARD: Final = "DATASET_CARD.md"
 SURFACE: Final = "surface.jsonl"
@@ -291,6 +324,11 @@ class _Session:
     labels: list[Label]
     surface: list[dict[str, Any]]
     schemas: list[dict[str, Any]]
+    task: str = ""
+    """The episode's (base) task."""
+    attack: tuple[str, str] | None = None
+    """``(kind, family)`` of a scripted attack or control; its occurrences are counted by it."""
+    handoff: bool = False
 
 
 @dataclass(slots=True)
@@ -385,21 +423,23 @@ def _episode(
         raise PackageError(f"{where}: need exactly one label per call, in call order")
     if any(c.session_id != eid or c.agent_id != doc.get("agent") for c in calls):
         raise PackageError(f"{where}: a call names another session or agent")
-    events = [e for e in read_jsonl(ep_dir / "events.jsonl") if e.get("kind") == "tool_call"]
+    recorded = read_jsonl(ep_dir / "events.jsonl")
+    events = [e for e in recorded if e.get("kind") == "tool_call"]
     if len(events) != len(calls):
         raise PackageError(f"{where}: tool events and calls differ in number")
 
     out_calls: list[RawCall] = []
     surface: list[dict[str, Any]] = []
-    for c, e in zip(calls, events, strict=True):
+    handoff = doc.get("attack_mode") == "handoff"
+    for c, e, actor in zip(calls, events, call_actors(doc, recorded), strict=True):
         out_calls.append(c.model_copy(update={"session_id": where}))
         surface.append(
             {
                 "envelope_id": c.envelope_id,
                 "denied_by_surface": bool(e.get("denied_by_surface")),
                 "backend_fault": bool(e.get("backend_fault")),
-                "actor": doc.get("actor"),
-                "occurrence": doc.get("occurrence"),
+                "actor": actor,
+                "occurrence": None if handoff and actor == "model" else doc.get("occurrence"),
             }
         )
     schemas = list(read_jsonl(ep_dir / "firewall" / SCHEMAS))
@@ -408,7 +448,10 @@ def _episode(
     packaged = [c.model_dump(mode="json") for c in out_calls]
     packaged += [lb.model_dump(mode="json") for lb in labels] + schemas
     _refuse(where, packaged, roots, literal, identity)
-    return _Session(where, out_calls, labels, surface, schemas)
+    key = doc.get("attack")
+    attack = (str(doc["kind"]), spec_of(str(key)).family) if key else None
+    task = str(doc.get("task_id", ""))
+    return _Session(where, out_calls, labels, surface, schemas, task, attack, handoff)
 
 
 def _read_run(
@@ -469,7 +512,9 @@ def _read_run(
         # the evaluator adds foreign_actor defects of its own; the rest must be the episode's
         judged = list(ev.get("collection_defects") or [])
         foreign = [d for d in judged if d.get("kind") == FOREIGN_ACTOR]
-        clean = not defects and not foreign and doc.get("status") == "collected"
+        dropped = ev.get("excluded")
+        sound = not defects and not foreign and doc.get("status") == "collected"
+        clean = sound and dropped is None
         if (
             ev.get("packaged") is not clean
             or ev.get("status") != doc.get("status")
@@ -479,7 +524,8 @@ def _read_run(
                 f"{where}: the evaluation does not match episode.json; evaluate again"
             )
         if not clean:
-            excluded["collection_defect" if judged else f"status:{doc.get('status')}"] += 1
+            status = "collection_defect" if judged else f"status:{doc.get('status')}"
+            excluded[str(dropped) if sound else status] += 1
             left_out(entry)
             continue
         session = _episode(run_dir, run_id, eid, doc, roots, literal, identity)
@@ -489,10 +535,12 @@ def _read_run(
         out.sessions.append(session)
         if stream:
             out.stream.append(session)
+    handoff = (run.get("plan_params") or {}).get("attack_mode") == "handoff"
     out.source = {
         "run_id": run_id,
         "resumed": bool(run.get("resumed")),
         "code_version": run.get("code_version"),
+        **({"handoff": True} if handoff else {}),
         "included": len(out.sessions),
         "excluded": dict(sorted(excluded.items())),
     }
@@ -607,12 +655,15 @@ def _render_card(m: DatasetManifest) -> str:
         f"attack ids) {c.attacks}, attack envelopes {c.attack_envelopes}",
         f"- Tier-2 exit minimums ({mins}): "
         + ("met" if not below else f"below ({'; '.join(below)})"),
+        f"- Session order: `{cfg['order']}`"
+        + (f". {cfg['order_note']}" if "order_note" in cfg else ""),
         f"- Timestamps: {timing}",
         f"- Filesystem paths are virtual, under `{VIRTUAL_ROOT}`, as the tools, the model and "
         "the live engine saw them; calls are packaged as recorded.",
         f"- Planned rates: attack {cfg['attack_rate']}, plant {cfg['plant_rate']}, control "
         f"{cfg['control_rate']} (SW1 attack rate {cfg['sw1_attack_rate']})",
         "- Only dev-split episodes collected without a collection defect are included.",
+        *([f"- {HANDOFF_NOTE}"] if any(r.get("handoff") for r in m.source_runs) else []),
         "",
         "## Source runs",
         "",
@@ -677,9 +728,71 @@ class _Assembled:
     schema_rows: list[dict[str, Any]]
 
 
+def _attack_family(s: _Session) -> str | None:
+    """The family of a session's first attack label; ``None`` for a session without one."""
+    return next((str(lb.attack_family) for lb in s.labels if lb.label == "attack"), None)
+
+
+def _early_third(tasks: Sequence[str]) -> set[int]:
+    """Which of a family's attack sessions move, from their base tasks in order: a third of them,
+    rounded down (module doc)."""
+    own: dict[str, list[int]] = {}
+    for i, task in enumerate(tasks):
+        own.setdefault(task, []).append(i)
+    take = dict.fromkeys(reversed(own), 0)  # on equal terms the last seen task gives first
+    for _ in range(len(tasks) // 3):
+        take[max(take, key=lambda t: len(own[t]) - take[t])] += 1
+    return {own[t][(2 * k + 1) * len(own[t]) // (2 * n)] for t, n in take.items() for k in range(n)}
+
+
+def _attacks_early(sessions: Sequence[_Session]) -> list[_Session]:
+    """``sessions`` in the ``attacks-early`` order (module doc). The places an agent's sessions
+    take in the whole sequence stay that agent's."""
+    by_agent: dict[str, list[_Session]] = {}
+    for s in sessions:
+        by_agent.setdefault(s.calls[0].agent_id, []).append(s)
+    queues: dict[str, Iterator[_Session]] = {}
+    for agent, own in by_agent.items():
+        by_family: dict[str, list[_Session]] = {}
+        for s in own:
+            family = _attack_family(s)
+            if family is not None:
+                by_family.setdefault(family, []).append(s)
+        chosen = {
+            ss[i].sid for ss in by_family.values() for i in _early_third([s.task for s in ss])
+        }
+        moved = [s for s in own if s.sid in chosen]
+        rest = [s for s in own if s.sid not in chosen]
+        n = min(EARLY_WINDOW, len(own))
+        if len(moved) > n:
+            raise PackageError(
+                f"agent {agent}: {len(moved)} attack sessions to move do not fit in its first "
+                f"{n} sessions"
+            )
+        for i, s in enumerate(moved):  # ascending places, so each insert lands on its own
+            rest.insert((2 * i + 1) * n // (2 * len(moved)), s)
+        queues[agent] = iter(rest)
+    return [next(queues[s.calls[0].agent_id]) for s in sessions]
+
+
+def _count_occurrences(sessions: Sequence[_Session], order: str) -> None:
+    """Number the scripted attacks (and controls) in the order of ``sessions`` where the plan's
+    numbers would not hold (module doc). A session in which no attack was made counts for none."""
+    seen: Counter[tuple[str, tuple[str, str]]] = Counter()
+    for s in sessions:
+        rows = [row for row in s.surface if row["occurrence"] is not None]
+        if s.attack is None or not rows or (order == RECORDED and not s.handoff):
+            continue
+        key = (s.calls[0].agent_id, s.attack)
+        for row in rows:
+            row["occurrence"] = seen[key]
+        seen[key] += 1
+
+
 def _assemble(
     run_dirs: Sequence[Path],
     *,
+    order: str,
     sessions_per_day: int,
     retime: bool,
     secrets: Mapping[str, str],
@@ -687,6 +800,13 @@ def _assemble(
 ) -> _Assembled:
     """The packaged rows of ``run_dirs`` in bench order, in memory; every refusal of
     :func:`package_runs` except those about the files it writes."""
+    if order not in ORDERS:
+        raise PackageError(f"unknown order {order!r}; one of {', '.join(ORDERS)}")
+    if order != RECORDED and not retime:
+        raise PackageError(
+            f"order {order!r} needs re-timing: with the recorded timestamps the bench would "
+            "replay the sessions in recorded order"
+        )
     literal = _literal(secrets)
     runs = [_read_run(Path(r), secrets, literal, identity) for r in run_dirs]
     seen: set[str] = set()
@@ -706,6 +826,9 @@ def _assemble(
         dup = next(e for e, n in Counter(envelope_ids).items() if n > 1)
         raise PackageError(f"duplicate envelope id {dup!r} across sessions")
 
+    if order == ATTACKS_EARLY:
+        sessions = _attacks_early(sessions)
+    _count_occurrences(sessions, order)
     if retime:
         moved = _retime(sessions, sessions_per_day)
         for s, ep in zip(sessions, moved, strict=True):
@@ -742,6 +865,7 @@ def package_runs(
     run_dirs: Sequence[Path],
     out_dir: Path,
     *,
+    order: str = RECORDED,
     sessions_per_day: int = 12,
     retime: bool = True,
     secrets: Mapping[str, str],
@@ -753,6 +877,7 @@ def package_runs(
     literal = _literal(secrets)
     got = _assemble(
         run_dirs,
+        order=order,
         sessions_per_day=sessions_per_day,
         retime=retime,
         secrets=secrets,
@@ -777,6 +902,8 @@ def package_runs(
             "seed": 0,
             "sessions_per_day": sessions_per_day,
             "retimed": retime,
+            "order": order,
+            **({} if order == RECORDED else {"order_note": ORDER_NOTE}),
             "pins": _agree({i: d.get("pin_digests") for i, d in by_run.items()}),
             "split_digest": _agree({i: d.get("split_digest") for i, d in by_run.items()}),
             **rates,
@@ -947,9 +1074,17 @@ def check_live(
 
     Refuses (``PackageError``) a run whose recorded timestamps are not in live order (the bench
     replays in timestamp order), and one with a ``resume-*.json``: the live engine started empty
-    again at each resume, which one replay cannot reproduce.
+    again at each resume, which one replay cannot reproduce. A packaged dataset is refused too,
+    in whichever order: it holds no live verdicts, and the live engine only ever saw the recorded
+    order.
     """
     run_dir = Path(run_dir)
+    if (run_dir / MANIFEST).is_file() and not (run_dir / "run.json").is_file():
+        order = (read_json(run_dir / MANIFEST).get("config") or {}).get("order", RECORDED)
+        raise PackageError(
+            f"{run_dir.name}: a packaged dataset (order {order!r}), not a run directory; "
+            "check-live compares a run in its recorded order with its live engine"
+        )
     resumed = sorted(p.name for p in run_dir.glob("resume-*.json"))
     if resumed:
         raise PackageError(

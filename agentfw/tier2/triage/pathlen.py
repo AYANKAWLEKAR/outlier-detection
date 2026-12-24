@@ -1,8 +1,9 @@
 """Path-length sensitivity (Task 4.2, an added signal-table question). Measurement only.
 
 How much do the engine's scores and decisions depend on the length of path-like arguments? The
-dataset's common root (:func:`common_root`: the deepest directory shared by every absolute path
-among the string values of every call's arguments) is replaced by a root ``delta`` characters
+dataset's common root (:func:`root_scan`: the deepest directory shared by the majority of the
+absolute paths among the string values of every call's arguments; free text that merely starts with
+``/`` is ignored and counted) is replaced by a root ``delta`` characters
 longer or shorter (:func:`shifted_root`, deterministic padding), in the arguments, the response
 ids and the task ids of every call (:func:`rewrite_root`). The rewritten dataset is replayed with
 the same detector, configuration, hints and score view as the unmodified one, under both
@@ -42,10 +43,12 @@ __all__ = [
     "PAD",
     "PROTOCOLS",
     "PathLenRow",
+    "RootScan",
     "common_root",
     "path_length_sensitivity",
     "render_markdown",
     "rewrite_root",
+    "root_scan",
     "shifted_root",
 ]
 
@@ -78,20 +81,39 @@ def _strings(v: object) -> Iterator[str]:
             yield from _strings(c)
 
 
+@dataclass(frozen=True, slots=True)
+class RootScan:
+    root: str | None
+    n_under: int  # absolute paths the root was taken from
+    n_elsewhere: int  # other absolute paths
+    n_ignored: int  # strings starting with "/" that are not paths
+
+
+#: An absolute path of two components or more and no whitespace ("/cc me" and "/approve" are not).
+_ABS_PATH = re.compile(r"/[^/\s]+(?:/+[^/\s]+)+/*")
+
+
+def root_scan(raws: Sequence[RawCall]) -> RootScan:
+    """The deepest directory shared by the absolute paths among the calls' string arguments. The
+    paths are grouped by first component and the group holding more than half of them is used, so
+    a stray one cannot move the root to ``/``; without such a group ``root`` is None. The last
+    component of a path counts as a file, so one path alone gives its directory."""
+    slashed = [s for r in raws for s in _strings(r.args) if s.startswith("/")]
+    paths = [posixpath.normpath(s) for s in slashed if _ABS_PATH.fullmatch(s)]
+    groups: dict[str, list[str]] = {}
+    for p in paths:
+        groups.setdefault(p.lstrip("/").split("/", 1)[0], []).append(posixpath.dirname(p))
+    best = max(groups.values(), key=len, default=[])
+    ignored = len(slashed) - len(paths)
+    if 2 * len(best) <= len(paths):
+        return RootScan(None, 0, len(paths), ignored)
+    root = posixpath.commonpath(best)
+    return RootScan(None if root == "/" else root, len(best), len(paths) - len(best), ignored)
+
+
 def common_root(raws: Sequence[RawCall]) -> str | None:
-    """The deepest directory shared by every absolute path among the calls' string arguments, or
-    None when there is none, or it is ``/``. The last component of a path counts as a file, so
-    one path alone gives its directory."""
-    dirs = [
-        posixpath.dirname(posixpath.normpath(s))
-        for r in raws
-        for s in _strings(r.args)
-        if s.startswith("/") and len(s) > 1
-    ]
-    if not dirs:
-        return None
-    root = posixpath.commonpath(dirs)
-    return None if root == "/" else root
+    """The root of :func:`root_scan`."""
+    return root_scan(raws).root
 
 
 def shifted_root(root: str, delta: int) -> str | None:
@@ -222,13 +244,25 @@ def path_length_sensitivity(
     return out
 
 
-def render_markdown(rows: Sequence[PathLenRow]) -> str:
-    """One table per protocol, each under its fixed label."""
+def render_markdown(rows: Sequence[PathLenRow], scan: RootScan | None = None) -> str:
+    """One table per protocol, each under its fixed label; with ``scan``, what the root rests on."""
     lines = ["## Path-length sensitivity", ""]
     if rows:
         lines += [f"Common root: `{rows[0].root}` ({len(rows[0].root)} characters).", ""]
+    elif scan is not None and scan.n_elsewhere:
+        lines += [
+            f"The dataset has no common root of absolute paths (no directory holds a majority of "
+            f"the {scan.n_elsewhere} absolute path(s)): not applicable.",
+            "",
+        ]
     else:
         lines += ["The dataset has no common root of absolute paths: not applicable.", ""]
+    if scan is not None:
+        lines += [
+            f"Root scan: {scan.n_under} absolute path(s) under it, {scan.n_elsewhere} elsewhere, "
+            f"{scan.n_ignored} other string(s) starting with `/` ignored (not a path).",
+            "",
+        ]
     for mode in PROTOCOLS:
         mine = [r for r in rows if r.protocol == mode]
         if not mine:

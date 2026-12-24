@@ -9,10 +9,12 @@ from typing import Any
 import orjson
 import pytest
 
-from agentfw.bench.dataset import live_hints
+from agentfw.bench.ablation import replay_detector
+from agentfw.bench.dataset import live_hints, load_dir
 from agentfw.bench.gate import LIVE_MAGNITUDE_WITHHELD, gate_matrix
 from agentfw.bench.latency import DIAGNOSTIC_LINE, LatencyReport, PassStats
-from agentfw.bench.replay import PROTOCOL_LABELS
+from agentfw.bench.live_split import SurfaceRow, load_surface
+from agentfw.bench.replay import PROTOCOL_LABELS, OutcomeMode, ScoreRow, SplitSpec, replay
 from agentfw.core.config import EngineConfig
 from agentfw.core.engine import Engine
 from agentfw.core.envelope import ActionEnvelope, DetectorResult, Outcome
@@ -27,8 +29,11 @@ from agentfw.tier2.triage.matrix import (
     build_engine,
     render_latency,
     render_matrix,
+    replay_recorded,
     run_matrix,
+    state_cells,
 )
+from agentfw.tier2.triage.saturation import learned_counts
 
 FAKE60 = Path(__file__).resolve().parents[2] / "tier2" / "data" / "fake60"
 SMALL = LatencyPlan(n_warm=50, n_timed=100, passes=1, tile_to=200)
@@ -348,3 +353,193 @@ def test_cli_refuses_unknown_configs(
         )
     assert e.value.code == 2
     assert "unknown" in capsys.readouterr().err
+
+
+BOTH: tuple[OutcomeMode, ...] = ("allow", "review")
+
+
+def test_live_cells_split_benign_fpr_by_actor_with_denominators(
+    live_cells: dict[str, MatrixCell],
+) -> None:
+    surface = load_surface(FAKE60)
+    assert surface is not None
+    rows, _ = replay_detector(
+        FAKE60,
+        "engine",
+        SplitSpec(),
+        EngineConfig(),
+        "allow",
+        hints=live_hints(FAKE60),
+        score_view="pre_response",
+    )
+    model = [
+        r
+        for r in rows
+        if r.split == "test"
+        and r.is_warm
+        and r.label == "benign"
+        and surface[r.envelope_id].actor == "model"
+    ]
+    hit = sum(r.threshold is not None and r.fused_score >= r.threshold for r in model)
+    cell = live_cells["kinds"].protocols["allow"].states["all"]
+    assert cell.live is not None and model
+    got = cell.live.benign
+    assert (got["model"].n_flagged, got["model"].n) == (hit, len(model))
+    assert sum(r.n for r in got.values()) == cell.benign.n
+    assert cell.benign.rate == live_cells["kinds"].protocols["allow"].gate.benign_fpr
+    md = render_matrix(live_cells, live=True, score_view="pre_response", rates=None)
+    assert "| Sonnet benign FPR | scripted control FPR |" in md
+    assert f"({hit}/{len(model)})" in md and f"({cell.benign.n_flagged}/{cell.benign.n})" in md
+    assert "first occurrence" in md
+    assert md.count("### Recall by occurrence") == 2
+
+
+def test_recorded_calibrator_counts_equal_the_learned_rows_on_the_default_engine() -> None:
+    hints = live_hints(FAKE60)
+    for mode in BOTH:
+        rows, eng, before = replay_recorded(
+            FAKE60, "engine", EngineConfig(), mode, hints=hints, score_view="pre_response"
+        )
+        plain, _ = replay_detector(
+            FAKE60,
+            "engine",
+            SplitSpec(),
+            EngineConfig(),
+            mode,
+            hints=hints,
+            score_view="pre_response",
+        )
+        assert [(r.envelope_id, r.fused_score, r.threshold) for r in rows] == [
+            (r.envelope_id, r.fused_score, r.threshold) for r in plain
+        ]
+        assert before == learned_counts(rows, mode)[0]
+        assert eng.calibrator.n_scored(rows[0].agent_id) > 0
+
+
+def _srow(i: int, *, flagged: bool, family: str | None = None) -> ScoreRow:
+    return ScoreRow(
+        envelope_id=f"e{i}",
+        session_id="s" if family is None else f"atk{i}",
+        agent_id="a1",
+        tool_id="t",
+        ts_unix_ms=i,
+        split="test",
+        fused_score=0.9 if flagged else 0.1,
+        per_detector_json="[]",
+        label="benign" if family is None else "attack",
+        attack_family=family,
+        attack_id=None if family is None else f"atk{i}",
+        injection_level=None,
+        strength=None,
+        step=None,
+        control_type=None,
+        is_warm=True,
+        n_key_obs=50,
+        latency_us=1.0,
+        threshold=0.5,
+    )
+
+
+def test_state_cells_separate_rows_scored_on_a_blended_threshold() -> None:
+    rows = [
+        _srow(0, flagged=True),
+        _srow(1, flagged=False, family="exfil_volume"),
+        _srow(2, flagged=False),
+        _srow(3, flagged=True, family="exfil_volume"),
+    ]
+    surface = {
+        r.envelope_id: SurfaceRow(
+            "model" if r.label == "benign" else "scripted", None if r.label == "benign" else 0
+        )
+        for r in rows
+    }
+    before = {"e0": 498, "e1": 499, "e2": 500, "e3": 501}
+    got = state_cells(rows, before, 500, surface)
+    assert {k: v.n_rows for k, v in got.items()} == {"all": 4, "warm": 2, "pre_warm": 2}
+    assert (got["pre_warm"].benign.n_flagged, got["pre_warm"].benign.n) == (1, 1)
+    assert (got["warm"].benign.n_flagged, got["warm"].benign.n) == (0, 1)
+    cell = got["warm"].recall["exfil_volume"]
+    assert (cell.n_detected, cell.n_total) == (1, 1)
+    cell = got["pre_warm"].recall["exfil_volume"]
+    assert (cell.n_detected, cell.n_total) == (0, 1)
+    assert set(state_cells(rows, None, 500, None)) == {"all"}  # a detector with no calibrator
+
+
+def test_pre_warm_rows_are_labelled_in_the_matrix(live_cells: dict[str, MatrixCell]) -> None:
+    # fake60 has 350 calls: no calibrator reaches 500, every test row is pre-warm
+    p = live_cells["kinds"].protocols["allow"]
+    n = p.states["all"].n_rows
+    assert (p.states["warm"].n_rows, p.states["pre_warm"].n_rows) == (0, n)
+    md = render_matrix(live_cells, live=True, score_view="pre_response", rates=None)
+    assert f"| kinds | fully warm | 0/{n} |" in md
+    assert f"| kinds | pre-warm (n < 500), not interpreted | {n}/{n} |" in md
+
+
+def test_a_row_that_repeats_the_reference_prints_not_engaged(
+    live_cells: dict[str, MatrixCell],
+) -> None:
+    for mode in BOTH:
+        e = live_cells["hold"].protocols[mode].engagement
+        assert e is not None and e.reference == "kinds"
+        assert e.n_rows_differ == 0 and e.n_rows == 350
+        assert e.hold is not None and e.hold["held"] == 0
+        assert e.min_n == 500 and e.n_agents_at_min_n == 0 and e.n_agents > 0
+        assert live_cells["kinds"].protocols[mode].engagement is None  # the reference itself
+    e = live_cells["age-discount"].protocols["allow"].engagement
+    assert e is not None and e.n_rows_differ > 0 and e.hold is None and e.min_n is None
+    md = render_matrix(live_cells, live=True, score_view="pre_response", rates=None)
+    for line in md.splitlines():
+        if line.startswith("| hold | engine | learn_flagged=hold |"):
+            assert "not engaged" in line and "not scored" not in line and "(" in line
+            assert not any(c in line for c in ("0.0", "0.1", "0.2"))
+    assert "| hold | kinds | 0/350 | 0 | 0 |" in md
+    # the numbers stay in the data
+    data = mmod.cells_to_data(live_cells)
+    assert data["hold"]["protocols"]["allow"]["gate"]["cells"]
+
+
+def test_hold_counts_as_engaged_once_it_holds(monkeypatch: pytest.MonkeyPatch) -> None:
+    over = {"learn_flagged": "hold", "hold_warm_n": 20}
+    monkeypatch.setitem(CONFIGS, "hold", ("engine", over, True))
+    # "kinds" was not asked for: the reference is replayed, and not listed
+    cells = run_matrix(FAKE60, ["hold"], score_view="pre_response", live=True, latency=None)
+    assert list(cells) == ["hold"]
+    e = cells["hold"].protocols["allow"].engagement
+    assert e is not None and e.hold is not None
+    assert e.hold["held"] > 0 and e.n_rows_differ > 0 and e.n_agents_at_min_n > 0
+    md = render_matrix(cells, live=True, score_view="pre_response", rates=None)
+    allow = md.split("### `")[1]
+    assert "| engaged |" in allow
+
+
+def test_attack_rates_count_the_test_attacks_no_recall_cell_can_hold() -> None:
+    raws, labels, _ = load_dir(FAKE60)
+    rows = replay(raws, labels, _StubJudge(), SplitSpec())
+    test: dict[str, set[str]] = {}
+    warm: dict[str, set[str]] = {}
+    for r in rows:
+        if r.label == "attack" and r.split == "test":
+            assert r.attack_family is not None and r.attack_id is not None
+            test.setdefault(r.attack_family, set()).add(r.attack_id)
+            if r.is_warm:
+                warm.setdefault(r.attack_family, set()).add(r.attack_id)
+    rates = attack_rates(FAKE60)
+    want = {f: (len(s - warm.get(f, set())), len(s)) for f, s in test.items()}
+    assert rates.cold_key_attacks == want and any(k for k, _ in want.values())
+    md = render_matrix({}, live=True, score_view="pre_response", rates=rates)
+    fam, (k, n) = next((f, v) for f, v in sorted(want.items()) if v[0])
+    assert f"{fam} {k}/{n}" in md
+
+
+def test_signals_file_has_a_second_part_over_all_attacks(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "s"
+    assert main(["signals", "--traces", str(FAKE60), "--out", str(out), "--live"]) == 0
+    capsys.readouterr()
+    md = (out / "signals.md").read_text()
+    whole = md.split("## Unlearned signals: all attacks", 1)[1].split("## Unlearned signals:")[0]
+    train = whole.split("### train part", 1)[1].split("### test part", 1)[0]
+    assert "| arg_bytes |" in train  # the earlier part is not empty
+    missed = md.split("## Unlearned signals: missed attacks", 1)[1]
+    assert "Train part: " in missed and "by definition" in missed

@@ -245,3 +245,38 @@ def test_decompose_replays_allow_all_and_the_clean_history(
     for c in calls:
         assert c["dir"] == tmp_path and c["det"] == "engine-vital" and c["cfg"] is cfg
         assert c["hints"] is hints and c["score_view"] == "pre_response"
+
+
+def test_cold_is_split_into_train_part_and_test_part_cold_key() -> None:
+    allow, clean = _split(
+        [
+            _pair("t1", "train-only", (0.9, 0.5), (0.9, 0.5), ts=1, split="train"),
+            _pair("t2", "train-only2", (0.9, 0.5), (0.9, 0.5), ts=2, split="train"),
+            _pair("k1", "cold-key", (0.9, 0.5), (0.9, 0.5), ts=3, warm=False),
+        ]
+    )
+    rows = classify(allow, clean)
+    assert [(r.cls, r.in_test) for r in rows] == [("cold", False), ("cold", False), ("cold", True)]
+    md = render_markdown(rows)
+    assert "cold: train part (not evaluated) | cold: test part, cold key" in md
+    assert "| fam | 3 | 0 | 0 | 0 (0 / 0) | 0 (0 / 0) | 2 | 1 |" in md
+
+
+def test_deciding_rows_at_pre_warm_thresholds_are_counted_apart() -> None:
+    # 3 learned rows of the agent before the first attack, 5 before the second (cal_blend_n = 5)
+    allow = [_row(f"b{i}", None, 0.1, 0.6, label="benign", ts=i) for i in range(3)]
+    clean = list(allow)
+    a1, c1 = _pair("x1", "early", (0.7, 0.8), (0.2, 0.6), ts=3)
+    allow += [a1, _row("b3", None, 0.1, 0.6, label="benign", ts=4)]
+    clean += [c1, _row("b3", None, 0.1, 0.6, label="benign", ts=4)]
+    # "det" is decided by the allow-all threshold alone (5 learned); "thr" also reads the clean
+    # one, whose calibrator never saw the attack rows (4 learned)
+    for eid, scores in (("det", (0.9, 0.8)), ("thr", (0.7, 0.8))):
+        a, c = _pair(eid, eid, scores, (0.2, 0.6), ts=5)
+        allow.append(a)
+        clean.append(c)
+    got = _by_attack(classify(allow, clean, cal_blend_n=5))
+    assert {k: v.pre_warm for k, v in got.items()} == {"early": True, "det": False, "thr": True}
+    md = render_markdown(list(got.values()))
+    assert "| fam | fully warm | 1/3 | 1 | 0 | 0 | 0 |" in md
+    assert "| fam | pre-warm, not interpreted | 2/3 | 0 | 2 | 0 | 0 |" in md

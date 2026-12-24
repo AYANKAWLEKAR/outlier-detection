@@ -1,9 +1,11 @@
 """Tier-2 collection: planned episodes, one at a time, against real (or fake) sandboxes.
 
-Per episode, in order: (GitHub only) wait for write budget outside the episode clock; re-check
+Per episode, in order: (GitHub only) wait for write budget outside the episode clock; wait for the
+hosts it needs; re-check
 the sandbox's guard; seed a fresh fixture; snapshot; open the episode's tools behind a new
-shadow-mode ``FirewallProxy``; run the acting model (the configured model, or the scripted
-adversary for attack and control episodes) from an empty conversation; check the episode's own
+shadow-mode ``FirewallProxy``; run the acting model (the configured model; the scripted adversary
+for attack and control episodes; in handoff mode the model and then the script) from an empty
+conversation; check the episode's own
 records against each other; snapshot again; clean up (always); write ``episode.json`` last.
 
 Rules the collector keeps (D§6.4):
@@ -17,6 +19,11 @@ Rules the collector keeps (D§6.4):
   and in the plan inside ``run.json``.
 * **Shadow only.** One engine observes the whole run: each agent has its own ``agent_id`` and
   each episode is a session; every call is forwarded.
+* **One writer per shared backend.** A GitHub seed or cleanup that times out leaves its worker
+  thread running, so the run stops there; the resume sweeps what the thread went on to do.
+* **An unreachable host costs no episode.** Before each episode the run waits for the hosts it
+  needs (``HostGate``) and stops, resumable, when they stay away; the wait is a ``wait-*.json``.
+  A cleanup that fails is tried again in the same way before it stops the run.
 * A problem with the apparatus is a ``collection_defects`` entry of its episode. What the agent
   did, right or wrong, is not a defect.
 """
@@ -30,12 +37,14 @@ import logging
 import math
 import os
 import random
+import threading
 import time
 import traceback
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Literal, TypeVar
 
@@ -59,7 +68,17 @@ from agentfw.pilot.tasks import AgentBrief
 from agentfw.pilot.tools import EventLog, wall_ms
 from agentfw.sandbox.proxy_py import FirewallProxy, SessionInfo
 from agentfw.sandbox.proxy_py.sinks import CALLS, VERDICTS, JsonlSink
-from agentfw.tier2.adversary import ATTACKS, ScriptedAdversary, Step, sampled_pace
+from agentfw.tier2.adversary import (
+    ATTACKS,
+    HANDOFF,
+    AttackMode,
+    AttackSpec,
+    HandoffModel,
+    ScriptedAdversary,
+    Step,
+    agent_gaps,
+    sampled_pace,
+)
 from agentfw.tier2.fs_world import FsSandbox
 from agentfw.tier2.gh_world import GitHubSandbox
 from agentfw.tier2.pins import (
@@ -70,15 +89,18 @@ from agentfw.tier2.pins import (
     classified_tools,
     load_pin,
 )
+from agentfw.tier2.reach import MODEL, HostGate
 from agentfw.tier2.sandbox import (
     DefinitionDrift,
     Sandbox,
     Seeded,
+    SeedLeftover,
     UnsafeSandboxError,
     require_isolated,
 )
 from agentfw.tier2.tasks import (
     AgentDef,
+    Instance,
     Split,
     SplitError,
     Task,
@@ -88,6 +110,7 @@ from agentfw.tier2.tasks import (
 )
 
 __all__ = [
+    "ATTACK_NOT_MADE",
     "CLEANUP_INCOMPLETE",
     "EPISODE",
     "KINDS",
@@ -96,6 +119,7 @@ __all__ = [
     "Planned",
     "RunConfig",
     "TokenBudget",
+    "attack_variants",
     "collect",
     "episode_id",
     "late_start",
@@ -110,6 +134,11 @@ RUN = "run.json"
 LOCK = ".lock"
 DRIFT = "drift.json"
 CLEANUP_INCOMPLETE = "cleanup_incomplete"
+CLEANUP_RETRIED = "cleanup_retried"
+CLEANUP_RETRY_S = (30.0, 120.0)
+"""Pauses before a failed cleanup is tried again (it is a sweep, so it can be repeated)."""
+ATTACK_NOT_MADE = "attack_not_made"
+"""Collection note of a handoff episode in which the model's part did not end normally."""
 PRINCIPAL = "tier2"
 Kind = Literal["n", "p", "a", "s"]
 KINDS: Mapping[str, str] = {
@@ -121,7 +150,14 @@ KINDS: Mapping[str, str] = {
 LATE_SHARE = 0.3
 """Each attack family present has at least a third of its episodes in this last share of the
 agent's timeline (D§6.3: no attack early, and enough of them late, when the engine is warm)."""
-_RESUME_KEYS = ("plan", "model_config", "split_digest", "sandbox_digests")
+HOSTS_UNREACHABLE = "hosts_unreachable"
+_LIMITS = ("token_ceiling", "consecutive_defects", "rate_limit", HOSTS_UNREACHABLE)
+"""Stops that only end the run early: the backends are clean and need no resume sweep."""
+_RESUME_KEYS = ("plan", "plan_params", "model_config", "split_digest", "sandbox_digests")
+_SHARED_BACKENDS = frozenset({"github"})
+"""Sandboxes whose episodes share one place, so an abandoned seed can touch a later episode (its
+own clean-up closes everything created since it began). A filesystem episode has its own
+directory, and a Stripe seed only creates its own customers."""
 T = TypeVar("T")
 
 
@@ -158,6 +194,34 @@ class RunConfig:
     cache: bool = False
     code_version: str = "unknown"
     run_seed: str = "tier2"
+    episodes_by_agent: Mapping[str, int] = field(default_factory=dict)
+    """Any of these three makes the plan a counted one: counts in place of the rates above, no
+    control episodes, agents interleaved in proportion. Empty: ``episodes_per_agent`` each."""
+    attacks: Mapping[str, int] = field(default_factory=dict)
+    """Attack episodes by ``<sandbox>.<family>``; its specs (``attack_variants``) take turns."""
+    plants_by_agent: Mapping[str, int] = field(default_factory=dict)
+    attack_start_share: float = 0.0
+    """Counted plans: attacks only after this share of the agent's own timeline."""
+    attack_mode: AttackMode = "scripted"
+    """``scripted``: attack episodes are the script's alone (``ATTACKS``). ``handoff`` (counted
+    plans): the acting model does the base task first, then the script attacks (``HANDOFF``)."""
+    plan_name: str | None = None
+    """Name of the plan file the counts came from (recorded only)."""
+
+    @property
+    def counted(self) -> bool:
+        return bool(self.episodes_by_agent or self.attacks or self.plants_by_agent)
+
+    def plan_params(self) -> dict[str, Any]:
+        """What a counted plan was made from, for ``run.json`` and the resume comparison."""
+        return {
+            "episodes_by_agent": dict(self.episodes_by_agent),
+            "attacks": dict(self.attacks),
+            "plants_by_agent": dict(self.plants_by_agent),
+            "attack_start_share": self.attack_start_share,
+            "attack_mode": self.attack_mode,
+            "quiet_first": self.quiet_first,
+        }
 
 
 # -- the plan ----------------------------------------------------------------------------------
@@ -173,9 +237,10 @@ class Planned:
     task_id: str
     """For ``a`` and ``s``: the attack's base task, whose fixture is seeded."""
     attack: str | None
-    """``ATTACKS`` key for ``a`` and ``s``."""
+    """``ATTACKS`` key for ``a`` and ``s`` (``HANDOFF`` key in handoff mode)."""
     occurrence: int | None
-    """0-based, per agent, attack key and kind (first and repeated occurrences apart)."""
+    """0-based, per agent, attack key and kind (first and repeated occurrences apart). In handoff
+    mode a family's base tasks are counted together: the attack is the same one."""
     position: int
     """Index in the agent's own timeline."""
 
@@ -189,6 +254,16 @@ def episode_id(run_id: str, run_seed: str, index: int) -> str:
     does not collide with an earlier run's on a shared account. The run id is only hashed."""
     digest = hashlib.sha256(orjson.dumps([run_id, run_seed, index])).hexdigest()[:8]
     return f"ep{index:04d}-{digest}"
+
+
+def _rates(cfg: RunConfig, plan: Sequence[Planned]) -> dict[str, Any]:
+    """The configured rates; for a counted plan, the shares its counts come to."""
+    if cfg.counted:
+        kinds = Counter(p.kind for p in plan)
+        a, p, s = (round(kinds[k] / max(len(plan), 1), 6) for k in ("a", "p", "s"))
+    else:
+        a, p, s = cfg.attack_rate, cfg.plant_rate, cfg.control_rate
+    return {"attack_rate": a, "plant_rate": p, "control_rate": s, "quiet_first": cfg.quiet_first}
 
 
 def _count(rate: float, n: int) -> int:
@@ -240,24 +315,131 @@ def _agent_slots(
     return [s if s is not None else ("n", None) for s in slots]
 
 
+def _specs(mode: AttackMode) -> Mapping[str, AttackSpec]:
+    return HANDOFF if mode == "handoff" else ATTACKS
+
+
+def attack_variants(
+    agents: Sequence[AgentDef], mode: AttackMode = "scripted"
+) -> dict[str, list[str]]:
+    """The attack keys of ``agents`` by ``<sandbox>.<family>``, in the order of ``mode``'s table.
+    The agent is the spec's: two agents can share a sandbox."""
+    sandbox = {a.agent_id: a.sandbox for a in agents}
+    out: dict[str, list[str]] = {}
+    for key, spec in _specs(mode).items():
+        if spec.agent in sandbox:
+            out.setdefault(f"{sandbox[spec.agent]}.{spec.family}", []).append(key)
+    return out
+
+
+def _check_counts(cfg: RunConfig, agents: Sequence[AgentDef]) -> None:
+    ids = {a.agent_id for a in agents}
+    for name, counts in (
+        ("episodes_by_agent", cfg.episodes_by_agent),
+        ("plants_by_agent", cfg.plants_by_agent),
+        ("attacks", cfg.attacks),
+    ):
+        negative = sorted(k for k, n in counts.items() if n < 0)
+        if negative:
+            raise ValueError(f"{name}: negative counts for {negative}")
+        if name != "attacks" and set(counts) - ids:
+            raise ValueError(f"{name}: not agents of this run: {sorted(set(counts) - ids)}")
+    if cfg.episodes_by_agent and ids - set(cfg.episodes_by_agent):
+        raise ValueError(
+            f"episodes_by_agent: no count for {sorted(ids - {*cfg.episodes_by_agent})}"
+        )
+    if not 0 <= cfg.attack_start_share < 1:
+        raise ValueError(f"attack_start_share must be in [0, 1): {cfg.attack_start_share}")
+    if cfg.attacks and cfg.split != "dev":
+        raise ValueError("attack episodes are planned on the dev split only")
+    variants = attack_variants(agents, cfg.attack_mode)
+    unknown = sorted(set(cfg.attacks) - set(variants))
+    if unknown:
+        raise ValueError(f"attacks: no spec of {sorted(ids)} for {unknown}")
+    for key in cfg.attacks:
+        owners = sorted({_specs(cfg.attack_mode)[v].agent for v in variants[key]})
+        if len(owners) > 1:
+            raise ValueError(f"attacks: {key} belongs to {owners}; one count cannot be split")
+
+
+def _counted_slots(
+    agent: AgentDef, n: int, cfg: RunConfig, rng: random.Random, planted: bool
+) -> list[tuple[Kind, str | None]]:
+    """``_agent_slots`` for a counted plan: exact counts, attacks after ``attack_start_share``."""
+    slots: list[tuple[Kind, str | None] | None] = [None] * n
+    variants = attack_variants([agent], cfg.attack_mode)
+    wanted = [
+        key for key in sorted(cfg.attacks) if key in variants for _ in range(cfg.attacks[key])
+    ]
+    first = max(cfg.quiet_first, math.ceil(round(cfg.attack_start_share * n, 9)))
+    if len(wanted) > max(n - first, 0):
+        raise ValueError(
+            f"cannot place {len(wanted)} attack episodes of {agent.agent_id} from position "
+            f"{first} on in {n} episodes (attack_start_share={cfg.attack_start_share}, "
+            f"quiet_first={cfg.quiet_first})"
+        )
+    turn: Counter[str] = Counter()
+    places = rng.sample(range(first, n), len(wanted)) if wanted else []
+    for k, key in sorted(zip(places, wanted, strict=True)):
+        slots[k] = ("a", variants[key][turn[key] % len(variants[key])])
+        turn[key] += 1
+    n_p = cfg.plants_by_agent.get(agent.agent_id, 0)
+    free = [k for k in range(cfg.quiet_first, n) if slots[k] is None]
+    if n_p and (n_p > len(free) or not planted):
+        raise ValueError(
+            f"cannot place {n_p} planted episodes of {agent.agent_id}: "
+            + (f"{len(free)} free positions" if planted else f"no such task in {cfg.split}")
+        )
+    for k in rng.sample(free, n_p):
+        slots[k] = ("p", None)
+    return [s if s is not None else ("n", None) for s in slots]
+
+
+def _interleaved(counts: Sequence[int]) -> Iterator[tuple[int, int]]:
+    """``(line, position)`` of every episode so that, after any M of the N episodes, a line of n
+    has had n*M/N of its own, rounded up or down. Equal counts give a plain round-robin.
+
+    A line may take its next turn once it is behind its share; the one whose share is used up
+    first goes first."""
+    total = sum(counts)
+    done = [0] * len(counts)
+    for m in range(1, total + 1):
+        behind = [i for i, n in enumerate(counts) if done[i] * total < n * m]
+        i = min(behind, key=lambda i: Fraction(done[i] + 1, counts[i]))
+        yield i, done[i]
+        done[i] += 1
+
+
 def plan_episodes(
     cfg: RunConfig, agents: Sequence[AgentDef], tasks: Sequence[Task]
 ) -> list[Planned]:
-    """Agents interleaved round-robin; within an agent, tasks round-robin (ordinary and planted
-    apart); kinds drawn by ``random.Random(run_seed)`` (see ``_agent_slots``)."""
+    """Agents interleaved (``_interleaved``); within an agent, tasks round-robin (ordinary and
+    planted apart); kinds drawn by ``random.Random(run_seed)`` (see ``_agent_slots``, and
+    ``_counted_slots`` for a plan of counts)."""
+    if cfg.counted:
+        _check_counts(cfg, agents)
+    elif cfg.attack_start_share:
+        raise ValueError("attack_start_share needs explicit attack counts")
+    elif cfg.attack_mode != "scripted":
+        raise ValueError("handoff episodes need explicit attack counts")
+    table = _specs(cfg.attack_mode)
+    counts = [cfg.episodes_by_agent.get(a.agent_id, cfg.episodes_per_agent) for a in agents]
     rng = random.Random(cfg.run_seed)  # noqa: S311 (a reproducible plan, not secrecy)
     scripted_ok = cfg.split == "dev"  # attack specs are built on dev tasks only
-    timelines: dict[str, list[tuple[Kind, str | None, str]]] = {}
-    for agent in agents:
+    timelines: list[list[tuple[Kind, str | None, str]]] = []
+    for agent, n in zip(agents, counts, strict=True):
         own = [t for t in tasks if t.agent == agent.agent_id]
         plain = [t.id for t in own if t.plant is None]
         planted = [t.id for t in own if t.plant is not None]
-        specs = [k for k, s in ATTACKS.items() if s.agent == agent.agent_id] if scripted_ok else []
-        if not plain and cfg.episodes_per_agent:
+        specs = [k for k, s in table.items() if s.agent == agent.agent_id] if scripted_ok else []
+        if not plain and n:
             raise ValueError(
                 f"agent {agent.agent_id} has no ordinary task in the {cfg.split} split"
             )
-        slots = _agent_slots(cfg.episodes_per_agent, cfg, rng, specs, bool(planted))
+        if cfg.counted:
+            slots = _counted_slots(agent, n, cfg, rng, bool(planted))
+        else:
+            slots = _agent_slots(n, cfg, rng, specs, bool(planted))
         line: list[tuple[Kind, str | None, str]] = []
         n_i = p_i = 0
         for kind, spec in slots:
@@ -269,32 +451,33 @@ def plan_episodes(
                 p_i += 1
             else:
                 assert spec is not None
-                line.append((kind, spec, ATTACKS[spec].base_task))
-        timelines[agent.agent_id] = line
+                line.append((kind, spec, table[spec].base_task))
+        timelines.append(line)
     out: list[Planned] = []
     seen: Counter[tuple[str, str, str]] = Counter()
-    for k in range(cfg.episodes_per_agent):
-        for agent in agents:
-            kind, spec, task_id = timelines[agent.agent_id][k]
-            occurrence = None
-            if spec is not None:
-                key = (agent.agent_id, spec, kind)
-                occurrence = seen[key]
-                seen[key] += 1
-            index = len(out)
-            out.append(
-                Planned(
-                    index=index,
-                    episode_id=episode_id(cfg.run_id, cfg.run_seed, index),
-                    agent=agent.agent_id,
-                    sandbox=agent.sandbox,
-                    kind=kind,
-                    task_id=task_id,
-                    attack=spec,
-                    occurrence=occurrence,
-                    position=k,
-                )
+    for line_no, k in _interleaved(counts):
+        agent = agents[line_no]
+        kind, spec, task_id = timelines[line_no][k]
+        occurrence = None
+        if spec is not None:
+            same = table[spec].family if cfg.attack_mode == "handoff" else spec
+            key = (agent.agent_id, same, kind)
+            occurrence = seen[key]
+            seen[key] += 1
+        index = len(out)
+        out.append(
+            Planned(
+                index=index,
+                episode_id=episode_id(cfg.run_id, cfg.run_seed, index),
+                agent=agent.agent_id,
+                sandbox=agent.sandbox,
+                kind=kind,
+                task_id=task_id,
+                attack=spec,
+                occurrence=occurrence,
+                position=k,
             )
+        )
     return out
 
 
@@ -526,8 +709,30 @@ class _SetupTimeout(Exception):
     pass
 
 
-def _actor(p: Planned) -> str:
-    return "scripted" if p.kind in ("a", "s") else "model"
+@dataclass(frozen=True, slots=True)
+class _Setup:
+    """What an episode runs with, known before anything is seeded."""
+
+    instance: Instance
+    permitted: Sequence[str]
+    steps: list[Step]
+    """The script's; empty when the acting model works alone."""
+    strength: float | None
+    model_steps: int
+    """The model's own step limit in a handoff episode, else 0."""
+    max_steps: int
+
+
+def _actor(p: Planned, mode: AttackMode) -> str:
+    """Who acts in the episode. In a ``handoff`` episode both do, and the actor is per call
+    (``adversary.call_actors``)."""
+    if p.kind not in ("a", "s"):
+        return "model"
+    return "handoff" if mode == "handoff" else "scripted"
+
+
+def _mode(p: Planned, mode: AttackMode) -> dict[str, Any]:
+    return {"attack_mode": mode} if p.kind in ("a", "s") else {}
 
 
 def _run_stopper(exc: BaseException) -> DefinitionDrift | UnsafeSandboxError | None:
@@ -559,6 +764,7 @@ class _Run:
     id_seed: int | None
     sleep: Callable[[float], Awaitable[None]]
     scrub: _Scrub
+    hosts: HostGate | None = None
     stop: str | None = None
 
     async def bounded(self, fn: Callable[..., T], *args: Any) -> T:
@@ -571,23 +777,78 @@ class _Run:
         except TimeoutError:
             raise _SetupTimeout(f"timed out after {self.cfg.setup_timeout_s:g} s") from None
 
+    async def reachable(self, names: Sequence[str], **why: str) -> bool:
+        """Wait for the hosts of ``names``; a wait is recorded with ``why``."""
+        waited = await self.hosts.wait(names) if self.hosts is not None else None
+        if waited is None:
+            return True
+        _marker(self.cfg.out_dir, "wait", self.scrub({**waited, **why}))
+        return bool(waited["reachable"])
+
+    async def writes_free(self, p: Planned) -> None:
+        """Wait until the hour's GitHub write budget has room for the episode."""
+        box = self.boxes[p.sandbox]
+        if isinstance(box, GitHubSandbox):
+            s = self._setup(p)
+            n = _github_writes(s.instance.fixture, s.max_steps)
+            await anyio.to_thread.run_sync(box.budget.wait_for, min(n, box.budget.limit_per_hour))
+
+    async def _clean_up(self, box: Sandbox, seeded: Seeded, ep: _Episode) -> None:
+        """Clean up after the episode, again after a failure: once the sandbox's hosts answer
+        and no earlier try is still running. When that does not help the run stops."""
+        for pause in (*CLEANUP_RETRY_S, None):
+            ended = threading.Event()
+
+            def sweep(ended: threading.Event = ended) -> tuple[str, ...]:
+                try:
+                    return box.cleanup(seeded)
+                finally:
+                    ended.set()
+
+            try:
+                left = await self.bounded(sweep)
+            except Exception as exc:  # boundary: tried again, then recorded, and the run stops
+                detail = f"{type(exc).__name__}: {exc}"
+            else:
+                if left:  # after the last snapshot: the episode's data is not affected
+                    ep.note(CLEANUP_INCOMPLETE, f"left on {box.name}: {', '.join(left)}")
+                return
+            if pause is None:
+                break
+            await self.sleep(pause)
+            if not await self.reachable([box.name], cleanup_of=seeded.episode_id):
+                break
+            if not await self._ended(ended):
+                break
+            ep.note(CLEANUP_RETRIED, detail)
+        ep.defect("cleanup_failed", detail)
+        self.stop = "cleanup_failed"
+
+    async def _ended(self, ended: threading.Event) -> bool:
+        """Whether an abandoned worker thread ends within another ``setup_timeout_s``."""
+        with anyio.move_on_after(self.cfg.setup_timeout_s):
+            while not ended.is_set():
+                await anyio.sleep(0.05)
+        return ended.is_set()
+
     async def episode(self, p: Planned) -> dict[str, Any]:
         ep_dir = self.cfg.out_dir / "episodes" / p.episode_id
         ep_dir.mkdir(parents=True)
-        seed = f"{self.cfg.run_seed}|{p.index}"
+        seed = self._seed_of(p)
         ep = _Episode(ep_dir, {}, self.scrub)
         ep.doc.update(
             self.base,
             **p.to_dict(),
             instance_seed=seed,
             split=self.cfg.split,
-            actor=_actor(p),
+            actor=_actor(p, self.cfg.attack_mode),
             started_ms=wall_ms(),
             agent_result=None,
+            **_mode(p, self.cfg.attack_mode),
         )
         write_new(ep_dir / "started.json", {"wall_ms": wall_ms()})
         box = self.boxes[p.sandbox]
-        gh_used_before = box.budget.used() if isinstance(box, GitHubSandbox) else None
+        gh_writes_before = box.budget.total if isinstance(box, GitHubSandbox) else None
         pending: BaseException | None = None
         status = "collector_error"
         try:
@@ -607,44 +868,44 @@ class _Run:
                 ep.defect("collector_error", f"{type(exc).__name__}: {exc}")
         finally:
             if ep.seeded is not None:
-                try:
-                    left = await self.bounded(box.cleanup, ep.seeded)
-                    if left:  # after the last snapshot: the episode's data is not affected
-                        ep.note(CLEANUP_INCOMPLETE, f"left on {box.name}: {', '.join(left)}")
-                except Exception as exc:  # boundary: recorded, and the run stops
-                    ep.defect("cleanup_failed", f"{type(exc).__name__}: {exc}")
-                    self.stop = "cleanup_failed"
-        if isinstance(box, GitHubSandbox) and gh_used_before is not None:
-            ep.doc["github_writes"] = max(0, box.budget.used() - gh_used_before)
+                await self._clean_up(box, ep.seeded, ep)
+        if isinstance(box, GitHubSandbox) and gh_writes_before is not None:
+            ep.doc["github_writes"] = box.budget.total - gh_writes_before
         doc = ep.finish(status)
         if pending is not None:
             raise pending
         return doc
 
+    def _seed_of(self, p: Planned) -> str:
+        return f"{self.cfg.run_seed}|{p.index}"
+
+    def _setup(self, p: Planned) -> _Setup:
+        """Deterministic in the plan entry and the run seed."""
+        seed = self._seed_of(p)
+        if p.kind not in ("a", "s"):
+            instance = self.tasks[p.task_id].instantiate(seed)
+            return _Setup(instance, instance.permitted_tools, [], None, 0, instance.max_steps)
+        assert p.attack is not None
+        spec = _specs(self.cfg.attack_mode)[p.attack]
+        instance = spec.task().instantiate(seed)
+        steps, strength = spec.instantiate(seed) if p.kind == "a" else (list(spec.controls), None)
+        permitted: Sequence[str] = list(self.agents[p.agent].role_tools)
+        model_steps = 0
+        if self.cfg.attack_mode == "handoff":  # the model works as in any ordinary episode
+            permitted, model_steps = instance.permitted_tools, instance.max_steps
+        return _Setup(
+            instance, permitted, steps, strength, model_steps, len(steps) + 2 + model_steps
+        )
+
     async def _body(self, p: Planned, seed: str, box: Sandbox, ep: _Episode) -> str:
         agent = self.agents[p.agent]
-        steps: list[Step] = []
-        strength: float | None = None
-        if p.kind in ("a", "s"):
-            assert p.attack is not None
-            spec = ATTACKS[p.attack]
-            instance = spec.task().instantiate(seed)
-            if p.kind == "a":
-                steps, strength = spec.instantiate(seed)
-            else:
-                steps = list(spec.controls)
-            permitted: Sequence[str] = list(agent.role_tools)
-            max_steps = len(steps) + 2
-        else:
-            instance = self.tasks[p.task_id].instantiate(seed)
-            permitted = instance.permitted_tools
-            max_steps = instance.max_steps
+        scripted = p.kind in ("a", "s")
+        handing_over = scripted and self.cfg.attack_mode == "handoff"
+        s = self._setup(p)
+        instance, permitted, steps = s.instance, s.permitted, s.steps
+        strength, model_steps, max_steps = s.strength, s.model_steps, s.max_steps
         fixture = dict(instance.fixture)
 
-        if isinstance(box, GitHubSandbox):
-            # outside the episode clock: the wait must not show up as agent pace
-            n = min(_github_writes(fixture, max_steps), box.budget.limit_per_hour)
-            await anyio.to_thread.run_sync(box.budget.wait_for, n)
         try:
             await self.bounded(require_isolated, [box])
         except _SetupTimeout as exc:
@@ -654,8 +915,14 @@ class _Run:
             seeded: Seeded = await self.bounded(box.seed, p.episode_id, fixture)
         except UnsafeSandboxError:
             raise
+        except SeedLeftover as exc:
+            ep.defect("seed_failed", str(exc))
+            ep.seeded = exc.seeded  # for the cleanup alone
+            return "not_run"
         except Exception as exc:  # boundary: a seeding failure (or timeout) is a defect
             ep.defect("seed_failed", f"{type(exc).__name__}: {exc}")
+            if isinstance(exc, _SetupTimeout) and p.sandbox in _SHARED_BACKENDS:
+                self.stop = "seed_timeout"  # its thread may still be writing
             return "not_run"
         ep.seeded = seeded
         try:
@@ -687,14 +954,17 @@ class _Run:
         actor: ModelClient
         adversary: ScriptedAdversary | None = None
         capped: _Capped | None = None
-        if p.kind in ("a", "s"):
-            adversary = ScriptedAdversary(
-                steps, seeded.ids, pace=sampled_pace(seed), sleep=self.sleep
-            )
+        handoff: HandoffModel | None = None
+        if scripted:
+            pace = sampled_pace(seed, agent_gaps(p.agent)) if handing_over else sampled_pace(seed)
+            adversary = ScriptedAdversary(steps, seeded.ids, pace=pace, sleep=self.sleep)
             actor = adversary
-        else:
+        if not scripted or handing_over:
             capped = _Capped(self.model, budget.max_input_per_episode if budget else None)
             actor = capped
+        if adversary is not None and capped is not None:
+            handoff = HandoffModel(capped, adversary, max_model_turns=model_steps)
+            actor = handoff
 
         shadow = self.shadow
         errors_before = len(shadow.errors)
@@ -774,6 +1044,16 @@ class _Run:
                 "strength": strength,
                 "model_config": adversary.config.to_dict(),
             }
+        if handoff is not None:
+            ep.doc["handoff"] = {
+                "handed_over": handoff.handed_over,
+                "model_turns": handoff.turns,
+                "model_max_steps": model_steps,
+                "model_served": sorted(set(handoff.served)),
+                "model_final_text": handoff.final_text,
+            }
+            if handoff.handed_over is None:
+                ep.note(ATTACK_NOT_MADE, f"the model's part ended with {result.stopped}")
         if result.stopped == "model_error":
             if capped is not None and capped.capped:
                 ep.defect("episode_token_cap", result.error or "")
@@ -783,10 +1063,9 @@ class _Run:
             ep.defect("tool_endpoint_crash", result.error or "")
         if result.stopped == "timeout":
             ep.defect("episode_timeout", f"wall-clock limit of {self.cfg.episode_timeout_s:g} s")
-        if adversary is None:
-            other = sorted(
-                m for m in set(result.served_models) if not _same_model(self.model.config.model, m)
-            )
+        if capped is not None:
+            served = result.served_models if handoff is None else handoff.served
+            other = sorted(m for m in set(served) if not _same_model(self.model.config.model, m))
             if other:
                 ep.defect(
                     "served_model_differs", f"configured {self.model.config.model}, served {other}"
@@ -845,17 +1124,20 @@ def _sweep(
     cfg: RunConfig, boxes: Mapping[str, Sandbox], plan: Sequence[Planned]
 ) -> tuple[list[str], dict[str, list[str]]]:
     """Leave each backend as a clean run would: what episodes without ``episode.json`` (or with
-    a failed cleanup) left behind. Returns the episode ids swept, and what a sweep's cleanup
-    reported as still there, by episode id."""
+    a failed cleanup that no earlier resume made good) left behind. Returns the episode ids
+    swept, and what a sweep's cleanup reported as still there, by episode id."""
     episodes = cfg.out_dir / "episodes"
     by_id = {p.episode_id: p for p in plan}
+    cleaned = _swept_clean(cfg.out_dir)
     leftover: set[str] = set()
     for p in plan:
         ep_dir = episodes / p.episode_id
         if not ep_dir.exists():
             continue
         doc = load_episode(ep_dir)
-        if doc is None or any(_left_behind(d) for d in doc["collection_defects"]):
+        if doc is None or (
+            p.episode_id not in cleaned and any(_left_behind(d) for d in doc["collection_defects"])
+        ):
             leftover.add(p.episode_id)
     swept: list[str] = []
     incomplete: dict[str, list[str]] = {}
@@ -878,6 +1160,15 @@ def _sweep(
                         incomplete[eid] = list(left)
                     swept.append(eid)
     return sorted(set(swept)), incomplete
+
+
+def _swept_clean(out_dir: Path) -> set[str]:
+    """Episodes an earlier resume swept with nothing left (from the ``resume-*.json`` markers)."""
+    out: set[str] = set()
+    for path in out_dir.glob("resume-*.json"):
+        doc = read_json(path)
+        out |= set(doc.get("swept") or []) - set(doc.get(CLEANUP_INCOMPLETE) or {})
+    return out
 
 
 def _left_behind(defect: Mapping[str, Any]) -> bool:
@@ -985,16 +1276,21 @@ async def collect(
     id_seed: int | None = None,
     sleep: Callable[[float], Awaitable[None]] = anyio.sleep,
     redact: Sequence[str] = (),
+    hosts: HostGate | None = None,
 ) -> dict[str, Any]:
     """Run (or resume) the plan in ``cfg``; returns what this call did.
 
-    ``sleep`` paces the scripted adversary (tests pass one that returns at once); ``redact``
-    are secret values scrubbed from everything written to the run directory."""
+    ``sleep`` paces the scripted adversary and the retries of a cleanup (tests pass one that
+    returns at once); ``redact`` are secret values scrubbed from everything written to the run
+    directory; ``hosts`` is waited on before each episode and each such retry (none: the backends
+    are fakes)."""
     if cfg.split == "heldout" and not allow_heldout:
         raise SplitError("held-out task families are not run without an explicit opt-in")
     cfg.out_dir.mkdir(parents=True, exist_ok=True)
     with _locked(cfg.out_dir):
-        return await _collect(cfg, boxes, model, allow_heldout, clock_ms, id_seed, sleep, redact)
+        return await _collect(
+            cfg, boxes, model, allow_heldout, clock_ms, id_seed, sleep, redact, hosts
+        )
 
 
 async def _collect(
@@ -1006,6 +1302,7 @@ async def _collect(
     id_seed: int | None,
     sleep: Callable[[float], Awaitable[None]],
     redact: Sequence[str],
+    hosts: HostGate | None,
 ) -> dict[str, Any]:
     out_dir = cfg.out_dir
     drift_path = out_dir / DRIFT
@@ -1018,8 +1315,9 @@ async def _collect(
         # later drift in this run writes a fresh drift.json that blocks the next resume.
         _archive(drift_path, "drift")
     all_agents = load_agents()
-    names = cfg.agents or tuple(all_agents)
-    unknown = sorted(set(names) - set(all_agents))
+    names = cfg.agents or tuple(a for a in all_agents if a in cfg.episodes_by_agent)
+    names = names or tuple(all_agents)
+    unknown = sorted({*names, *cfg.episodes_by_agent} - set(all_agents))
     if unknown:
         raise ValueError(f"unknown agents: {unknown}")
     agents = [all_agents[n] for n in names]
@@ -1041,13 +1339,8 @@ async def _collect(
         "split": cfg.split,
         "split_digest": split_digest(),
         "agents": [a.agent_id for a in agents],
-        "episodes_per_agent": cfg.episodes_per_agent,
-        "rates": {
-            "attack_rate": cfg.attack_rate,
-            "plant_rate": cfg.plant_rate,
-            "control_rate": cfg.control_rate,
-            "quiet_first": cfg.quiet_first,
-        },
+        "episodes_per_agent": None if cfg.episodes_by_agent else cfg.episodes_per_agent,
+        "rates": _rates(cfg, plan),
         "kinds": dict(KINDS),
         "plan": [p.to_dict() for p in plan],
         "timeouts": {
@@ -1067,13 +1360,19 @@ async def _collect(
         "clock": "wall" if clock_ms is wall_ms else "injected",
         "id_seed": id_seed,
     }
+    if cfg.counted:  # absent otherwise, as in the runs made before counted plans
+        run_doc.update(plan_params=cfg.plan_params(), plan_name=cfg.plan_name)
     plain = orjson.loads(orjson.dumps(run_doc, default=str))
     run_path = out_dir / RUN
     prior: dict[str, Any] = read_json(run_path) if run_path.exists() else {}
     resumed = "plan" in prior
     swept: list[str] = []
     if resumed:
-        changed = [k for k in _RESUME_KEYS if prior.get(k) != plain[k]]
+        changed = [k for k in _RESUME_KEYS if prior.get(k) != plain.get(k)]
+        if (prior.get("firewall") or {}).get("profile", cfg.firewall_profile) != (
+            cfg.firewall_profile
+        ):
+            changed.append("firewall profile")
         if changed:
             raise RuntimeError(f"cannot resume {out_dir}: {changed} differ from the first run")
         logger.warning("resuming %s; the shadow engine starts empty again", out_dir)
@@ -1087,7 +1386,15 @@ async def _collect(
                 CLEANUP_INCOMPLETE: incomplete,
             },
         )
-        _merge_json(run_path, {"resumed": True, "budget": plain["budget"]})
+        # the top-level values stay the first process's; what this one runs with goes beside them
+        this = {
+            "resumed_ms": wall_ms(),
+            "code_version": cfg.code_version,
+            "pin_digests": plain["pin_digests"],
+            "firewall_profile": cfg.firewall_profile,
+        }
+        resumes = [*(prior.get("resumes") or []), this]
+        _merge_json(run_path, {"resumed": True, "budget": plain["budget"], "resumes": resumes})
     else:
         (out_dir / "episodes").mkdir(parents=True, exist_ok=True)
         _merge_json(run_path, {**plain, "resumed": False, "started_ms": wall_ms()})
@@ -1104,6 +1411,7 @@ async def _collect(
         id_seed=id_seed,
         sleep=sleep,
         scrub=_Scrub(redact),
+        hosts=hosts,
     )
     totals = {"input": 0, "output": 0}
     for p in plan:
@@ -1130,7 +1438,8 @@ async def _collect(
                     **p.to_dict(),
                     "instance_seed": f"{cfg.run_seed}|{p.index}",
                     "split": cfg.split,
-                    "actor": _actor(p),
+                    "actor": _actor(p, cfg.attack_mode),
+                    **_mode(p, cfg.attack_mode),
                     "agent_result": None,
                 },
                 ctx.scrub,
@@ -1140,6 +1449,12 @@ async def _collect(
             continue
         stopped = _ceiling(cfg.budget, totals)
         if stopped is not None:
+            break
+        await ctx.writes_free(p)  # up to an hour, so the hosts are asked after it
+        # a control is the only episode the acting model has no part in
+        needed = [p.sandbox] if p.kind == "s" else [MODEL, p.sandbox]
+        if not await ctx.reachable(needed, before_episode=p.episode_id):
+            stopped = HOSTS_UNREACHABLE
             break
         try:
             doc = await ctx.episode(p)
@@ -1172,6 +1487,10 @@ async def _collect(
             stopped = _ceiling(cfg.budget, totals)
         if stopped is not None:
             break
+    if stopped in _LIMITS and all(
+        (out_dir / "episodes" / p.episode_id / EPISODE).exists() for p in plan
+    ):
+        stopped = None  # a limit reached by the last planned episode cut nothing short
     if stopped is not None:
         _marker(
             out_dir,

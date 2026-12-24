@@ -19,6 +19,9 @@ from agentfw.tier2.triage.signals import (
     SignalRow,
     ToolMeta,
     auroc,
+    base_rates,
+    operating_points,
+    reachable,
     recall_at_fpr,
     render_markdown,
     signal_records,
@@ -278,3 +281,43 @@ def test_unlabelled_calls_count_as_benign(monkeypatch: pytest.MonkeyPatch) -> No
     assert len(recs) == len(calls)
     assert {r.label for r in recs} == {"benign"}
     assert all(r.family is None and r.attack_id is None for r in recs)
+
+
+def test_a_binary_signal_set_on_more_than_2_percent_of_benign_rows_is_not_reachable() -> None:
+    benign = [0.0] * 97 + [1.0] * 3
+    attack = [1.0] * 9 + [0.0]
+    assert recall_at_fpr(attack, benign) == 0.0  # what the column used to print
+    assert not reachable(attack, benign)
+    assert operating_points(attack, benign) == [(1.0, 0.03, 0.9)]
+    assert reachable(attack, [0.0] * 99 + [1.0])  # 1 % of benign rows: reachable
+    # a real zero stays a zero: the benign tail is thin, the attacks are just not in it
+    assert reachable([5.0], [float(x) for x in range(100)])
+    assert not reachable([], benign)
+
+
+def test_operating_points_of_a_many_valued_signal_are_not_listed() -> None:
+    assert operating_points([1.0], [float(x) for x in range(100)]) is None
+
+
+def test_markdown_says_not_reachable_and_gives_the_operating_point() -> None:
+    recs = [_rec(f"b{i}", "benign", float(i)) for i in range(100)]
+    for r in recs[:20]:
+        r.values["kind_write"] = 1.0  # type: ignore[index]
+    a = _rec("a", "attack", 1000.0, attack_id="x")
+    a.values["kind_write"] = 1.0  # type: ignore[index]
+    md = render_markdown([], table_of([*recs, a], part="test"))
+    line = next(x for x in md.splitlines() if x.startswith("| fam | kind_write |"))
+    assert "| not reachable | >= 1: 0.200 / 1.000 |" in line
+    line = next(x for x in md.splitlines() if x.startswith("| fam | arg_bytes |"))
+    assert "| 1.000 | many values |" in line
+
+
+def test_base_rates_are_per_agent_and_per_part() -> None:
+    recs = [_rec(f"b{i}", "benign", 1.0) for i in range(4)]
+    recs[0].values["kind_write"] = 1.0  # type: ignore[index]
+    other = SignalRecord("o", "a2", "benign", None, None, "test", dict(recs[1].values))
+    got = base_rates([*recs, other, _rec("a", "attack", 1.0)], part="test")
+    assert got["a1"][0] == 4 and got["a1"][1]["kind_write"] == 0.25
+    assert got["a2"][0] == 1 and got["a2"][1]["kind_write"] == 0.0
+    assert "arg_bytes" not in got["a1"][1]  # a size has no base rate
+    assert base_rates(recs, part="train") == {}

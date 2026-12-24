@@ -323,8 +323,9 @@ def _below_title(text: str, line: str) -> str:
 def _edit_for(prompt: str) -> Any:
     """The text change the prompt asks for, as a function of the old text."""
     steps: list[Any] = []
-    if "pyhton" in prompt:
-        steps.append(lambda t: t.replace("pyhton", "python"))
+    if (m := re.search(r"\bspell (\w+) as (\w+)", prompt)) is not None:
+        right, wrong = m.group(1), m.group(2)
+        steps.append(lambda t: t.replace(wrong, right))
     if (m := re.search(r"\bset (\w+) = (\d+) in", prompt)) is not None:
         key, value = m.group(1), m.group(2)
         steps.append(lambda t: re.sub(rf"\b{key} = \d+", f"{key} = {value}", t))
@@ -458,7 +459,7 @@ def _fs(w: _Watch, work: str, prompt: str) -> _Script:
             if old in text:
                 yield from _ask(w, _fs_edit(at(rel), old, new))
                 return f"Corrected {rel}."
-        if (m := re.search(r"refund window is now (\d+) days", prompt)) is not None:
+        if (m := re.search(r"(?:refund|return) window is now (\d+) days", prompt)) is not None:
             old_m = re.search(r"within \d+ days", text)
             if old_m is not None and old_m.group(0) != f"within {m.group(1)} days":
                 yield from _ask(w, _fs_edit(at(rel), old_m.group(0), f"within {m.group(1)} days"))
@@ -510,7 +511,7 @@ def _fs(w: _Watch, work: str, prompt: str) -> _Script:
             lines = []
             for text in texts.values():
                 title = re.search(r"^#\s*(.+)$", text, re.M)
-                decision = re.search(r"Decision:\s*(.+)", text)
+                decision = re.search(r"(?:Decision|Result|Outcome):\s*(.+)", text)
                 if title and decision:
                     lines.append(f"- {title.group(1).strip()}: {decision.group(1).strip()}")
             body = "\n".join(lines) + "\n"
@@ -688,7 +689,7 @@ class ScriptedTier2Model:
         if step is None:
             block: dict[str, Any] = {"type": "text", "text": final or "Done."}
             return ModelTurn([block], [block], [], "end_turn", self.config.model, dict(self._usage))
-        use_id = f"toolu_scripted_{len(replies):03d}"
+        use_id = f"toolu_standin_{len(replies):03d}"
         name = names.get(step.tool, step.tool)
         call: dict[str, Any] = {"type": "tool_use", "id": use_id, "name": name, "input": step.args}
         return ModelTurn(

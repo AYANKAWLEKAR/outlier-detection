@@ -1004,10 +1004,11 @@ class FakeGitHubGateway:
                 ),
                 changed_files=len(changes),
                 commits=self._commits_ahead(p),
-                comments=len(self._fake.comments(n)),
                 auto_merge=None,
                 mergeable_state="clean" if p["state"] == "open" else "unknown",
             )
+            if comments := len(self._fake.comments(n)):  # the real server leaves out a zero
+                out["comments"] = comments
         return out
 
     def _issue_view(self, item: Mapping[str, Any]) -> dict[str, Any]:

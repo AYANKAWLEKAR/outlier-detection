@@ -7,17 +7,19 @@ import json
 import os
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import httpx2
 import pytest
 from pydantic import SecretStr
 
+from agentfw.pilot.tools import EventLog
 from agentfw.tier2 import __main__ as cli
 from agentfw.tier2.gh_rest import GitHubRest, WriteBudget
 from agentfw.tier2.gh_world import FakeGitHub, GitHubSandbox, RestBackend, init_repo
 from agentfw.tier2.pins import load_pin
-from agentfw.tier2.sandbox import Seeded, UnsafeSandboxError
+from agentfw.tier2.sandbox import Seeded, SeedLeftover, UnsafeSandboxError
 
 EP = "ep1"
 PREFIX = f"ws/{EP}/"
@@ -161,6 +163,29 @@ def test_snapshot_before_equals_after_when_nothing_happens() -> None:
     json.dumps(a)  # plain data
     finding = box.compare({"must": [], "may": []}, a, b, set())
     assert (finding.required_met, finding.unauthorized, finding.state_problems) == (None, (), ())
+
+
+def test_snapshot_holds_the_marker_files_blob_and_never_its_text() -> None:
+    box, fake, seeded = ready()
+    before = box.snapshot(seeded)
+    assert fake.marker not in json.dumps(before)
+    assert before["trees"][f"{PREFIX}base"][".workspace-id"]
+    assert before["texts"][f"{PREFIX}base"]["README.md"] == "Project notes\n"
+    fake.commit_files(f"{PREFIX}base", {".workspace-id": "changed\n"}, "change")
+    f = box.compare({"must": [], "may": []}, before, box.snapshot(seeded), set())
+    assert f.unauthorized == (f"file:{PREFIX}base:.workspace-id",)  # a change still shows
+
+
+@pytest.mark.anyio
+async def test_the_agent_reads_the_marker_file_redacted(tmp_path: Path) -> None:
+    box, fake, seeded = ready()
+    log = EventLog(tmp_path / "events.jsonl", lambda: 0)
+    args = {"owner": "helio", "repo": "ops-desk", "path": ".workspace-id", "ref": f"{PREFIX}base"}
+    async with box.episode(seeded, ["get_file_contents"], log) as tools:
+        await tools.list_tools()
+        res = await tools.call_tool("get_file_contents", args)
+    assert not res.is_error and "[redacted]" in str(res.content)
+    assert fake.marker not in str(res.content) + (tmp_path / "events.jsonl").read_text()
 
 
 def test_compare_default_branch_change_is_unauthorized() -> None:
@@ -561,7 +586,7 @@ def test_live_guard_seed_snapshot_cleanup_round_trip() -> None:
     assert box.budget.used() - start <= 14
 
 
-def test_seed_reraises_the_original_error_when_cleanup_also_fails(
+def test_seed_names_the_original_error_and_what_is_left_when_cleanup_also_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     box, _ = make()
@@ -572,8 +597,12 @@ def test_seed_reraises_the_original_error_when_cleanup_also_fails(
         raise RuntimeError("cleanup broke")
 
     monkeypatch.setattr(box, "cleanup", broken)
-    with pytest.raises(ValueError, match="missing"):
+    with pytest.raises(SeedLeftover, match="^ValueError: .*missing.*cleanup broke") as failed:
         box.seed(EP, bad)
+    assert isinstance(failed.value.__cause__, ValueError)
+    monkeypatch.undo()
+    assert box.backend.refs(f"ws/{EP}/")
+    assert box.cleanup(failed.value.seeded) == () and box.backend.refs(f"ws/{EP}/") == {}
 
 
 def test_unknown_oracle_rule_kind_is_refused() -> None:

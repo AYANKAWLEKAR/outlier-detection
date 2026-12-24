@@ -2,8 +2,9 @@
 stand-in.
 
 ``fs_connect`` launches ``@modelcontextprotocol/server-filesystem`` once per episode, from the
-pinned build, without the parent environment. ``LocalFsGateway`` is a pure-Python downstream that
-offers the same tools; it exists so offline tests and ``FsSandbox.fake`` need no node.
+pinned build, with a neutral environment (``probe.FS_ENV``). ``LocalFsGateway`` is a pure-Python
+downstream that offers the same tools; it exists so offline tests and ``FsSandbox.fake`` need no
+node.
 
 Neither adds an argument guard: a path that leaves the work directory has to reach the server and
 be refused there, so the trace holds a real refusal.
@@ -57,6 +58,8 @@ __all__ = [
 
 VIRTUAL_ROOT: Final = "/srv/helio"
 """The filesystem sandbox root as everything above the tool server sees it."""
+PATH_ARGUMENTS: Final = frozenset({"path", "paths", "source", "destination"})
+"""The server's arguments that hold a path (or a list of them)."""
 
 
 def root_spellings(root: str | Path) -> list[str]:
@@ -80,14 +83,14 @@ def _is_virtual(value: str) -> bool:
 class VirtualRoot:
     """A downstream that maps ``VIRTUAL_ROOT`` to ``real_root`` in arguments and back in results.
 
-    Arguments: every string value (at any depth) that is ``VIRTUAL_ROOT`` or a path under it is
+    Arguments: a value of ``PATH_ARGUMENTS`` that is ``VIRTUAL_ROOT`` or a path under it is
     normalized (``..`` and ``.`` folded, as the server's own ``path.resolve`` folds them). If the
     normalized path is still ``VIRTUAL_ROOT`` or under it, it is rewritten onto the resolved real
     root before the call is forwarded. If it climbs above ``VIRTUAL_ROOT`` (``/srv/helio/../x``)
     the normalized virtual-side path (``/srv/x``) is forwarded instead: the server refuses it,
     and its refusal names that path, never a local one. Anything else (a real path, a relative
     path, text that merely mentions a path) is forwarded unchanged, and the server's own root
-    check decides.
+    check decides. Every other argument (content, edits, patterns) is forwarded as written.
 
     Results: every spelling of the real root in a text block (error text included) or in
     ``structured_content`` is written ``VIRTUAL_ROOT``. Tool definitions pass through.
@@ -106,8 +109,6 @@ class VirtualRoot:
                 return value
             norm = posixpath.normpath(value)
             return self._real + norm[len(VIRTUAL_ROOT) :] if _is_virtual(norm) else norm
-        if isinstance(value, Mapping):
-            return {k: self.to_real(v) for k, v in value.items()}
         if isinstance(value, list | tuple):
             return [self.to_real(v) for v in value]
         return value
@@ -141,7 +142,10 @@ class VirtualRoot:
         return await self._ds.list_tools()
 
     async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> CallToolResult:
-        res = await self._ds.call_tool(name, self.to_real(dict(arguments or {})))
+        args = {
+            k: self.to_real(v) if k in PATH_ARGUMENTS else v for k, v in (arguments or {}).items()
+        }
+        res = await self._ds.call_tool(name, args)
         content = [self._block_to_virtual(c) for c in res.content]
         update: dict[str, Any] = {"content": content}
         if res.structured_content is not None:
@@ -150,7 +154,7 @@ class VirtualRoot:
 
 
 def fs_server_params(node: str, server_js: Path, work: Path) -> StdioServerParameters:
-    """Launch parameters for one episode; ``env`` is left unset so nothing is inherited."""
+    """Launch parameters for one episode, with the neutral environment of the probe."""
     return fs_server_parameters(node, server_js, work)
 
 

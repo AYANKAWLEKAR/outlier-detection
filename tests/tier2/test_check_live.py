@@ -107,6 +107,13 @@ def test_check_live_refuses_a_resumed_run(run60: Path, tmp_path: Path) -> None:
         check_live(run)
 
 
+@pytest.mark.parametrize("order", ["recorded", "attacks-early"])
+def test_check_live_refuses_a_packaged_dataset(run60: Path, tmp_path: Path, order: str) -> None:
+    package_runs([run60], tmp_path / "ds", secrets={}, order=order)
+    with pytest.raises(PackageError, match=f"packaged dataset \\(order '{order}'\\)"):
+        check_live(tmp_path / "ds")
+
+
 def test_check_live_refuses_a_recorded_config_it_cannot_rebuild(
     run60: Path, tmp_path: Path
 ) -> None:

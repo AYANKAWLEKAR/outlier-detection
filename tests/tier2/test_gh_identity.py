@@ -279,6 +279,7 @@ def test_rest_errors_name_the_virtual_repository_and_the_account_is_asked_once()
         REAL,
         SecretStr("github_pat_x"),
         client=httpx2.Client(transport=httpx2.MockTransport(h)),
+        sleep=lambda _s: None,
     )
     rest.rewrite = RepoIdentity(REAL).to_virtual_text
     with pytest.raises(GitHubFault) as caught:

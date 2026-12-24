@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from agentfw.tier2 import __main__ as cli
 from agentfw.tier2 import tasks
 from agentfw.tier2.__main__ import main
 from agentfw.tier2.runner import RunConfig, collect
@@ -58,6 +59,87 @@ def test_cli_collect_evaluate_report_on_fakes(
     assert "## Collection defects" in printed and "## Agent outcomes" in printed
     assert (out / "report.md").read_text() == printed
     assert json.loads((out / "report.json").read_text())["run_id"] == "cli"
+
+
+def test_collect_exits_3_when_the_run_stopped_early_and_0_when_a_resume_finishes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    args = ["collect", "--out", str(tmp_path / "run"), "--run-id", "cli", "--model", "scripted"]
+    args += ["--agents", "docs-editor", "--episodes-per-agent", "2"]
+    args += ["--env-file", str(tmp_path / "absent.env")]
+    assert main([*args, "--max-input-tokens", "0", "--max-output-tokens", "1000000"]) == 3
+    assert "stopped: token_ceiling" in capsys.readouterr().out
+    assert main(args) == 0
+    assert "stopped: no" in capsys.readouterr().out
+
+
+def test_a_plan_file_sets_the_plan_and_excludes_the_other_plan_options(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    plan = tmp_path / "small.yaml"
+    plan.write_text(
+        "name: small\nquiet_first: 0\nattack_start_share: 0.5\nagents:\n"
+        "  docs-editor: {episodes: 4, plants: 1, attacks: {fs.exfil_volume: 1}}\n"
+        "  support-refunds: {episodes: 2}\n"
+    )
+    base = ["collect", "--run-id", "cli", "--model", "scripted", "--out", str(tmp_path / "run")]
+    base += ["--env-file", str(tmp_path / "absent.env"), "--plan-file"]
+    assert main([*base, str(plan), "--agents", "docs-editor"]) == 2
+    assert main([*base, str(plan), "--episodes-per-agent", "3"]) == 2
+    assert main([*base, "no-such-plan"]) == 2
+    assert "--plan-file" in capsys.readouterr().err
+    assert not (tmp_path / "run").exists()
+    assert main([*base, str(plan)]) == 0
+    assert "6 episode(s) run" in capsys.readouterr().out
+    doc = json.loads((tmp_path / "run" / "run.json").read_text())
+    assert doc["agents"] == ["support-refunds", "docs-editor"] and doc["plan_name"] == "small"
+    assert doc["plan_params"]["episodes_by_agent"] == {"docs-editor": 4, "support-refunds": 2}
+    assert not list((tmp_path / "run").glob("wait-*.json"))  # fakes need no host
+    assert not (tmp_path / "run" / cli.WRITE_LOG).exists()
+
+
+def test_the_real_github_budget_is_kept_in_the_run_directory(tmp_path: Path) -> None:
+    keys = (*cli.SECRET_KEYS, "AFW_FS_SERVER_JS")
+    values = {**dict.fromkeys(keys, "sk_test_x"), "GITHUB_SANDBOX_REPO": "o/r"}
+    budget = cli._real_boxes(tmp_path, values)["github"].budget
+    budget.note(2)
+    assert len((tmp_path / cli.WRITE_LOG).read_text().splitlines()) == 2
+    assert cli._real_boxes(tmp_path, values)["github"].budget.used() == 2
+
+
+def test_the_marker_is_a_secret_to_redact_and_to_scan_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in cli.SECRET_KEYS:
+        monkeypatch.delenv(name, raising=False)
+    env = tmp_path / "test.env"
+    env.write_text("GITHUB_SANDBOX_MARKER=marker-for-test\n")
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "env_after.json").write_text(json.dumps({"texts": {"a.txt": "marker-for-test\n"}}))
+    assert main(["package", str(run), "--dry-run-scan", "--env-file", str(env)]) == 1
+    out = capsys.readouterr().out
+    assert "the value of GITHUB_SANDBOX_MARKER" in out and "marker-for-test" not in out
+
+    seen: dict[str, Any] = {}
+
+    async def fake_collect(*_a: Any, **kw: Any) -> dict[str, Any]:
+        seen.update(kw)
+        return {"started": 0, "skipped": 0, "planned": 0, "stopped": None}
+
+    keys = (*cli.SECRET_KEYS, "GITHUB_SANDBOX_REPO", "AFW_FS_SERVER_JS")
+    env.write_text("".join(f"{k}=value-of-{k}\n" for k in keys))
+    for name in keys:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(cli, "_real_boxes", lambda *_a: {})
+    monkeypatch.setattr("agentfw.tier2.runner.collect", fake_collect)
+    real = ["collect", "--out", str(run), "--run-id", "r", "--sandboxes", "real"]
+    real += ["--model", "scripted", "--max-input-tokens", "1", "--max-output-tokens", "1"]
+    assert main([*real, "--env-file", str(env)]) == 0
+    assert "value-of-GITHUB_SANDBOX_MARKER" in seen["redact"]
+    assert set(seen["hosts"].urls) == {"stripe", "github"}  # a scripted model has no host
 
 
 def test_real_sandboxes_refuse_without_ceilings(

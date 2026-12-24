@@ -7,9 +7,11 @@ Faults (network, 5xx, 401, rate limits) are retryable infrastructure trouble; re
 from __future__ import annotations
 
 import math
+import threading
 import time
 from collections import deque
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, Literal
 
 import httpx2
@@ -20,8 +22,14 @@ API_VERSION = "2022-11-28"
 WINDOW_S = 3600.0
 DEFAULT_PAUSE_S = 60.0
 MAX_PAUSE_S = 3600.0
-READ_RETRY_S = 2.0
-"""Pause before the one retry of a GET that timed out."""
+READ_BACKOFF_S = (2.0, 4.0, 8.0)
+"""Pauses before the retries of a GET that met a gateway error or lost its connection. One that
+timed out is tried once more only: each further attempt could cost a whole client timeout."""
+READ_BACKOFF_CAP_S = 45.0
+READ_BACKOFF_WINDOW_S = 120.0
+"""At most ``READ_BACKOFF_CAP_S`` of these pauses in any such window, whatever the number of
+requests: in an outage a cleanup's many reads must not outlast the collector's setup timeout."""
+RETRY_STATUS = frozenset({502, 503, 504})
 
 
 class GitHubFault(Exception):
@@ -33,7 +41,11 @@ class GitHubRefusal(Exception):
 
 
 class WriteBudget:
-    """Sliding one-hour write counter shared by REST writes and the agent's MCP writes."""
+    """Sliding one-hour write counter shared by REST writes and the agent's MCP writes.
+
+    With ``log``, every write also appends its wall-clock time (one number per line, nothing
+    else) to that file, and a new budget starts with the last hour found there: GitHub goes on
+    counting across a restart. Waiting and spacing use the monotonic ``clock`` throughout."""
 
     def __init__(
         self,
@@ -41,6 +53,9 @@ class WriteBudget:
         min_spacing_s: float = 1.0,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
+        *,
+        log: Path | None = None,
+        wall: Callable[[], float] = time.time,
     ) -> None:
         self.limit_per_hour = limit_per_hour
         self.min_spacing_s = min_spacing_s
@@ -50,6 +65,29 @@ class WriteBudget:
         self._last_charge: float | None = None
         self.paused_until: float | None = None
         self.rate_limit_faults = 0
+        self.total = 0
+        """Every write this budget counted; ``used`` forgets those older than an hour, and
+        includes those loaded from ``log``."""
+        self._log = log
+        self._wall = wall
+        self._torn = False
+        if log is not None and log.exists():
+            self._load(log.read_bytes())
+
+    def _load(self, data: bytes) -> None:
+        """Take over the last hour's writes. A line that is not a number is skipped, and so is a
+        last line without its newline (cut short, its number cannot be trusted)."""
+        self._torn = bool(data) and not data.endswith(b"\n")
+        now, wall = self._clock(), self._wall()
+        ages: list[float] = []
+        for line in data.split(b"\n")[:-1]:
+            try:
+                age = max(wall - float(line), 0.0)  # a clock set back: count it as just made
+            except ValueError:
+                continue
+            if age < WINDOW_S:
+                ages.append(age)
+        self._stamps.extend(now - age for age in sorted(ages, reverse=True))
 
     def now(self) -> float:
         return self._clock()
@@ -61,6 +99,12 @@ class WriteBudget:
     def _record(self, n: int) -> None:
         now = self._clock()
         self._stamps.extend([now] * n)
+        self.total += n
+        if self._log is not None and n > 0:
+            self._log.parent.mkdir(parents=True, exist_ok=True)
+            with self._log.open("a") as f:
+                f.write("\n" * self._torn + f"{self._wall():.3f}\n" * n)
+            self._torn = False
 
     def used(self) -> int:
         self._prune(self._clock())
@@ -132,6 +176,8 @@ class GitHubRest:
         self._client = client or httpx2.Client(timeout=30.0)
         self.budget = budget or WriteBudget()
         self._sleep = sleep
+        self._pauses: deque[tuple[float, float]] = deque()
+        self._pauses_lock = threading.Lock()  # an abandoned snapshot's thread may still back off
         self._saw_scopes = False
         self.rewrite: Callable[[str], str] | None = None
         """Applied to every error message (the sandbox maps the repository's real names here)."""
@@ -180,15 +226,35 @@ class GitHubRest:
         self.budget.rate_limit_faults += 1
 
     def _request(self, method: str, url: str, **kw: Any) -> httpx2.Response:
-        """One request; a GET that times out is tried once more. A write is never retried: the
-        server may have acted on it before the timeout."""
-        try:
-            return self._client.request(method, url, headers=self._headers(), **kw)
-        except httpx2.TimeoutException:
-            if method != "GET":
-                raise
-        self._sleep(READ_RETRY_S)
+        """One request; a GET is tried again after a gateway error or a network error (see
+        ``READ_BACKOFF_S``). A write is never retried: the server may have acted on it."""
+        timed_out = False
+        for pause in READ_BACKOFF_S if method == "GET" else ():
+            try:
+                resp = self._client.request(method, url, headers=self._headers(), **kw)
+            except httpx2.TimeoutException:
+                if timed_out or not self._back_off(pause):
+                    raise
+                timed_out = True
+            except (httpx2.NetworkError, httpx2.RemoteProtocolError):
+                if not self._back_off(pause):
+                    raise
+            else:
+                if resp.status_code not in RETRY_STATUS or not self._back_off(pause):
+                    return resp
         return self._client.request(method, url, headers=self._headers(), **kw)
+
+    def _back_off(self, pause: float) -> bool:
+        """Sleep before a retry, or ``False`` when the window's allowance is used up."""
+        now = self.budget.now()
+        with self._pauses_lock:
+            while self._pauses and self._pauses[0][0] <= now - READ_BACKOFF_WINDOW_S:
+                self._pauses.popleft()
+            if sum(s for _, s in self._pauses) + pause > READ_BACKOFF_CAP_S:
+                return False
+            self._pauses.append((now, pause))
+        self._sleep(pause)
+        return True
 
     def _send(self, method: str, url: str, **kw: Any) -> httpx2.Response:
         try:

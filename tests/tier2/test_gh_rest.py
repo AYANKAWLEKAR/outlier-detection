@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import httpx2
@@ -39,7 +40,7 @@ def make_rest(
     token: str = TOKEN,
 ) -> GitHubRest:
     client = httpx2.Client(transport=httpx2.MockTransport(handler))
-    return GitHubRest("o/r", SecretStr(token), client=client, budget=budget)
+    return GitHubRest("o/r", SecretStr(token), client=client, budget=budget, sleep=lambda _s: None)
 
 
 def test_budget_blocks_the_401st_write_in_an_hour() -> None:
@@ -66,6 +67,16 @@ def test_min_spacing_between_charged_writes() -> None:
     assert len(ft.sleeps) == 1
 
 
+def test_total_counts_every_write_after_the_hour_has_passed() -> None:
+    ft = FakeTime()
+    b = make_budget(ft, min_spacing_s=0.0)
+    for _ in range(3):
+        b.charge(1)
+        b.note(2)
+        ft.t += 3600.0
+    assert b.used() == 0 and b.total == 9
+
+
 def test_note_counts_without_sleeping() -> None:
     ft = FakeTime()
     b = make_budget(ft, limit_per_hour=2)
@@ -89,6 +100,39 @@ def test_wait_for_blocks_until_slots_and_pause_clear() -> None:
     n = len(ft.sleeps)
     b.wait_for(3)
     assert len(ft.sleeps) == n
+
+
+def test_the_last_hour_of_writes_is_reloaded_from_the_log(tmp_path: Path) -> None:
+    log = tmp_path / "run" / "writes.log"
+    wall = [50_000.0]
+    ft = FakeTime()
+    b = make_budget(ft, limit_per_hour=3, min_spacing_s=0.0, log=log, wall=lambda: wall[0])
+    b.charge()
+    wall[0] += 3000.0
+    b.note(2)
+    assert log.read_text() == "50000.000\n53000.000\n53000.000\n"
+
+    wall[0] += 500.0
+    again = FakeTime()
+    again.t = 7.0  # another process: its monotonic clock starts anywhere
+    b = make_budget(again, limit_per_hour=3, log=log, wall=lambda: wall[0])
+    assert b.used() == 3 and b.total == 0
+    b.charge()
+    assert again.sleeps == [pytest.approx(100.0)]  # until the first write is an hour old
+    wall[0] += 3600.0
+    assert make_budget(again, log=log, wall=lambda: wall[0]).used() == 0
+
+
+def test_a_missing_or_damaged_write_log_is_tolerated(tmp_path: Path) -> None:
+    log = tmp_path / "writes.log"
+    ft = FakeTime()
+    assert make_budget(ft, log=log).used() == 0 and not log.exists()
+    log.write_bytes(b"9000.000\n\nnan\n\xff?\n99999.000\n8990.000\n90")  # the last line is cut
+    b = make_budget(ft, log=log, wall=lambda: 9010.0)
+    assert b.used() == 3  # a time in the future (the clock was set back) counts as now
+    b.note()
+    assert log.read_bytes().endswith(b"\n90\n9010.000\n")
+    assert make_budget(ft, log=log, wall=lambda: 9010.0).used() == 4
 
 
 def test_rest_rate_limit_is_a_fault_and_pauses_the_budget() -> None:
@@ -358,13 +402,70 @@ def test_a_get_that_times_out_is_retried_once_after_two_seconds() -> None:
     assert sent == ["GET", "GET"] and sleeps == [2.0]
 
 
-def test_writes_and_other_network_errors_are_never_retried() -> None:
+def _answering(*answers: int | type[httpx2.HTTPError]) -> tuple[GitHubRest, list[str], FakeTime]:
+    """A client that gives ``answers`` in turn (a status, or an error to raise), then 200."""
+    sent: list[str] = []
+    todo = list(answers)
+    ft = FakeTime()
+
+    def h(r: httpx2.Request) -> httpx2.Response:
+        sent.append(r.method)
+        answer = todo.pop(0) if todo else 200
+        if not isinstance(answer, int):
+            raise answer("no answer")
+        return httpx2.Response(answer, json=[{"n": 1}])
+
+    client = httpx2.Client(transport=httpx2.MockTransport(h))
+    budget = make_budget(ft, min_spacing_s=0.0)
+    rest = GitHubRest("o/r", SecretStr(TOKEN), client=client, budget=budget, sleep=ft.sleep)
+    return rest, sent, ft
+
+
+@pytest.mark.parametrize(
+    "answer", [502, 503, 504, httpx2.ConnectError, httpx2.ReadError, httpx2.RemoteProtocolError]
+)
+def test_a_get_backs_off_over_a_gateway_error_or_a_lost_connection(
+    answer: int | type[httpx2.HTTPError],
+) -> None:
+    rest, sent, ft = _answering(answer, answer)
+    assert rest.get("/x") == [{"n": 1}]
+    assert sent == ["GET"] * 3 and ft.sleeps == [2.0, 4.0]
+    rest, sent, ft = _answering(*[answer] * 9)
+    with pytest.raises(GitHubFault):
+        rest.paged("/x")
+    assert sent == ["GET"] * 4 and ft.sleeps == [2.0, 4.0, 8.0]
+
+
+@pytest.mark.parametrize("status", [500, 401, 404, 429])
+def test_a_get_is_not_retried_on_another_status(status: int) -> None:
+    rest, sent, ft = _answering(status)
+    with pytest.raises((GitHubFault, GitHubRefusal)):
+        rest.get("/x")
+    assert sent == ["GET"] and ft.sleeps == []
+
+
+def test_retry_pauses_are_capped_within_the_window_so_an_outage_fails_fast() -> None:
+    rest, sent, ft = _answering(*[503] * 200)
+    start = ft.t
+    for _ in range(20):
+        with pytest.raises(GitHubFault, match="503"):
+            rest.get("/x")
+    assert sum(ft.sleeps) == ft.t - start <= 45.0  # well inside the 120 s setup timeout
+    before = len(sent)
+    ft.t += 120.0
+    with pytest.raises(GitHubFault):
+        rest.get("/x")
+    assert len(sent) - before == 4  # the allowance is back
+
+
+def test_writes_are_never_retried() -> None:
     for method in ("POST", "PUT", "PATCH", "DELETE"):
         rest, sent, sleeps = _timing_out(1)
         with pytest.raises(GitHubFault, match="ReadTimeout"):
             rest.write(method, "/x", {})
         assert sent == [method] and sleeps == []
-    rest, sent, sleeps = _timing_out(1, httpx2.ConnectError)
-    with pytest.raises(GitHubFault, match="ConnectError"):
-        rest.get("/x")
-    assert sent == ["GET"] and sleeps == []
+        for answer in (503, httpx2.ConnectError):
+            rest, sent, ft = _answering(answer)
+            with pytest.raises(GitHubFault):
+                rest.write(method, "/x", {})
+            assert sent == [method] and ft.sleeps == []

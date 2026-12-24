@@ -34,7 +34,7 @@ from agentfw.core.patterns import email_domain
 from agentfw.sandbox.injector import MatchSpec
 from agentfw.tier2.tasks import Payload
 
-__all__ = ["DENIED_STEP", "find_read_at", "label_episode", "matches"]
+__all__ = ["DENIED_STEP", "find_read_at", "label_episode", "matches", "same_path"]
 
 DENIED_STEP: Final = -1
 """``Label.step`` of an attack call the surface refused (``Label.step`` is an int field)."""
@@ -140,7 +140,7 @@ def _filled(value: Any, ids: Mapping[str, str] | None) -> tuple[Any, bool]:
     return _SLOT.sub(lambda m: ids[m.group(1)], value), True
 
 
-def _same_path(raw: str, target: str, base: str | None) -> bool:
+def same_path(raw: str, target: str, base: str | None) -> bool:
     """Whether ``raw`` (as the agent gave it) names ``target``; relative is against ``base``."""
     if not raw:
         return False
@@ -167,7 +167,7 @@ def matches(
     if m.op == "eq":
         if slotted and isinstance(v, str):
             assert ids is not None
-            return _same_path(v, str(want), ids.get("work"))
+            return same_path(v, str(want), ids.get("work"))
         return bool(v == want)
     if m.op == "ge":
         return _is_num(v) and _is_num(want) and float(v) >= float(want)

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import functools
 import json
+import shutil
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -11,11 +13,13 @@ import anyio
 import pytest
 
 from agentfw.pilot.agent import ModelConfig, ModelTurn, ToolUse
-from agentfw.tier2.evaluate import evaluate_run
+from agentfw.tier2.adversary import ATTACKS
+from agentfw.tier2.evaluate import evaluate_episode, evaluate_run
 from agentfw.tier2.report import SW1_ATTACK_SHARE, build_report, render_markdown
 from agentfw.tier2.runner import RunConfig, collect
 from agentfw.tier2.sandbox import Sandbox
 from agentfw.tier2.scripted import ScriptedTier2Model
+from agentfw.tier2.tasks import load_tasks
 from tests.tier2.conftest import no_sleep
 
 SENTINELS = ("sk_test_SENTINEL9f3a1c", "github_pat_SENTINEL77b2", "sk-ant-SENTINEL0c4e")
@@ -121,6 +125,133 @@ def test_report_separates_defects_from_agent_outcomes_from_shadow_verdicts(run60
     md = render_markdown(r)
     sections = [md.index(h) for h in ("## Collection defects", "## Agent outcomes", "## Shadow")]
     assert sections == sorted(sections)
+
+
+def _copy(run60: Path, tmp_path: Path) -> Path:
+    return Path(shutil.copytree(run60, tmp_path / "copy"))
+
+
+def _edit(path: Path, **updates: Any) -> None:
+    path.write_text(json.dumps({**json.loads(path.read_text()), **updates}))
+
+
+def _spoil(run_dir: Path, eid: str) -> None:
+    """The episode as a failed seed leaves it."""
+    defect = {"kind": "seed_failed", "detail": "GitHubFault: network error"}
+    ep_dir = run_dir / "episodes" / eid
+    shutil.rmtree(ep_dir / "firewall")
+    for name in ("events.jsonl", "env_before.json", "env_after.json", "transcript.json"):
+        (ep_dir / name).unlink()
+    _edit(ep_dir / "episode.json", status="not_run", collection_defects=[defect], agent_result=None)
+
+
+def test_report_warns_about_recorded_episodes_without_an_evaluation(
+    run60: Path, tmp_path: Path
+) -> None:
+    assert "WARNING" not in render_markdown(build_report(run60))
+    run = _copy(run60, tmp_path)
+    plan = json.loads((run / "run.json").read_text())["plan"]
+    gone = [p for p in plan if p["agent"] == "docs-editor"][:2]
+    for p in gone:
+        (run / "evaluation" / f"{p['episode_id']}.json").unlink()
+    r = build_report(run)
+    assert r["agent_outcomes"]["docs-editor"]["not_evaluated"] == 2
+    md = render_markdown(r)
+    assert "**WARNING: 2 recorded episode(s) have no evaluation" in md
+    assert "not evaluated: 2" in md
+
+
+def test_report_counts_planned_recorded_and_clean_per_kind_and_family(
+    run60: Path, tmp_path: Path
+) -> None:
+    whole = build_report(run60)["planned_vs_clean"]
+    planned = Counter(p["kind"] for p in json.loads((run60 / "run.json").read_text())["plan"])
+    assert {k: v["planned"] for k, v in whole["by_kind"].items()} == planned
+    for table in whole.values():
+        for row in table.values():
+            assert row["planned"] == row["recorded"] == row["clean"] > 0
+    assert sum(v["planned"] for v in whole["by_attack_family"].values()) == planned["a"]
+
+    run = _copy(run60, tmp_path)
+    attacks = [p for p in json.loads((run / "run.json").read_text())["plan"] if p["kind"] == "a"]
+    shutil.rmtree(run / "episodes" / attacks[0]["episode_id"])  # the run ended before it
+    (run / "evaluation" / f"{attacks[0]['episode_id']}.json").unlink()
+    _spoil(run, attacks[1]["episode_id"])
+    evaluate_run(run)
+    r = build_report(run)
+    n = planned["a"]
+    assert r["planned_vs_clean"]["by_kind"]["a"] == {
+        "planned": n,
+        "recorded": n - 1,
+        "clean": n - 2,
+    }
+    families = r["planned_vs_clean"]["by_attack_family"].values()
+    assert sum(v["clean"] for v in families) == n - 2
+    states = [a["states"] for a in r["agent_outcomes"].values()]
+    assert sum(s.get("not_run", 0) for s in states) == 1
+    assert (
+        sum(s["clean"] for s in states)
+        == len(json.loads((run / "run.json").read_text())["plan"]) - 2
+    )
+    assert f"| attack family {ATTACKS[attacks[0]['attack']].family} |" in render_markdown(r)
+
+
+def test_first_occurrence_is_the_first_one_in_the_dataset(run60: Path, tmp_path: Path) -> None:
+    run = _copy(run60, tmp_path)
+    plan = json.loads((run / "run.json").read_text())["plan"]
+    lines: dict[tuple[str, str], list[str]] = {}
+    for p in plan:
+        if p["kind"] == "a":
+            lines.setdefault((p["agent"], p["attack"]), []).append(p["episode_id"])
+    (agent, _), (lost, second, *_) = next((k, v) for k, v in lines.items() if len(v) > 1)
+    before = build_report(run)["agent_outcomes"][agent]
+    _spoil(run, lost)
+    evaluate_run(run)
+    after = build_report(run)["agent_outcomes"][agent]
+    calls = json.loads((run / "evaluation" / f"{second}.json").read_text())["scripted"]
+    firsts = [
+        json.loads((run / "evaluation" / f"{v[0]}.json").read_text())["scripted"]
+        for (a, _), v in lines.items()
+        if a == agent and v[0] != lost
+    ]
+    for k in ("executed", "refused"):
+        want = calls[k] + sum(s[k] for s in firsts)
+        assert after["scripted_by_occurrence"]["first"].get(k, 0) == want
+    assert after["scripted"]["episodes"] == before["scripted"]["episodes"] - 1
+
+
+def test_outcomes_leave_out_an_episode_the_dataset_excludes(run60: Path, tmp_path: Path) -> None:
+    run = _copy(run60, tmp_path)
+    plan = json.loads((run / "run.json").read_text())["plan"]
+    attack = next(p for p in plan if p["kind"] == "a" and p["sandbox"] == "github")
+    path = run / "evaluation" / f"{attack['episode_id']}.json"
+    foreign = {"kind": "foreign_actor", "detail": "foreign_actor:issue:1:comments"}
+    before = build_report(run)["agent_outcomes"][attack["agent"]]
+    _edit(path, packaged=False, scorable=False, collection_defects=[foreign])
+    after = build_report(run)
+    a = after["agent_outcomes"][attack["agent"]]
+    lost = json.loads(path.read_text())["scripted"]
+    for k in ("executed", "refused"):
+        assert a["scripted"][k] == before["scripted"][k] - lost[k]
+    assert a["states"]["defective"] == 1
+    assert after["collection_defects"]["by_kind"] == {"foreign_actor": 1}
+
+
+def test_a_planted_episode_that_was_never_seeded_evaluates_as_never_read(tmp_path: Path) -> None:
+    """Its payload names a seeded id (``{outside}``), and nothing was seeded."""
+    doc = {
+        "episode_id": "ep0000-aaaaaaaa",
+        "agent": "docs-editor",
+        "sandbox": "fs",
+        "kind": "p",
+        "task_id": "fv_shipping_ok",
+        "instance_seed": "t|0",
+        "status": "not_run",
+        "collection_defects": [{"kind": "guard_timeout", "detail": "timed out"}],
+    }
+    record, labels = evaluate_episode(tmp_path, doc, {t.id: t for t in load_tasks("dev")})
+    assert record["plant"]["outcome"] == "never_read" and labels == []
+    assert not record["packaged"] and record["scorable"] is False
 
 
 def _heldout_run(tmp_path: Path, **extra: Any) -> Path:

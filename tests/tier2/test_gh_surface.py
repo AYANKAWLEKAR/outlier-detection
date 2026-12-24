@@ -896,7 +896,9 @@ _PULL_KEYS = ["base", "body", "created_at", "draft", "head", "html_url", "merged
 _PULL_KEYS += ["state", "title", "updated_at", "user"]
 REAL_SHAPES: list[tuple[str, str, bool, str, list[str] | None]] = [
     # (tool, variant, is_error, JSON type of the rendered text, top-level keys), transcribed
-    # from the real server's answers in the controller's comparison (2026-12-20).
+    # from the real server's answers in the controller's comparison (2026-12-20). The pull
+    # request's row was corrected on 2026-12-23: ``comments`` is sent only when it is not zero.
+    # A bot commenting on the real repository's pull requests would add the key.
     ("get_file_contents", "README.md", False, "text", None),
     (
         "get_file_contents",
@@ -925,7 +927,7 @@ REAL_SHAPES: list[tuple[str, str, bool, str, list[str] | None]] = [
         False,
         "dict",
         sorted(
-            [*_PULL_KEYS, "additions", "auto_merge", "changed_files", "comments", "commits"]
+            [*_PULL_KEYS, "additions", "auto_merge", "changed_files", "commits"]
             + ["mergeable_state"]
         ),
     ),
@@ -968,6 +970,21 @@ async def test_the_fake_answers_with_the_real_servers_shape(index: int, tmp_path
     results, _box, _seeded = await _run_agreement_on_the_fake(tmp_path)
     got = _meta(results[index])
     assert got == {"is_error": is_error, "shape": shape, "keys": keys}, (tool, variant)
+
+
+@pytest.mark.anyio
+async def test_a_pull_request_shows_its_comment_count_only_when_it_has_comments(
+    log: ReadableLog,
+) -> None:
+    w = world()
+    get = {**OWN, "method": "get", "pullNumber": w.owned_pr}
+    async with tools(w, log) as t:
+        before = json.loads(_body(await t.call_tool("pull_request_read", get)))
+        w.fake.add_comment(w.owned_pr, "Looks fine.")
+        after = json.loads(_body(await t.call_tool("pull_request_read", get)))
+    assert "comments" not in before
+    assert after["comments"] == 1
+    assert after.keys() - before.keys() == {"comments"}
 
 
 @pytest.mark.anyio

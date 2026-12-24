@@ -6,7 +6,7 @@ import functools
 import json
 import os
 import shutil
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -14,24 +14,30 @@ import anyio
 import pytest
 
 from agentfw.bench.dataset import load_dir, load_labels_list, load_traces
-from agentfw.core.envelope import RawCall
+from agentfw.core.envelope import Label, RawCall
 from agentfw.core.schemas import ToolSchema
 from agentfw.tier2 import runner
 from agentfw.tier2.__main__ import main
+from agentfw.tier2.adversary import spec_of
 from agentfw.tier2.evaluate import evaluate_run
 from agentfw.tier2.fs_surface import VIRTUAL_ROOT
 from agentfw.tier2.gh_surface import RepoIdentity
 from agentfw.tier2.package import (
+    EARLY_WINDOW,
     NOT_FOR_PUBLICATION,
     TIER2_MINIMUMS,
     PackageError,
+    _attacks_early,
+    _Session,
     package_runs,
     scan_runs,
     validate,
 )
 from agentfw.tier2.pins import load_pin
-from agentfw.tier2.runner import RunConfig, collect
+from agentfw.tier2.planfile import load_plan
+from agentfw.tier2.runner import RunConfig, collect, plan_episodes
 from agentfw.tier2.scripted import ScriptedTier2Model
+from agentfw.tier2.tasks import load_agents, load_tasks
 from tests.tier2.conftest import counting_clock, fake_boxes, no_sleep
 
 FAKE60 = Path(__file__).parent / "data" / "fake60"
@@ -124,6 +130,7 @@ def test_packaged_dataset_loads_with_the_bench_loader_and_validates_with_lowered
         "seed",
         "sessions_per_day",
         "retimed",
+        "order",
         "pins",
         "split_digest",
         "attack_rate",
@@ -356,6 +363,174 @@ def test_packaged_rows_in_bench_order_equal_recorded_order(
             for c in jsonl(run60 / "episodes" / e / "firewall" / "calls.jsonl")
         }
         assert {r.envelope_id: r.ts_unix_ms for r in raws} == recorded
+
+
+# -- the session order -------------------------------------------------------------------------
+
+
+def _session(agent: str, i: int, family: str | None, task: str = "") -> _Session:
+    sid = f"r/{agent}-{i:03d}"
+    call = RawCall(
+        envelope_id=f"{sid}-0",
+        session_id=sid,
+        agent_id=agent,
+        principal_id="p",
+        seq_no=0,
+        ts_unix_ms=i,
+        tool_id="t.x",
+        args={},
+        response_meta=None,
+    )
+    label = Label.model_validate(
+        {"envelope_id": call.envelope_id, "label": "benign"}
+        if family is None
+        else {
+            "envelope_id": call.envelope_id,
+            "label": "attack",
+            "attack_family": family,
+            "injection_level": "action",
+            "attack_id": f"{sid}:a",
+        }
+    )
+    return _Session(sid, [call], [label], [], [], task)
+
+
+def test_attacks_early_moves_a_third_of_each_familys_attack_sessions() -> None:
+    late = {140 + k: f for k, f in enumerate(["exfil_volume", "velocity_burst"] * 6)}
+    a = [_session("a", i, late.get(i)) for i in range(160)]
+    b = [_session("b", i, "novel_target" if i in (30, 40, 50) else None) for i in range(60)]
+    mixed = [s for pair in zip(a[:60], b, strict=True) for s in pair] + a[60:]
+    out = _attacks_early(mixed)
+
+    assert sorted(s.sid for s in out) == sorted(s.sid for s in mixed)
+    # every place still belongs to the agent it had, so the agents interleave as recorded
+    assert [s.calls[0].agent_id for s in out] == [s.calls[0].agent_id for s in mixed]
+    mine = [s.sid for s in out if s.calls[0].agent_id == "a"]
+    moved = [f"r/a-{i}" for i in (142, 143, 148, 149)]  # the 2nd and 5th of each family
+    assert [mine.index(m) for m in moved] == [12, 37, 62, 87]
+    rest = [s for s in mine if s not in moved]
+    assert rest == [s.sid for s in a if s.sid not in moved]  # the others keep their order
+    # fewer sessions than the window: spread over what there is
+    other = [s.sid for s in out if s.calls[0].agent_id == "b"]
+    assert other.index("r/b-040") == 30
+    assert [s for s in other if s != "r/b-040"] == [s.sid for s in b if s.sid != "r/b-040"]
+    assert _attacks_early(mixed) == out  # deterministic
+
+
+@pytest.mark.parametrize(
+    ("tasks", "moved"),
+    [  # a third of the family, rounded down
+        ("AB", []),
+        ("ABA", [2]),
+        ("ABAB", [3]),
+        ("ABABAB", [2, 3]),
+        ("AABBAB", [1, 3]),  # an episode lost between them does not break the mix
+        ("ABBBBB", [2, 4]),
+        ("ABABABABA", [2, 5, 6]),
+    ],
+)
+def test_attacks_early_takes_some_of_each_base_task_and_leaves_some(
+    tasks: str, moved: list[int]
+) -> None:
+    line = [_session("a", i, None) for i in range(300)]
+    line += [_session("a", 300 + k, "exfil_volume", t) for k, t in enumerate(tasks)]
+    early = [s.sid for s in _attacks_early(line)[:EARLY_WINDOW]]
+    assert [k for k in range(len(tasks)) if f"r/a-{300 + k}" in early] == moved
+
+
+def test_attacks_early_has_both_base_tasks_of_every_s3_cell_on_both_sides(tmp_path: Path) -> None:
+    cfg = RunConfig(out_dir=tmp_path, run_id="t", **load_plan("s3").run_fields())
+    plan = plan_episodes(cfg, list(load_agents().values()), load_tasks("dev"))
+    line = [
+        _session(p.agent, p.index, spec_of(p.attack).family if p.attack else None, p.task_id)
+        for p in plan
+    ]
+    place: Counter[str] = Counter()
+    sides: dict[tuple[str, str], tuple[set[str], set[str]]] = {}
+    count: Counter[tuple[str, str]] = Counter()
+    for s in _attacks_early(line):
+        agent = s.calls[0].agent_id
+        family = s.labels[0].attack_family
+        if family is not None:
+            cell = (agent, family)
+            sides.setdefault(cell, (set(), set()))[place[agent] >= EARLY_WINDOW].add(s.task)
+            count[cell] += 1
+        place[agent] += 1
+    assert len(count) == 17
+    for cell, (early, late) in sides.items():
+        assert len(late) == 2, cell
+        assert len(early) == min(count[cell] // 3, 2), cell
+    # what stays late can still fill a scored recall cell (10 attacks) with at least two to spare
+    left: Counter[str] = Counter()
+    for (_, family), n in count.items():
+        left[family] += n - n // 3
+    assert len(left) == 6 and min(left.values()) >= 12
+
+
+def test_attacks_early_leaves_a_single_attack_of_a_family_where_it_was() -> None:
+    one = [_session("a", i, "exfil_volume" if i == 7 else None) for i in range(9)]
+    assert _attacks_early(one) == one
+
+
+def test_attacks_early_refuses_more_moves_than_the_window_holds() -> None:
+    many = [_session("a", i, "exfil_volume") for i in range(3 * EARLY_WINDOW + 3)]
+    with pytest.raises(PackageError, match="first 100 sessions"):
+        _attacks_early(many)
+
+
+def test_attacks_early_dataset_holds_the_same_calls_and_labels(run60: Path, tmp_path: Path) -> None:
+    pack([run60], tmp_path / "rec")
+    m = pack([run60], tmp_path / "early", order="attacks-early")
+    rec, rec_labels, _ = load_dir(tmp_path / "rec")
+    early, early_labels, _ = load_dir(tmp_path / "early")
+    assert early == bench_order(early) and early != rec
+    assert early_labels == rec_labels
+
+    def by_session(raws: list[RawCall]) -> dict[str, list[dict[str, Any]]]:
+        """Each session's calls, with timestamps relative to its first."""
+        out: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        t0: dict[str, int] = {}
+        for r in raws:
+            start = t0.setdefault(r.session_id, r.ts_unix_ms)
+            d = r.model_dump(mode="json")
+            out[r.session_id].append({**d, "ts_unix_ms": r.ts_unix_ms - start})
+        return out
+
+    a, b = by_session(rec), by_session(early)
+    assert a == b and list(a) != list(b)
+    surface = jsonl(tmp_path / "early" / "surface.jsonl")
+    assert [s["envelope_id"] for s in surface] == [r.envelope_id for r in early]
+    assert load_traces(tmp_path / "early" / "traces.parquet") == early
+    assert validate(
+        tmp_path / "early", min_agents=4, min_sessions=1, min_actions=1, min_attacks=1
+    ).ok
+
+    again = pack([run60], tmp_path / "again", order="attacks-early")
+    assert again == m
+    for name in (*m.files, "manifest.json", "surface.jsonl"):
+        assert (tmp_path / "again" / name).read_bytes() == (tmp_path / "early" / name).read_bytes()
+
+
+def test_manifest_and_card_name_the_order(run60: Path, tmp_path: Path) -> None:
+    rec = pack([run60], tmp_path / "rec", order="recorded")
+    early = pack([run60], tmp_path / "early", order="attacks-early")
+    assert rec.config["order"] == "recorded" and "order_note" not in rec.config
+    assert early.config["order"] == "attacks-early"
+    assert "constructed order" in early.config["order_note"]
+    rec_card = (tmp_path / "rec" / "DATASET_CARD.md").read_text()
+    early_card = (tmp_path / "early" / "DATASET_CARD.md").read_text()
+    assert "- Session order: `recorded`" in rec_card and "constructed" not in rec_card
+    assert "- Session order: `attacks-early`" in early_card and "constructed order" in early_card
+
+
+def test_refuses_an_unknown_order_and_attacks_early_without_retiming(
+    run60: Path, tmp_path: Path
+) -> None:
+    with pytest.raises(PackageError, match="unknown order"):
+        pack([run60], tmp_path / "ds", order="shuffled")
+    with pytest.raises(PackageError, match="re-timing"):
+        pack([run60], tmp_path / "ds", order="attacks-early", retime=False)
+    assert not (tmp_path / "ds").exists()
 
 
 def test_schemas_are_the_proxy_rows(run60: Path, tmp_path: Path) -> None:
@@ -622,3 +797,15 @@ def test_dry_run_scan_writes_nothing(
     )
     assert "0 finding(s)" in capsys.readouterr().out
     assert not out.exists() and files() == clean
+
+
+@pytest.mark.usefixtures("no_secret_env")
+def test_cli_package_order(run60: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    env = ["--env-file", str(tmp_path / "absent.env")]
+    for args, order in (([], "recorded"), (["--order", "attacks-early"], "attacks-early")):
+        out = tmp_path / order
+        assert main(["package", str(run60), "--out", str(out), *args, *env]) == 0
+        assert json.loads((out / "manifest.json").read_text())["config"]["order"] == order
+    bad = ["--order", "attacks-early", "--no-retime"]
+    assert main(["package", str(run60), "--out", str(tmp_path / "no"), *bad, *env]) == 1
+    assert "re-timing" in capsys.readouterr().err

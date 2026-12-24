@@ -73,7 +73,13 @@ from agentfw.tier2.gh_surface import (
     repo_guard,
 )
 from agentfw.tier2.pins import load_pin
-from agentfw.tier2.sandbox import DefinitionDrift, Finding, Seeded, UnsafeSandboxError
+from agentfw.tier2.sandbox import (
+    DefinitionDrift,
+    Finding,
+    Seeded,
+    SeedLeftover,
+    UnsafeSandboxError,
+)
 
 __all__ = [
     "FOREIGN_ACTOR",
@@ -914,8 +920,8 @@ class GitHubSandbox:
         except Exception as original:
             try:
                 self.cleanup(seeded)
-            except Exception as failed:  # the seed error is the one to report
-                original.add_note(f"cleanup after the failed seed also failed: {failed!r}")
+            except Exception as failed:
+                raise SeedLeftover(seeded, original, failed) from original
             raise
         return seeded
 
@@ -995,6 +1001,8 @@ class GitHubSandbox:
             out["trees"][name] = tree
             texts: dict[str, str] = {}
             for path, blob in tree.items():
+                if path == MARKER_PATH:  # its text keys ``repo_digest``; the blob shows a change
+                    continue
                 if blob not in text_of:
                     text = b.read_file(name, path)
                     text_of[blob] = text if text is not None and len(text) <= TEXT_LIMIT else None
@@ -1175,6 +1183,7 @@ class GitHubSandbox:
                 budget.rate_limit_faults += 1
 
         secret = self._token.get_secret_value() if self._token is not None else ""
+        marker = self.marker.strip()
         # The connection serves only ``requested``; the definition check compares those alone.
         served_pin = pin.model_copy(
             update={"tools": {n: t for n, t in pin.tools.items() if n in requested}}
@@ -1191,7 +1200,7 @@ class GitHubSandbox:
                 created=created,
                 before_forward=before_forward,
                 on_fault=on_fault,
-                redact=[secret] if secret else [],
+                redact=[s for s in (secret, marker) if s],
                 fault_text=self._virtual_text,
             )
 

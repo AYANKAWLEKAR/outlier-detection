@@ -2,14 +2,15 @@
 
     probe fs|github [--write]          read a server's tool list (and rewrite its pin)
     init-github                        marker file and baseline tag in the sandbox repository
-    collect --out DIR --run-id ID [--agents a,b] [--episodes-per-agent N]
+    collect --out DIR --run-id ID [--agents a,b] [--episodes-per-agent N | --plan-file NAME|PATH]
         [--sandboxes fake|real] [--model anthropic|scripted]
         [--max-input-tokens N --max-output-tokens N] [--cache]
         [--split dev|heldout --i-understand-heldout] [--env-file .env]
     evaluate DIR [--i-understand-heldout]  findings and labels of a collected run
     report DIR                         the collection report (report.json, report.md)
-    package RUN_DIR... --out DIR [--no-retime] [--sessions-per-day N] [--dry-run-scan]
-        [--env-file .env]              evaluated runs into the bench dataset format
+    package RUN_DIR... --out DIR [--order recorded|attacks-early] [--no-retime]
+        [--sessions-per-day N] [--dry-run-scan] [--env-file .env]
+                                       evaluated runs into the bench dataset format
     validate DIR [--min-agents N --min-sessions N --min-actions N --min-attacks N]
         [--env-file .env]              check a packaged dataset (Tier-2 minimums by default)
     check-live RUN_DIR [--env-file .env]
@@ -19,8 +20,18 @@
 ``package`` and ``check-live`` read ``GITHUB_SANDBOX_REPO`` too, only to refuse a run in which the
 repository's real name appears; it is never printed there.
 
-Secrets (``ANTHROPIC_API_KEY``, ``STRIPE_SECRET_KEY``, ``GITHUB_SANDBOX_TOKEN``) are read from
-the environment or the env file, never printed, and scrubbed from everything a run writes.
+``collect`` exits 0 when every planned episode is recorded and 3 when the run stopped before that
+(``stopped: <reason>`` is printed and a ``stop-*.json`` written: ``cleanup_failed``,
+``seed_timeout``, ``consecutive_defects``, ``rate_limit``, ``token_ceiling`` or
+``hosts_unreachable``); running the same command again resumes it. 2 is a usage or settings error.
+
+``--plan-file`` names a plan of counts (``s3``, ``s3-smoke``: ``agentfw/tier2/plans``) or a path to
+one. Before each episode ``collect`` waits up to an hour for the real hosts it needs. The times of
+GitHub writes are kept in the run directory (``github_writes.log``) for the hourly budget.
+
+Secrets (``ANTHROPIC_API_KEY``, ``STRIPE_SECRET_KEY``, ``GITHUB_SANDBOX_TOKEN``,
+``GITHUB_SANDBOX_MARKER``) are read from the environment or the env file, never printed, and
+scrubbed from everything a run writes.
 """
 
 from __future__ import annotations
@@ -35,6 +46,7 @@ from pathlib import Path
 from typing import Any
 
 import anyio
+import yaml
 from pydantic import SecretStr
 
 from agentfw.tier2 import probe
@@ -52,7 +64,19 @@ ENV_KEYS = (
     "STRIPE_SECRET_KEY",
     "ANTHROPIC_API_KEY",
 )
-SECRET_KEYS = ("ANTHROPIC_API_KEY", "STRIPE_SECRET_KEY", "GITHUB_SANDBOX_TOKEN")
+SECRET_KEYS = (
+    "ANTHROPIC_API_KEY",
+    "STRIPE_SECRET_KEY",
+    "GITHUB_SANDBOX_TOKEN",
+    "GITHUB_SANDBOX_MARKER",
+)
+"""Scrubbed from what a run writes and scanned for. The marker opens nothing, but it keys
+``repo_digest``: with it the repository's real name can be guessed back."""
+WRITE_LOG = "github_writes.log"
+"""In the run directory: the wall-clock time of each GitHub write, one per line."""
+DEFAULT_EPISODES = 12
+STOPPED_EARLY = 3
+"""Exit code of a ``collect`` that ended before the plan did (see the module doc)."""
 
 
 def load_dotenv_values(path: Path = Path(".env")) -> dict[str, str]:
@@ -162,6 +186,7 @@ def _real_boxes(out: Path, values: Mapping[str, str]) -> dict[str, Any]:
             values["GITHUB_SANDBOX_REPO"],
             SecretStr(values["GITHUB_SANDBOX_TOKEN"]),
             values["GITHUB_SANDBOX_MARKER"],
+            budget=WriteBudget(log=out / WRITE_LOG),
         ),
         "fs": FsSandbox.server(out, "node", Path(values["AFW_FS_SERVER_JS"])),
     }
@@ -171,6 +196,8 @@ def _collect(args: argparse.Namespace) -> int:
     from agentfw.pilot.agent import AnthropicModel, ModelClient, ModelConfig
     from agentfw.tier2.fs_world import FsSandbox
     from agentfw.tier2.gh_world import GitHubSandbox
+    from agentfw.tier2.planfile import load_plan
+    from agentfw.tier2.reach import MODEL, SANDBOX_URLS, HostGate, origin
     from agentfw.tier2.runner import RunConfig, TokenBudget, collect
     from agentfw.tier2.scripted import ScriptedTier2Model
     from agentfw.tier2.stripe_box import StripeSandbox
@@ -185,10 +212,28 @@ def _collect(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+    per_agent = args.episodes_per_agent
+    planned: dict[str, Any] = {
+        "episodes_per_agent": DEFAULT_EPISODES if per_agent is None else per_agent
+    }
+    if args.plan_file is not None:
+        if args.agents or per_agent is not None:
+            print(
+                "collect: --plan-file sets the agents and their episodes; leave out --agents and "
+                "--episodes-per-agent",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            planned = load_plan(args.plan_file).run_fields()
+        except (OSError, ValueError, yaml.YAMLError) as e:
+            print(f"collect: --plan-file: {e}", file=sys.stderr)
+            return 2
     redact: list[str] = []
+    urls: dict[str, Sequence[str]] = {}
     boxes: dict[str, Any]
     if args.sandboxes == "real":
-        wanted = (*SECRET_KEYS, "GITHUB_SANDBOX_REPO", "GITHUB_SANDBOX_MARKER", "AFW_FS_SERVER_JS")
+        wanted = (*SECRET_KEYS, "GITHUB_SANDBOX_REPO", "AFW_FS_SERVER_JS")
         values = _settings(args.env_file, wanted)
         missing = [k for k in wanted if k not in values]
         if missing:
@@ -198,6 +243,7 @@ def _collect(args: argparse.Namespace) -> int:
             return 2
         redact = [values[k] for k in SECRET_KEYS]
         boxes = _real_boxes(args.out, values)
+        urls.update(SANDBOX_URLS)
     else:
         boxes = {
             "stripe": StripeSandbox.fake(),
@@ -220,23 +266,29 @@ def _collect(args: argparse.Namespace) -> int:
             api_key=key, timeout=config.request_timeout_s, max_retries=2
         )
         model = AnthropicModel(config, client)
+        urls[MODEL] = (origin(str(client.base_url)),)
     budget = None
     if None not in ceilings:
         budget = TokenBudget(max_input=args.max_input_tokens, max_output=args.max_output_tokens)
     cfg = RunConfig(
         out_dir=args.out,
         run_id=args.run_id,
-        episodes_per_agent=args.episodes_per_agent,
         agents=tuple(a for a in (args.agents or "").split(",") if a),
         split=args.split,
         budget=budget,
         cache=args.cache,
         code_version=_code_version(),
+        **planned,
     )
 
     async def run() -> dict[str, Any]:
         return await collect(
-            cfg, boxes, model, allow_heldout=args.i_understand_heldout, redact=redact
+            cfg,
+            boxes,
+            model,
+            allow_heldout=args.i_understand_heldout,
+            redact=redact,
+            hosts=HostGate(urls) if urls else None,
         )
 
     out = anyio.run(run)
@@ -244,7 +296,7 @@ def _collect(args: argparse.Namespace) -> int:
         f"{args.out}: {out['started']} episode(s) run, {out['skipped']} already recorded, "
         f"{out['planned']} planned; stopped: {out['stopped'] or 'no'}"
     )
-    return 0
+    return STOPPED_EARLY if out["stopped"] is not None else 0
 
 
 def _evaluate(run_dir: Path, allow_heldout: bool) -> int:
@@ -268,7 +320,7 @@ def _report(run_dir: Path) -> int:
 
 
 def _secret_values(env_file: Path) -> dict[str, str]:
-    """The three secret values, from the environment or ``env_file``; the names of those not
+    """The secret values, from the environment or ``env_file``; the names of those not
     set are printed (never a value)."""
     values = _settings(env_file, SECRET_KEYS)
     missing = [k for k in SECRET_KEYS if k not in values]
@@ -308,6 +360,7 @@ def _package(args: argparse.Namespace) -> int:
         m = package.package_runs(
             args.run_dirs,
             args.out,
+            order=args.order,
             sessions_per_day=args.sessions_per_day,
             retime=not args.no_retime,
             secrets=secrets,
@@ -392,7 +445,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     c.add_argument("--out", type=Path, required=True, help="run directory")
     c.add_argument("--run-id", required=True)
     c.add_argument("--agents", default="", help="comma-separated agent ids (default: all)")
-    c.add_argument("--episodes-per-agent", type=int, default=12)
+    c.add_argument(
+        "--episodes-per-agent", type=int, default=None, help=f"default: {DEFAULT_EPISODES}"
+    )
+    c.add_argument("--plan-file", default=None, help="a plan of counts: s3, s3-smoke or a path")
     c.add_argument("--sandboxes", choices=["fake", "real"], default="fake")
     c.add_argument("--model", choices=["anthropic", "scripted"], default="anthropic")
     c.add_argument("--max-input-tokens", type=int, default=None)
@@ -409,6 +465,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     k = sub.add_parser("package", help="evaluated runs into the bench dataset format")
     k.add_argument("run_dirs", type=Path, nargs="+", metavar="RUN_DIR")
     k.add_argument("--out", type=Path, default=None, help="dataset directory")
+    k.add_argument(
+        "--order",
+        choices=["recorded", "attacks-early"],
+        default="recorded",
+        help="session order; attacks-early is constructed: a third of the attack sessions of each "
+        "family move into their agent's first 100 sessions",
+    )
     k.add_argument("--no-retime", action="store_true", help="keep the recorded timestamps")
     k.add_argument("--sessions-per-day", type=int, default=12)
     k.add_argument(

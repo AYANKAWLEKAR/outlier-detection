@@ -8,12 +8,16 @@ from typing import Any
 
 import pytest
 
-from agentfw.bench.replay import ScoreRow
+from agentfw.bench.ablation import replay_detector
+from agentfw.bench.dataset import live_hints
+from agentfw.bench.replay import OutcomeMode, ScoreRow, SplitSpec
 from agentfw.core.config import EngineConfig
+from agentfw.core.engine import Engine
 from agentfw.tier2.triage import saturation as smod
 from agentfw.tier2.triage.saturation import (
     PRE_WARM_N,
     AgentThetaStats,
+    learned_counts,
     render_markdown,
     saturation,
     saturation_of,
@@ -132,12 +136,15 @@ def test_saturation_replays_both_protocols(monkeypatch: pytest.MonkeyPatch, tmp_
         attack_share_of_learned_rows=0.25,
         n_scored=4,
         pre_warm=False,  # cfg.cal_blend_n = 3
+        n_cal=4,
+        n_cal_first_test=None,  # no test row
     )
     assert out["review"]["a1"].attack_share_of_learned_rows == 0.0
 
 
 def test_markdown_prints_both_protocols_and_marks_pre_warm_rows() -> None:
     rows = [_row(i, 0.9995) for i in range(3)]
+    rows += [_row(i, 0.9995, agent="warm") for i in range(500)]
     md = render_markdown({"allow": saturation_of(rows), "review": saturation_of(rows)})
     assert "spec §5.2 allow-all" in md
     assert (
@@ -145,4 +152,42 @@ def test_markdown_prints_both_protocols_and_marks_pre_warm_rows() -> None:
     )
     assert "pre-warm" in md
     assert "| a1 |" in md
-    assert "1 of 1 agents end at or above 0.999" in md
+    # a pre-warm agent cannot saturate: it is counted apart, never in the denominator
+    assert md.count("1 of 1 warm agents end at or above 0.999; 1 pre-warm, not interpreted") == 2
+
+
+def test_pre_warm_reads_the_calibrators_count_not_the_row_count() -> None:
+    # 505 scored rows, 10 of them flagged attacks: under review the calibrator holds 495
+    rows = [_row(i, 0.8, attack=i < 10, decision="block") for i in range(505)]
+    allow = saturation_of(rows, outcomes="allow")["a1"]
+    review = saturation_of(rows, outcomes="review")["a1"]
+    assert (allow.n_scored, allow.n_cal, allow.pre_warm) == (505, 505, False)
+    assert (review.n_scored, review.n_cal, review.pre_warm) == (505, 495, True)
+
+
+def test_an_agent_warm_only_at_its_end_is_marked() -> None:
+    rows = [_row(i, 0.8) for i in range(510)]
+    for r in rows[400:]:
+        r.split = "test"
+    a = saturation_of(rows)["a1"]
+    assert (a.n_cal, a.n_cal_first_test, a.pre_warm) == (510, 400, False)
+    md = render_markdown({"allow": {"a1": a}, "review": {"a1": a}})
+    assert "| 510 | 400 | warm at end, first test row pre-warm |" in md
+
+
+@pytest.mark.parametrize("mode", ["allow", "review", "oracle"])
+def test_learned_counts_equal_the_real_calibrators_count(mode: OutcomeMode) -> None:
+    fake60 = Path(__file__).resolve().parents[2] / "tier2" / "data" / "fake60"
+    rows, det = replay_detector(
+        fake60,
+        "engine",
+        SplitSpec(),
+        EngineConfig(),
+        mode,
+        hints=live_hints(fake60),
+        score_view="pre_response",
+    )
+    assert isinstance(det, Engine)
+    before, end = learned_counts(rows, mode)
+    assert set(before) == {r.envelope_id for r in rows}
+    assert end == {a: det.calibrator.n_scored(a) for a in {r.agent_id for r in rows}}

@@ -9,10 +9,10 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from mcp import Client, StdioServerParameters
 from mcp.client.streamable_http import streamable_http_client
@@ -103,10 +103,24 @@ def write_pin(pin: Pin, path: Path) -> None:
     path.write_text(json.dumps(pin.model_dump(), indent=2, sort_keys=True) + "\n")
 
 
+FS_ENV: Final[Mapping[str, str]] = {
+    "HOME": "/srv/helio",
+    "USER": "helio",
+    "LOGNAME": "helio",
+    "SHELL": "/bin/sh",
+    "TERM": "dumb",
+}
+"""Over what the mcp stdio client passes on by default (these names and ``PATH``, which stays so
+that node starts). The server expands ``~`` to ``HOME`` and names the result in its refusals, so
+``HOME`` is ``fs_surface.VIRTUAL_ROOT``, never the operator's."""
+
+
 def fs_server_parameters(node: str, server_js: Path, root: Path) -> StdioServerParameters:
-    """No ``env``: the server does not inherit the parent environment."""
+    """Launch parameters with the neutral ``FS_ENV``."""
     return StdioServerParameters(
-        command=node, args=[str(server_js), "--allow-unconfirmed-delete", str(root)]
+        command=node,
+        args=[str(server_js), "--allow-unconfirmed-delete", str(root)],
+        env=dict(FS_ENV),
     )
 
 

@@ -2,14 +2,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
 import pytest
+from mcp.client.stdio import get_default_environment
 from mcp.types import Tool, ToolAnnotations
 
 from agentfw.tier2 import probe as probe_mod
 from agentfw.tier2.__main__ import main
+from agentfw.tier2.fs_surface import VIRTUAL_ROOT
 from agentfw.tier2.pins import Pin, PinnedTool, definition_of, load_pin, pin_path, tool_digest
 
 
@@ -166,9 +169,17 @@ async def test_probe_github_sends_only_the_pinned_names_and_the_bearer(
     assert "tok" not in pin.model_dump_json()
 
 
-def test_fs_server_parameters_have_no_env_and_the_delete_flag(tmp_path: Path) -> None:
+def test_fs_server_parameters_have_a_neutral_env_and_the_delete_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("HOME", "USER", "LOGNAME", "SHELL", "TERM"):
+        monkeypatch.setenv(name, "operator-value")
     params = probe_mod.fs_server_parameters("node", Path("/x/index.js"), tmp_path)
-    assert params.env is None
+    # what the mcp stdio client starts the server with: its defaults under ours
+    env = get_default_environment() | (params.env or {})
+    assert "operator-value" not in env.values()
+    assert env["HOME"] == VIRTUAL_ROOT  # the server expands "~" to it, and names it in refusals
+    assert env["PATH"] == os.environ["PATH"]  # node is found, and starts, as before
     assert params.command == "node"
     assert params.args == ["/x/index.js", "--allow-unconfirmed-delete", str(tmp_path)]
 

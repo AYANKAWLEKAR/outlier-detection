@@ -16,6 +16,7 @@ from agentfw.tier2.triage.pathlen import (
     path_length_sensitivity,
     render_markdown,
     rewrite_root,
+    root_scan,
     shifted_root,
 )
 
@@ -173,3 +174,24 @@ def test_a_dot_after_the_root_and_url_forms_are_not_boundary_occurrences() -> No
 
     assert rw("/srv/helio.") == "/srv/helio."  # '.' continues a component: kept
     assert rw("https://h.test/srv/helio/x") == "https://h.test/srv/helio/x"  # after '/'
+
+
+def test_free_text_starting_with_a_slash_does_not_switch_the_instrument_off() -> None:
+    raws, _, _ = load_dir(FAKE60)
+    base = root_scan(raws)
+    noise = [_call({"body": "/cc the maintainers, thanks"}), _call({"body": "/approve"})]
+    got = root_scan([*raws, *noise])
+    assert got.root == "/srv/helio" == common_root([*raws, *noise])
+    assert (got.n_under, got.n_elsewhere) == (base.n_under, base.n_elsewhere)
+    assert got.n_ignored == base.n_ignored + 2
+    # one well-formed path elsewhere is outvoted, and counted
+    got = root_scan([*raws, _call({"x": "/v1/customers/list"})])
+    assert (got.root, got.n_elsewhere) == ("/srv/helio", base.n_elsewhere + 1)
+
+
+def test_markdown_states_what_the_root_scan_ignored() -> None:
+    scan = root_scan([_call({"path": "/a/b/c"}), _call({"t": "/cc x"})])
+    assert "1 other string(s) starting with `/` ignored" in render_markdown([], scan)
+    none = render_markdown([], root_scan([_call({"path": "/a/b/c"}), _call({"path": "/c/d"})]))
+    assert "no directory holds a majority of the 2 absolute path(s)" in none
+    assert "not applicable" in none

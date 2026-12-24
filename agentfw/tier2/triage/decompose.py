@@ -18,6 +18,12 @@ from that one row. A row's threshold is ``ScoreRow.threshold``, the live per-age
 bench flags with (``agentfw.bench.metrics``, ``thresholds="row"``); a missing threshold or a NaN
 score never satisfies a comparison.
 
+``cold`` mixes two things, printed apart: attacks with no row in the test part (never evaluated:
+most attacks, by the time split alone) and test-part attacks none of whose rows has a warm key and a
+score. A deciding row is *pre-warm* when a calibrator behind it held fewer than ``cal_blend_n``
+samples (the allow-all one for ``detected``, either replay's for the other classes): its threshold
+was still blending toward the starting value, and such attacks are counted apart, not interpreted.
+
 Live datasets are decomposed with ``detector="engine-vital"``, ``hints=live_hints(d)`` and
 ``score_view="pre_response"``; SW1 synthetic data with ``score_view="full"``.
 """
@@ -35,6 +41,7 @@ from agentfw.bench.metrics import is_reported_separately
 from agentfw.bench.replay import PROTOCOL_LABELS, ScoreRow, ScoreView, SplitSpec
 from agentfw.core.config import EngineConfig
 from agentfw.core.hints import ToolHint
+from agentfw.tier2.triage.saturation import PRE_WARM_N, learned_counts
 
 __all__ = [
     "CLEAN_LABEL",
@@ -80,6 +87,8 @@ class MissRow:
     score_clean: float
     theta_clean: float
     own_rows_withheld: bool  # the attack has more than one row
+    in_test: bool  # some row of the attack is in the test part
+    pre_warm: bool | None  # the deciding row's threshold was still blending (None: cold)
 
 
 def _theta(r: ScoreRow | None) -> float:
@@ -119,11 +128,19 @@ def _decide(rows: Sequence[_Numbers]) -> tuple[MissClass, _Numbers]:
     return "unseparated", n if n is not None else rows[0]
 
 
-def classify(allow_rows: Sequence[ScoreRow], clean_rows: Sequence[ScoreRow]) -> list[MissRow]:
+def classify(
+    allow_rows: Sequence[ScoreRow],
+    clean_rows: Sequence[ScoreRow],
+    *,
+    cal_blend_n: int = PRE_WARM_N,
+) -> list[MissRow]:
     """One :class:`MissRow` per attack of ``allow_rows`` (pure), in order of its first row by
     ``(ts_unix_ms, envelope_id)``. Attacks of families reported separately (runaway, splice:
     ``agentfw.bench.metrics.is_reported_separately``) are out, as in every bench metric. An
-    attack's family and agent come from its first row."""
+    attack's family and agent come from its first row. Both arguments are whole replays: the
+    calibrators' sample counts are read off them (``learned_counts``)."""
+    n_allow, _ = learned_counts(allow_rows, "allow")
+    n_clean, _ = learned_counts(clean_rows, "oracle")
     clean = {r.envelope_id: r for r in clean_rows}
     groups: dict[str, list[ScoreRow]] = {}
     for r in sorted(allow_rows, key=lambda r: (r.ts_unix_ms, r.envelope_id)):
@@ -140,12 +157,21 @@ def classify(allow_rows: Sequence[ScoreRow], clean_rows: Sequence[ScoreRow]) -> 
             for c in (clean.get(r.envelope_id),)
         ]
         fam, agent, withheld = first.attack_family or "unknown", first.agent_id, len(g) > 1
+        in_test = any(r.split == "test" for r in g)
         if not warm:
             nan = math.nan
-            out.append(MissRow(attack_id, fam, agent, "cold", None, nan, nan, nan, nan, withheld))
+            out.append(
+                MissRow(
+                    attack_id, fam, agent, "cold", None, nan, nan, nan, nan, withheld, in_test, None
+                )
+            )
             continue
         cls, (eid, sa, ta, sc, tc) = _decide(warm)
-        out.append(MissRow(attack_id, fam, agent, cls, eid, sa, ta, sc, tc, withheld))
+        n_cal = n_allow[eid]
+        if cls != "detected":
+            n_cal = min(n_cal, n_clean.get(eid, n_cal))
+        pre = n_cal < cal_blend_n
+        out.append(MissRow(attack_id, fam, agent, cls, eid, sa, ta, sc, tc, withheld, in_test, pre))
     return out
 
 
@@ -165,7 +191,7 @@ def decompose(
     clean, _ = replay_detector(
         traces_dir, detector, SplitSpec(), cfg, "oracle", hints=hints, score_view=score_view
     )
-    return classify(allow, clean)
+    return classify(allow, clean, cal_blend_n=cfg.cal_blend_n)
 
 
 def summarise(rows: Sequence[MissRow]) -> dict[str, dict[str, int]]:
@@ -187,8 +213,9 @@ def summarise(rows: Sequence[MissRow]) -> dict[str, dict[str, int]]:
 
 def render_markdown(rows: Sequence[MissRow]) -> str:
     """The decomposition as Markdown: both protocol labels, the clean replay's label, the
-    multi-row caveat, and the per-family counts (``detector_state`` and ``unseparated`` split into
-    single-row / multi-row attacks)."""
+    multi-row caveat, the per-family counts (``detector_state`` and ``unseparated`` split into
+    single-row / multi-row attacks, ``cold`` into train part / cold key), and the same classes by
+    the calibrator's state at the deciding row."""
     counts = summarise(rows)
     lines = [
         "## Miss decomposition",
@@ -199,17 +226,41 @@ def render_markdown(rows: Sequence[MissRow]) -> str:
         "",
         WITHHELD_NOTE,
         "",
+        "Cold attacks are not misses: an attack in the train part is never evaluated (the time "
+        "split), and a test-part attack counts as cold when none of its rows has a key (agent, "
+        "tool) with enough earlier calls.",
+        "",
         "| family | attacks | detected | threshold | detector_state (single / multi-row) "
-        "| unseparated (single / multi-row) | cold |",
-        "|---|---:|---:|---:|---:|---:|---:|",
+        "| unseparated (single / multi-row) | cold: train part (not evaluated) "
+        "| cold: test part, cold key |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for fam, c in counts.items():
         n = sum(c[k] for k in MISS_CLASSES)
         split = [
             f"{c[k]} ({c[k] - c[f'{k}+withheld']} / {c[f'{k}+withheld']})" for k in _SPLIT_CLASSES
         ]
+        in_test = sum(r.family == fam and r.cls == "cold" and r.in_test for r in rows)
         lines.append(
             f"| {fam} | {n} | {c['detected']} | {c['threshold']} | {split[0]} | {split[1]} "
-            f"| {c['cold']} |"
+            f"| {c['cold'] - in_test} | {in_test} |"
         )
+    lines += [
+        "",
+        "### By calibrator state at the deciding row",
+        "",
+        "Pre-warm: a calibrator behind the deciding threshold held fewer samples than its blend "
+        "count, so the threshold was still partly the starting value. Those attacks say nothing "
+        "about the learned threshold that allow-all moves. Cold attacks are left out.",
+        "",
+        "| family | thresholds | attacks (n/N) | detected | threshold | detector_state "
+        "| unseparated |",
+        "|---|---|---:|---:|---:|---:|---:|",
+    ]
+    for fam in counts:
+        mine = [r for r in rows if r.family == fam and r.cls != "cold"]
+        for pre, title in ((False, "fully warm"), (True, "pre-warm, not interpreted")):
+            got = [r.cls for r in mine if r.pre_warm is pre]
+            cells = " | ".join(str(got.count(k)) for k in MISS_CLASSES if k != "cold")
+            lines.append(f"| {fam} | {title} | {len(got)}/{len(mine)} | {cells} |")
     return "\n".join(lines) + "\n"

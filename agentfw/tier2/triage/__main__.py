@@ -4,15 +4,15 @@
         [--live] [--configs a,b]
 
 ``decompose`` writes ``decompose.md`` (Task 4.1), ``saturation`` ``saturation.md``, ``signals``
-``signals.md`` (the unlearned-signal table of the attacks missed under allow-all, on both parts of
-the time split, then the path-length sensitivity, or ``not applicable`` without a common path
-root; Task 4.2), ``matrix`` ``matrix.md`` and ``matrix.json`` (:mod:`agentfw.tier2.triage.matrix`),
-``all`` all five. The single-configuration instruments replay the default engine
-(``engine-vital``, ``live_hints`` and the ``pre_response`` view with ``--live``; ``engine``, the
-bench's hints and the ``full`` view otherwise). ``--configs`` picks matrix rows (configuration
-names and ``isolation_forest``; default all of them). The ``llm_judge`` row needs a live judge
-model and is not run from this CLI. Every Markdown file names both fixed protocol labels, the
-score view and the dataset's attack rates.
+``signals.md`` (the unlearned-signal table of all attacks on both parts of the time split, with each
+agent's benign base rates, then of the attacks missed under allow-all, then the path-length
+sensitivity, or ``not applicable`` without a common path root; Task 4.2), ``matrix`` ``matrix.md``
+and ``matrix.json`` (:mod:`agentfw.tier2.triage.matrix`), ``all`` all five. The single-configuration
+instruments replay the default engine (``engine-vital``, ``live_hints`` and the ``pre_response``
+view with ``--live``; ``engine``, the bench's hints and the ``full`` view otherwise). ``--configs``
+picks matrix rows (configuration names and ``isolation_forest``; default all of them). The
+``llm_judge`` row needs a live judge model and is not run from this CLI. Every Markdown file names
+both fixed protocol labels, the score view and the dataset's attack rates.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from typing import Any
 
 import orjson
 
-from agentfw.bench.dataset import dataset_id, live_hints
+from agentfw.bench.dataset import dataset_id, live_hints, load_dir
 from agentfw.bench.replay import PROTOCOL_LABELS, ScoreView
 from agentfw.core.hints import ToolHint
 from agentfw.tier2.triage import decompose as dmod
@@ -95,18 +95,33 @@ def _saturation(c: _Ctx) -> dict[str, str | bytes]:
 def _signals(c: _Ctx) -> dict[str, str | bytes]:
     missed = {r.attack_id for r in c.decomposed() if r.cls in _MISSED}
     recs = gmod.signal_records(c.traces)
-    train = gmod.table_of(recs, missed, part="train")
-    test = gmod.table_of(recs, missed, part="test")
+    n_hints = len(live_hints(c.traces))
     intro = (
-        f"Signal table of the missed attacks only: the {len(missed)} attacks classed threshold, "
-        f"detector_state or unseparated under `{PROTOCOL_LABELS['allow']}` (decompose.md), "
-        "against every benign row of the part. Hints: the tools' declared hints (`live_hints`; "
-        "empty when the dataset has no `schemas.jsonl`).\n\n"
+        f"Hints: the tools' declared hints (`live_hints` of the dataset's `schemas.jsonl`): "
+        f"{n_hints} tool(s)"
+        + ("." if n_hints else "; without them the hint signals are 0 on every row.")
+        + "\n\n"
+    )
+    whole = gmod.render_markdown(
+        gmod.table_of(recs, part="train"),
+        gmod.table_of(recs, part="test"),
+        title="Unlearned signals: all attacks",
+        rates={
+            "train": gmod.base_rates(recs, part="train"),
+            "test": gmod.base_rates(recs, part="test"),
+        },
+    )
+    only = gmod.render_missed(
+        gmod.table_of(recs, missed, part="train"),
+        gmod.table_of(recs, missed, part="test"),
+        n_missed=len(missed),
+        label=PROTOCOL_LABELS["allow"],
     )
     plen = pmod.path_length_sensitivity(
         c.traces, detector=c.detector, hints=c.hints, score_view=c.view
     )
-    body = intro + gmod.render_markdown(train, test) + "\n" + pmod.render_markdown(plen)
+    scan = pmod.root_scan(load_dir(c.traces)[0])
+    body = intro + whole + "\n" + only + "\n" + pmod.render_markdown(plen, scan)
     return {"signals.md": c.header("unlearned signals") + body}
 
 

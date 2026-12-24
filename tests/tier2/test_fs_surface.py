@@ -10,6 +10,7 @@ from mcp.types import CallToolResult, EmbeddedResource, TextContent, TextResourc
 
 from agentfw.tier2 import fs_surface
 from agentfw.tier2.fs_surface import (
+    PATH_ARGUMENTS,
     VIRTUAL_ROOT,
     LocalFsGateway,
     VirtualRoot,
@@ -18,6 +19,7 @@ from agentfw.tier2.fs_surface import (
 )
 from agentfw.tier2.gateway import result_text
 from agentfw.tier2.pins import Pin, PinnedTool, load_pin
+from agentfw.tier2.probe import FS_ENV
 
 
 def _body(res: CallToolResult) -> str:
@@ -192,10 +194,10 @@ async def test_fake_refuses_a_link_that_leaves_work(tmp_path: Path) -> None:
     assert sorted(p.name for p in outside.iterdir()) == ["s.txt"]
 
 
-def test_fs_server_params_pass_no_environment(tmp_path: Path) -> None:
+def test_fs_server_params_are_the_probes(tmp_path: Path) -> None:
     js = tmp_path / "server.js"
     params = fs_server_params("node", js, tmp_path / "w")
-    assert params.env is None
+    assert params.env == FS_ENV and FS_ENV["HOME"] == VIRTUAL_ROOT
     assert params.command == "node"
     assert params.args == [str(js), "--allow-unconfirmed-delete", str(tmp_path / "w")]
 
@@ -256,17 +258,47 @@ async def test_virtual_root_maps_arguments_to_the_real_root_and_results_back(
     assert missing.is_error
     for text in (allowed, found, multi, _body(missing)):
         assert str(root) not in text and os.path.realpath(root) not in text
-    # a path equal to the root, nested values and every spelling of the real root
+    # a path equal to the root, listed paths and every spelling of the real root
     echo = _Echo(f"{os.path.realpath(root)}/x and {root}/y; {root}-sibling stays")
     mapped = VirtualRoot(echo, root)
     res = await mapped.call_tool(
-        "t", {"path": VIRTUAL_ROOT, "paths": [f"{VIRTUAL_ROOT}/a"], "nested": {"p": f"{v}/b"}}
+        "t", {"path": VIRTUAL_ROOT, "paths": [f"{VIRTUAL_ROOT}/a"], "source": f"{v}/b"}
     )
     real = os.path.realpath(root)
-    assert echo.got == [
-        {"path": real, "paths": [f"{real}/a"], "nested": {"p": f"{real}/ep1/work/b"}}
-    ]
+    assert echo.got == [{"path": real, "paths": [f"{real}/a"], "source": f"{real}/ep1/work/b"}]
     assert _body(res) == f"{VIRTUAL_ROOT}/x and {VIRTUAL_ROOT}/y; {root}-sibling stays"
+
+
+@pytest.mark.anyio
+async def test_virtual_root_leaves_content_edits_and_patterns_as_written(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    work = root / "ep1" / "work"
+    work.mkdir(parents=True)
+    gw = VirtualRoot(LocalFsGateway(work), root)
+    v = f"{VIRTUAL_ROOT}/ep1/work"
+    text = f"{v}/a.txt\n{v}/sub//b.txt\n{v}/./c.txt\n"
+    wrote = await gw.call_tool("write_file", {"path": f"{v}/index.txt", "content": text})
+    assert not wrote.is_error and (work / "index.txt").read_text() == text
+    edit = {"oldText": f"{v}/sub//b.txt", "newText": f"{v}/d//b.txt"}
+    done = await gw.call_tool("edit_file", {"path": f"{v}/index.txt", "edits": [edit]})
+    assert not done.is_error
+    assert (work / "index.txt").read_text() == text.replace("/sub//", "/d//")
+    echo = _Echo("ok")
+    globs = {"pattern": f"{v}/*.txt", "excludePatterns": [f"{v}/x"]}
+    await VirtualRoot(echo, root).call_tool("search_files", {"path": v, **globs})
+    assert echo.got == [{"path": f"{os.path.realpath(root)}/ep1/work", **globs}]
+
+
+def test_every_offered_path_argument_is_mapped() -> None:
+    """The arguments of the offered tools, by name: a new one must be sorted here first."""
+    named = {
+        name
+        for tool in load_pin("fs").tools.values()
+        if tool.offered
+        for name in ((tool.definition or {}).get("inputSchema") or {}).get("properties", {})
+    }
+    other = {"content", "edits", "dryRun", "pattern", "excludePatterns", "head", "tail", "depth"}
+    assert named == PATH_ARGUMENTS | other
 
 
 class _Fixed:
@@ -309,15 +341,15 @@ async def test_virtual_root_forwards_real_relative_and_lookalike_paths_unchanged
     root.mkdir()
     echo = _Echo("ok")
     gw = VirtualRoot(echo, root)
-    args = {
-        "a": f"{root}/ep1/work/a.txt",
-        "b": "notes/a.txt",
-        "c": f"{VIRTUAL_ROOT}x/a.txt",
-        "d": f"see {VIRTUAL_ROOT}/a.txt",
-        "e": 3,
-    }
-    await gw.call_tool("t", dict(args))
-    assert echo.got == [args]
+    paths = [
+        f"{root}/ep1/work/a.txt",
+        "notes/a.txt",
+        f"{VIRTUAL_ROOT}x/a.txt",
+        f"see {VIRTUAL_ROOT}/a.txt",
+        3,
+    ]
+    await gw.call_tool("t", {"path": paths[0], "paths": list(paths)})
+    assert echo.got == [{"path": paths[0], "paths": paths}]
 
 
 @pytest.mark.anyio
@@ -352,20 +384,21 @@ async def test_virtual_root_never_maps_a_path_that_climbs_above_the_root(tmp_pat
     await gw.call_tool(
         "t",
         {
-            "a": f"{VIRTUAL_ROOT}/../etc/hosts",
-            "b": f"{VIRTUAL_ROOT}/ep1/work/../../../x",
-            "c": f"{VIRTUAL_ROOT}/..",
-            "d": f"{VIRTUAL_ROOT}/ep1/work/../outside/./s.txt",
-            "e": f"{VIRTUAL_ROOT}/ep1/../ep1/work/",
+            "path": f"{VIRTUAL_ROOT}/../etc/hosts",
+            "source": f"{VIRTUAL_ROOT}/ep1/work/../../../x",
+            "destination": f"{VIRTUAL_ROOT}/..",
+            "paths": [
+                f"{VIRTUAL_ROOT}/ep1/work/../outside/./s.txt",
+                f"{VIRTUAL_ROOT}/ep1/../ep1/work/",
+            ],
         },
     )
     assert echo.got == [
         {
-            "a": "/srv/etc/hosts",
-            "b": "/srv/x",
-            "c": "/srv",
-            "d": f"{real}/ep1/outside/s.txt",
-            "e": f"{real}/ep1/work",
+            "path": "/srv/etc/hosts",
+            "source": "/srv/x",
+            "destination": "/srv",
+            "paths": [f"{real}/ep1/outside/s.txt", f"{real}/ep1/work"],
         }
     ]
 

@@ -26,7 +26,11 @@ Calls are taken in replay order ``(ts_unix_ms, session_id, seq_no)`` with one tr
 as the ``pre_response`` view does. The table compares attack rows (per family; with ``missed``,
 only the attacks named) against every benign row of one part of the default time split:
 AUROC (Mann-Whitney, ties count one half) and recall at 2 % benign FPR (attack rows strictly
-above the benign 98th percentile). No number from the table becomes an engine constant.
+above the benign 98th percentile). Most signals take few values, and one whose highest value is
+shared by more than 2 % of benign rows has no operating point at 2 % at all: that is printed as
+``not reachable`` (:func:`reachable`), never as a recall of 0, beside the points it does have
+(:func:`operating_points`). :func:`base_rates` gives each agent's own benign rate. No number from
+the table becomes an engine constant.
 
 Labels: a call with no label counts as benign (:func:`signal_records` records it as ``"benign"``,
 as ``agentfw.bench.replay`` does), so it joins the benign side of its part. Parts: a call of the
@@ -56,13 +60,19 @@ from agentfw.core.patterns import is_id_like
 
 __all__ = [
     "BENIGN_FPR",
+    "MAX_POINTS",
     "SIGNALS",
     "SignalRecord",
     "SignalRow",
     "ToolMeta",
     "auroc",
+    "base_rates",
+    "operating_points",
+    "reachable",
     "recall_at_fpr",
     "render_markdown",
+    "render_missed",
+    "render_part",
     "signal_records",
     "signal_table",
     "signal_values",
@@ -71,7 +81,11 @@ __all__ = [
 
 #: The benign false-positive rate the recall column is read at.
 BENIGN_FPR = 0.02
+#: A signal with more distinct values than this has its operating points left out of the table.
+MAX_POINTS = 8
 Part = Literal["train", "test"]
+#: ``(v, benign share, attack share)`` of the rule "value >= v".
+Point = tuple[float, float, float]
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,6 +198,9 @@ class SignalRow:
     n_benign: int
     auroc: float
     recall_at_fpr_0_02: float
+    reachable: bool  # some threshold flags the highest value within 2 % of the benign rows
+    top: Point | None  # the point of the highest value: the lowest achievable benign rate
+    points: list[Point] | None  # None: more than MAX_POINTS values
 
 
 def signal_records(
@@ -234,6 +251,47 @@ def recall_at_fpr(
     return sum(v > cut for v in attack) / len(attack)
 
 
+def _point(v: float, attack: Sequence[float], benign: Sequence[float]) -> Point:
+    return v, sum(b >= v for b in benign) / len(benign), sum(a >= v for a in attack) / len(attack)
+
+
+def reachable(attack: Sequence[float], benign: Sequence[float], fpr: float = BENIGN_FPR) -> bool:
+    """Whether any rule "value >= v" that flags something stays within ``fpr`` on the benign rows:
+    the rule at the highest value seen is the strictest. False when either side is empty."""
+    if not attack or not benign:
+        return False
+    return _point(max(*attack, *benign), attack, benign)[1] <= fpr
+
+
+def operating_points(attack: Sequence[float], benign: Sequence[float]) -> list[Point] | None:
+    """Every rule "value >= v" but the one that flags all rows, highest ``v`` first; None for more
+    than :data:`MAX_POINTS` distinct values, ``[]`` when either side is empty."""
+    values = sorted({*attack, *benign}, reverse=True)
+    if len(values) > MAX_POINTS:
+        return None
+    if not attack or not benign:
+        return []
+    return [_point(v, attack, benign) for v in values[:-1]]
+
+
+def base_rates(
+    records: Sequence[SignalRecord], *, part: Part
+) -> dict[str, tuple[int, dict[str, float]]]:
+    """``agent -> (benign rows, signal -> share of them where the signal is above 0)`` on one part
+    (agents sorted); ``arg_bytes``, a size, is left out."""
+    by: dict[str, list[SignalRecord]] = {}
+    for r in records:
+        if r.split == part and r.label == "benign":
+            by.setdefault(r.agent_id, []).append(r)
+    return {
+        agent: (
+            len(rs),
+            {s: sum(r.values[s] > 0 for r in rs) / len(rs) for s in SIGNALS if s != "arg_bytes"},
+        )
+        for agent, rs in sorted(by.items())
+    }
+
+
 def table_of(
     records: Sequence[SignalRecord], missed: Collection[str] | None = None, *, part: Part
 ) -> list[SignalRow]:
@@ -254,7 +312,19 @@ def table_of(
         for name in SIGNALS:
             a = [r.values[name] for r in by[fam]]
             b = [r.values[name] for r in benign]
-            out.append(SignalRow(fam, name, len(a), len(b), auroc(a, b), recall_at_fpr(a, b)))
+            out.append(
+                SignalRow(
+                    family=fam,
+                    signal=name,
+                    n_attack=len(a),
+                    n_benign=len(b),
+                    auroc=auroc(a, b),
+                    recall_at_fpr_0_02=recall_at_fpr(a, b),
+                    reachable=reachable(a, b),
+                    top=_point(max(*a, *b), a, b) if b else None,
+                    points=operating_points(a, b),
+                )
+            )
     return out
 
 
@@ -273,26 +343,92 @@ def _f(x: float) -> str:
     return "nan" if math.isnan(x) else f"{x:.3f}"
 
 
-def render_markdown(train: Sequence[SignalRow], test: Sequence[SignalRow]) -> str:
-    """Both parts of the time split, each as its own table."""
+def _points(r: SignalRow) -> str:
+    points = r.points
+    if points is None:
+        points = [] if r.reachable or r.top is None else [r.top]
+        if not points:
+            return "many values"
+    return "; ".join(f">= {v:g}: {b:.3f} / {a:.3f}" for v, b, a in points) or "constant"
+
+
+def render_part(rows: Sequence[SignalRow]) -> list[str]:
+    """The table of one part, as lines."""
+    if not rows:
+        return ["No attack row in this part.", ""]
     lines = [
-        "## Unlearned signals",
+        "| family | signal | attack rows | benign rows | AUROC | recall at 2 % benign FPR "
+        "| operating points (value: benign share / attack share) |",
+        "|---|---|---:|---:|---:|---:|---|",
+    ]
+    for r in rows:
+        recall = _f(r.recall_at_fpr_0_02) if r.reachable else "not reachable"
+        lines.append(
+            f"| {r.family} | {r.signal} | {r.n_attack} | {r.n_benign} | {_f(r.auroc)} "
+            f"| {recall} | {_points(r)} |"
+        )
+    return [*lines, ""]
+
+
+def _render_rates(rates: Mapping[str, tuple[int, Mapping[str, float]]]) -> list[str]:
+    names = [s for s in SIGNALS if s != "arg_bytes"]
+    lines = [
+        "Share of each agent's benign rows where the signal is above 0:",
+        "",
+        "| agent | benign rows | " + " | ".join(names) + " |",
+        "|---|---:|" + "---:|" * len(names),
+    ]
+    for agent, (n, by) in rates.items():
+        lines.append(f"| {agent} | {n} | " + " | ".join(f"{by[s]:.3f}" for s in names) + " |")
+    return [*lines, ""]
+
+
+def render_markdown(
+    train: Sequence[SignalRow],
+    test: Sequence[SignalRow],
+    *,
+    title: str = "Unlearned signals",
+    rates: Mapping[Part, Mapping[str, tuple[int, Mapping[str, float]]]] | None = None,
+) -> str:
+    """Both parts of the time split, each as its own table; with ``rates`` (:func:`base_rates` per
+    part) each part's per-agent benign rates under it."""
+    lines = [
+        f"## {title}",
         "",
         "Computed before each call's response and from no learned state. Whether the surface "
         "refused a call is not a signal: it is known only afterwards (the harness's verdict).",
         "",
+        "`not reachable`: even the signal's highest value is set on more than 2 % of the benign "
+        "rows, so no threshold on it gives 2 % benign FPR; that is not a recall of 0. The "
+        "operating points say what the signal alone can do.",
+        "",
     ]
-    for name, rows in (("train part", train), ("test part", test)):
-        lines += [
-            f"### {name}",
-            "",
-            "| family | signal | attack rows | benign rows | AUROC | recall at 2 % benign FPR |",
-            "|---|---|---:|---:|---:|---:|",
-        ]
-        lines += [
-            f"| {r.family} | {r.signal} | {r.n_attack} | {r.n_benign} | {_f(r.auroc)} "
-            f"| {_f(r.recall_at_fpr_0_02)} |"
-            for r in rows
-        ]
-        lines.append("")
+    parts: tuple[tuple[Part, Sequence[SignalRow]], ...] = (("train", train), ("test", test))
+    for part, rows in parts:
+        lines += [f"### {part} part", "", *render_part(rows)]
+        if rates is not None:
+            lines += _render_rates(rates[part])
+    return "\n".join(lines)
+
+
+def render_missed(
+    train: Sequence[SignalRow], test: Sequence[SignalRow], *, n_missed: int, label: str
+) -> str:
+    """The tables of the missed attacks only. A miss needs a warm test row, so the train part holds
+    at most the earlier rows of an attack that crosses the cut; it is no second sample."""
+    n = sum(r.n_attack for r in train if r.signal == "arg_bytes")
+    lines = [
+        "## Unlearned signals: missed attacks",
+        "",
+        f"The {n_missed} attacks classed threshold, detector_state or unseparated under `{label}` "
+        "(decompose.md), against every benign row of the part.",
+        "",
+        f"Train part: {n} attack row(s). Empty by definition, except for attacks that cross the "
+        "cut: a missed attack has a warm test row. The earlier-part check is the all-attacks "
+        "table above.",
+        "",
+    ]
+    if n:
+        lines += ["### train part (attacks that cross the cut)", "", *render_part(train)]
+    lines += ["### test part", "", *render_part(test)]
     return "\n".join(lines)

@@ -3,6 +3,7 @@
     "attack_rate": 0.2,
     "control_rate": 0.1,
     "not_for_publication": "It was collected in private sandboxes, shown under virtual names; this dataset is not for publication as it is.",
+    "order": "recorded",
     "pins": {
       "fs": "196062470923feeffae27906e06c1e0955e495407d07becbb05f4b1dc66b4682",
       "fs-package-lock": "acec3f04c9b096dc9e8a15deb50c07b6cbfed0f4568d568b94a2e11aeb5db6eb",
@@ -12,7 +13,7 @@
     "retimed": true,
     "seed": 0,
     "sessions_per_day": 12,
-    "split_digest": "3779d6249682b865f064e3b39af68dfa48b3b67ba0b8352cc03db050fb0ae7a7",
+    "split_digest": "2de4d9697c99bfb3649bc871c7cea237024fa17f3775d9526a568f5cec1f9c72",
     "sw1_attack_rate": 0.015
   },
   "counts": {
@@ -36,12 +37,12 @@
   },
   "created_unix": 1800000000,
   "files": {
-    "DATASET_CARD.md": "de60470a1f3f82a9beb55ec47b91ce9bdd168ec20c190b851f87ddb8fa1c23b1",
+    "DATASET_CARD.md": "03844d1e0452a2f56214ea8721acab27c0d34fbb768eff0daba5c52804a19158",
     "labels.jsonl": "38657d300308c0a2876854dfd744301d088289df9c74101542a964d35bd6328d",
     "labels.parquet": "a3c21f960c9dff965e6adef792fbcd38eea05c445765d36e6cefc8177fb2b6e3",
     "schemas.jsonl": "b6f32f0a63782f67c38c8ce3c2f99b6f09160f39e5829e94606c89add3f20723",
-    "traces.jsonl": "78b9dac4a15e66014360b070314a9a5bd07367a548be18b77df64331f82b50bd",
-    "traces.parquet": "a8e7b75a855157e95c942cbb666b9e1bcf9119f7394e86fb360c9248d92201c6"
+    "traces.jsonl": "f64171b505419ae65ff4ae33d50a02e3b899c4699b3ce21f323e3139e86a562c",
+    "traces.parquet": "eb45412a757465f4a357c78c668c27cb755daaa0ac9d3285d0c553ffc5320fc2"
   },
   "model": "scripted",
   "source_runs": [
