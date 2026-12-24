@@ -231,6 +231,13 @@ class EngineConfig:
     cal_censor: CalCensor = "none"
     # ... applied only once the agent's calibrator holds this many scores (shadow, then censor).
     cal_censor_min_n: int = 0
+    # Warm-up ceiling (2026-12-24, opt-in; needs learn_flagged="hold"). Hold starts at hold_warm_n
+    # samples; before that about 3 calls scoring near 1 are enough to saturate the threshold. With a
+    # value C, an ALLOWED call made before then gives the calibrator min(score, C); an APPROVED call
+    # gives its real score. C is at least 1 - cal_delta, so only flagged calls are lowered. The
+    # score formula and the band do not change; a lower threshold does change what is flagged later.
+    # docs/superpowers/specs/2026-12-24-warm-up-ceiling-design.md. None: off.
+    cal_warm_ceiling: float | None = None
     # Amendment A2 (hold what the engine flags), opt-in. "all" (today): every ALLOWED or APPROVED
     # call is learned from. "hold": once the agent's calibrator is warm (hold_warm_n scores), a
     # flagged ALLOWED call is held back from the detector baselines until its pattern recurs; with

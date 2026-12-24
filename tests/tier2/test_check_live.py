@@ -16,6 +16,8 @@ import pytest
 
 from agentfw.bench.dataset import live_hints
 from agentfw.core.hints import ToolHint
+from agentfw.pilot.firewall import profile_config
+from agentfw.tier2 import package as pkg
 from agentfw.tier2.__main__ import main
 from agentfw.tier2.package import PackageError, check_live, package_runs
 
@@ -139,7 +141,6 @@ def test_the_bench_path_reproduces_the_live_engine_on_the_recorded_calls(run60: 
     from agentfw.bench.replay import SplitSpec, replay
     from agentfw.core.envelope import RawCall
     from agentfw.core.schemas import load_schemas
-    from agentfw.tier2 import package as pkg
 
     doc = orjson.loads((run60 / "run.json").read_bytes())
     calls: list[RawCall] = []
@@ -247,3 +248,37 @@ def test_a_run_whose_classification_differs_from_the_declared_one_replays_with_o
         assert _hint_doc(h) == recorded[tool], tool
     got = check_live(run)
     assert got["calls"] > 0 and got["mismatches"] == 0 and got["hold_routes_equal"]
+
+
+def _firewall_doc(**config: object) -> dict[str, object]:
+    cfg, enabled = profile_config("hold-stream")
+    recorded = orjson.loads(orjson.dumps(dataclasses.asdict(cfg)))
+    recorded.update(config)
+    return {"profile": "hold-stream", "config": recorded, "enabled": sorted(enabled)}
+
+
+def test_a_run_recorded_before_a_config_field_existed_still_rebuilds() -> None:
+    fw = _firewall_doc()
+    del fw["config"]["cal_warm_ceiling"]  # type: ignore[attr-defined]
+    _, det = pkg._profile_engine(fw, {})
+    assert det.cfg.cal_warm_ceiling is None
+
+
+def test_a_missing_field_that_is_not_at_its_default_is_refused_and_named() -> None:
+    fw = _firewall_doc()
+    del fw["config"]["learn_flagged"]  # type: ignore[attr-defined]  # the profile sets "hold"
+    with pytest.raises(pkg.PackageError, match=r"fields \['learn_flagged'\]"):
+        pkg._profile_engine(fw, {})
+
+
+@pytest.mark.parametrize("extra", [{"no_such_field": 1}, {"cal_alpha": 0.01}])
+def test_an_unknown_or_different_recorded_field_is_refused_and_named(
+    extra: dict[str, object],
+) -> None:
+    with pytest.raises(pkg.PackageError, match=next(iter(extra))):
+        pkg._profile_engine(_firewall_doc(**extra), {})
+
+
+def test_a_run_without_a_recorded_config_is_refused() -> None:
+    with pytest.raises(pkg.PackageError, match="is not the hold-stream profile"):
+        pkg._profile_engine({"profile": "hold-stream"}, {})

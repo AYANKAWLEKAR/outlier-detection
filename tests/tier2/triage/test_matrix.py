@@ -47,6 +47,11 @@ def test_configs_are_the_existing_switches_verbatim() -> None:
         "default": ("engine", {}, False),
         "kinds": ("engine", {}, True),
         "hold": ("engine", {"learn_flagged": "hold"}, True),
+        "hold-ceiling-95": (
+            "engine",
+            {"learn_flagged": "hold", "cal_warm_ceiling": 0.95},
+            True,
+        ),
         "hold-stream": (
             "engine-vital",
             {"learn_flagged": "hold", "sessions": True, "br_mode": "score", "escalate": True},

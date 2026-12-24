@@ -49,6 +49,13 @@ Revision 3 (``hold_cal_est``, default ``"once"``: the rule above; revision 3 was
 not retained): the opt-in ``"all"`` feeds the calibrator the fused score of every call of an
 established key, as an unflagged allowed call does.
 
+Warm-up ceiling (``cal_warm_ceiling``, default ``None``: off; only with ``"hold"``; not part of
+Amendment A2): while the agent's calibrator holds fewer than ``hold_warm_n`` samples, an ``ALLOWED``
+call gives it ``min(fused, ceiling)`` in place of the fused score, whether or not the call was
+scored before ``update``. The detectors learn the call as below. ``Engine.warm_capped`` counts the
+lowered samples. From ``hold_warm_n`` on the rules above apply unchanged, so a flagged call without
+a score of its own is learned in full again (decision 011, open failure 13).
+
 ``"hold"`` and the trajectory features (``docs/decisions/014-hold-with-trajectory.md``). Hold
 mode runs with three trajectory switches (``_HOLD_LIFTED``): ``br_mode="score"``, ``escalate``
 with no judge, and ``sessions`` in shadow (``session_enforce`` off). None of them changes a
@@ -378,6 +385,12 @@ class Engine:
             raise ValueError(f"hold_warm_n must be >= 0, got {cfg.hold_warm_n}")
         if not 0.0 <= cfg.hold_min_share <= 1.0:  # NaN fails too
             raise ValueError(f"hold_min_share must be in [0, 1], got {cfg.hold_min_share}")
+        if (ceiling := cfg.cal_warm_ceiling) is not None:
+            low = max(1.0 - cfg.cal_delta, cfg.cal_theta0)
+            if not low <= ceiling <= 1.0:  # NaN fails too; below it unflagged calls would count
+                raise ValueError(f"cal_warm_ceiling must be in [{low}, 1], got {ceiling}")
+            if cfg.learn_flagged != "hold":  # hold takes over where the ceiling ends
+                raise ValueError("cal_warm_ceiling needs learn_flagged='hold'")
         if cfg.learn_flagged == "hold" and cfg.cal_censor != "none":
             raise ValueError(
                 "learn_flagged='hold' needs cal_censor='none' (one censoring at a time)"
@@ -459,6 +472,7 @@ class Engine:
         # or None) of the last score; the last two are set only for a flagged call under "hold"
         self._cache: _Scored | None = None
         self._hold_stats = dict.fromkeys(_HOLD_STATS, 0)  # process counters, not store state
+        self.warm_capped = 0  # calibrator samples lowered to ``cal_warm_ceiling``; as above
 
     @property
     def judge(self) -> Judge | None:
@@ -481,6 +495,7 @@ class Engine:
             self._book.reset()
         self._cache = None
         self._hold_stats = dict.fromkeys(_HOLD_STATS, 0)
+        self.warm_capped = 0
 
     def hold_stats(self) -> dict[str, int]:
         """A2 counters since construction or ``reset()``: ``held`` (not learned),
@@ -600,6 +615,16 @@ class Engine:
             and self.calibrator.decide(e.agent_id, fused) in _FLAGGED
         ):  # flagged now, but never offered to the hold table: counted, learned as today
             self._hold_stats["learned_unscored"] += 1
+        learned = fused  # what the calibrator takes for this call
+        ceiling = self.cfg.cal_warm_ceiling
+        if (
+            ceiling is not None
+            and fused > ceiling
+            and outcome is Outcome.ALLOWED
+            and self.calibrator.n_scored(e.agent_id) < self.cfg.hold_warm_n
+        ):
+            learned = ceiling
+            self.warm_capped += 1
         irr = self._irreversible(e) if self.cfg.seq_age_discount else False
         for d in self._detectors:
             if irr and d is self._sequence:
@@ -610,7 +635,7 @@ class Engine:
         if not cal_once:
             self._hold_stats["cal_skipped_repeat"] += 1
         elif censor == "none" or fused < theta:
-            self.calibrator.observe(e.agent_id, fused, outcome)
+            self.calibrator.observe(e.agent_id, learned, outcome)
         elif censor == "winsorize":
             self.calibrator.observe(e.agent_id, theta, outcome)
         agent, tool = e.agent_id, e.tool_id

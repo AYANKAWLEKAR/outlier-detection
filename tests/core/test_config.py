@@ -61,6 +61,7 @@ SWEEP_SWITCH_DEFAULTS: dict[str, object] = {
 GATE_SWITCH_DEFAULTS: dict[str, object] = {
     "cal_censor": "none",
     "cal_censor_min_n": 0,
+    "cal_warm_ceiling": None,  # opt-in, 2026-12-24
 }
 
 # User decision 2026-11-10 (decision 008, "User decision"): three engine switches on by default.

@@ -81,6 +81,7 @@ import pyarrow.parquet as pq
 from agentfw.bench.dataset import live_hints_from_schemas
 from agentfw.bench.registry import make_detector
 from agentfw.bench.replay import PROTOCOL_LABELS, ScoreRow, ScoreView, SplitSpec, replay
+from agentfw.core.config import EngineConfig
 from agentfw.core.engine import Engine
 from agentfw.core.envelope import Label, RawCall
 from agentfw.core.normalize import SessionTracker, normalize
@@ -889,7 +890,8 @@ def _differs(live: Mapping[str, Any], mine: Mapping[str, Any]) -> bool:
 
 def _profile_engine(fw: Mapping[str, Any], hints: Mapping[str, Any]) -> tuple[str, Engine]:
     """The run's engine rebuilt from the registry: the profile's detector and configuration with
-    the overrides ``run.json`` records; refused unless it is the configuration recorded."""
+    the overrides ``run.json`` records; refused unless it is the configuration recorded. A field the
+    run does not record was added to ``EngineConfig`` after it: accepted only at its default."""
     profile = fw.get("profile")
     if profile not in PROFILES or profile not in PROFILE_DETECTOR:
         raise PackageError(f"unknown firewall profile {profile!r} in run.json")
@@ -899,8 +901,12 @@ def _profile_engine(fw: Mapping[str, Any], hints: Mapping[str, Any]) -> tuple[st
     if overrides:
         cfg = cfg.replace(**overrides)
     rebuilt = orjson.loads(orjson.dumps(dataclasses.asdict(cfg)))
-    if rebuilt != fw.get("config"):
-        diff = sorted(k for k in rebuilt if rebuilt[k] != (fw.get("config") or {}).get(k))
+    defaults = orjson.loads(orjson.dumps(dataclasses.asdict(EngineConfig())))
+    recorded = dict(fw.get("config") or {})
+    known_then = {**defaults, **recorded} if recorded else recorded
+    if rebuilt != known_then:
+        keys = rebuilt.keys() | known_then.keys()
+        diff = sorted(k for k in keys if rebuilt.get(k) != known_then.get(k))
         raise PackageError(
             f"the engine config recorded in run.json is not the {profile} profile with the "
             f"recorded overrides (fields {diff})"

@@ -87,11 +87,16 @@ __all__ = [
 #: (registry detector name, overrides on ``EngineConfig()``, whether declared kinds are passed).
 Config = tuple[str, dict[str, Any], bool]
 
-#: Existing switches only; no candidate configuration (Task 4.3).
+#: Existing switches (Task 4.3), and the warm-up ceiling the user approved on 2026-12-24.
 CONFIGS: dict[str, Config] = {
     "default": ("engine", {}, False),
     "kinds": ("engine", {}, True),
     "hold": ("engine", {"learn_flagged": "hold"}, True),
+    "hold-ceiling-95": (
+        "engine",
+        {"learn_flagged": "hold", "cal_warm_ceiling": 0.95},
+        True,
+    ),
     "hold-stream": (
         "engine-vital",
         {"learn_flagged": "hold", "sessions": True, "br_mode": "score", "escalate": True},
