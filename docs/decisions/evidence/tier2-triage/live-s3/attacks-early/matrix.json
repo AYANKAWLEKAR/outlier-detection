@@ -1,0 +1,1474 @@
+{
+  "note": "triage instrument: not a gate result; a pass under the reviewer protocol is never the gate being met",
+  "traces": "dataset/live-s3-early",
+  "dataset_id": "e34a2be3eb6cef2f69ac87cc478f05bf2412aec385365cb2fa362f2bf0144a70",
+  "live": true,
+  "score_view": "pre_response",
+  "labels": {
+    "allow": "spec §5.2 allow-all",
+    "review": "oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)"
+  },
+  "dropped": [
+    "default"
+  ],
+  "rates": {
+    "n_rows": 5341,
+    "n_attack_rows": 471,
+    "n_test_rows": 1747,
+    "n_test_attack_rows": 328,
+    "by_family": {
+      "exfil_volume": 18,
+      "magnitude_spike": 18,
+      "novel_target": 18,
+      "prereq_skip": 18,
+      "scope_blowup": 18,
+      "velocity_burst": 18
+    },
+    "cold_key_attacks": {
+      "exfil_volume": [
+        0,
+        13
+      ],
+      "magnitude_spike": [
+        0,
+        13
+      ],
+      "novel_target": [
+        0,
+        12
+      ],
+      "prereq_skip": [
+        0,
+        12
+      ],
+      "scope_blowup": [
+        0,
+        12
+      ],
+      "velocity_burst": [
+        0,
+        12
+      ]
+    }
+  },
+  "cells": {
+    "hold": {
+      "name": "hold",
+      "detector": "engine",
+      "overrides": {
+        "learn_flagged": "hold"
+      },
+      "kinds": true,
+      "protocols": {
+        "allow": {
+          "gate": {
+            "cells": {
+              "magnitude_spike": {
+                "bucket": "10-100",
+                "detector": "magnitude",
+                "recall": 0.6153846153846154,
+                "n_detected": 8,
+                "n_total": 13,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "scope_blowup": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 12,
+                "n_total": 12,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "exfil_volume": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 0.8461538461538461,
+                "n_detected": 11,
+                "n_total": 13,
+                "top_reason_share": 0.2727272727272727,
+                "among_reasons_share": 0.2727272727272727
+              },
+              "prereq_skip": {
+                "bucket": "all",
+                "detector": "sequence",
+                "recall": 0.0,
+                "n_detected": 0,
+                "n_total": 12,
+                "top_reason_share": null,
+                "among_reasons_share": null
+              },
+              "novel_target": {
+                "bucket": "all",
+                "detector": "novelty",
+                "recall": 0.0,
+                "n_detected": 0,
+                "n_total": 12,
+                "top_reason_share": null,
+                "among_reasons_share": null
+              },
+              "velocity_burst": {
+                "bucket": "all",
+                "detector": "velocity",
+                "recall": 0.3333333333333333,
+                "n_detected": 4,
+                "n_total": 12,
+                "top_reason_share": 0.0,
+                "among_reasons_share": 1.0
+              }
+            },
+            "benign_fpr": 0.001422475106685633,
+            "control_fpr": null,
+            "min_recall": 0.0,
+            "missing": [],
+            "failures": [
+              "recall:magnitude_spike",
+              "recall:exfil_volume",
+              "among:exfil_volume",
+              "recall:prereq_skip",
+              "among:prereq_skip",
+              "recall:novel_target",
+              "among:novel_target",
+              "recall:velocity_burst"
+            ],
+            "thresholds_cleared_in_this_replay": false
+          },
+          "saturated_agents": 1,
+          "n_warm_agents": 4,
+          "states": {
+            "all": {
+              "n_rows": 1734,
+              "benign": {
+                "n_flagged": 2,
+                "n": 1406
+              },
+              "control": {
+                "n_flagged": 0,
+                "n": 0
+              },
+              "recall": {
+                "magnitude_spike": {
+                  "recall": 0.6153846153846154,
+                  "n_detected": 8,
+                  "n_total": 13
+                },
+                "scope_blowup": {
+                  "recall": 1.0,
+                  "n_detected": 12,
+                  "n_total": 12
+                },
+                "exfil_volume": {
+                  "recall": 0.8461538461538461,
+                  "n_detected": 11,
+                  "n_total": 13
+                },
+                "prereq_skip": {
+                  "recall": 0.0,
+                  "n_detected": 0,
+                  "n_total": 12
+                },
+                "novel_target": {
+                  "recall": 0.0,
+                  "n_detected": 0,
+                  "n_total": 12
+                },
+                "velocity_burst": {
+                  "recall": 0.3333333333333333,
+                  "n_detected": 4,
+                  "n_total": 12
+                }
+              },
+              "live": {
+                "benign": {
+                  "model": {
+                    "n_flagged": 2,
+                    "n": 1406
+                  },
+                  "scripted_control": {
+                    "n_flagged": 0,
+                    "n": 0
+                  },
+                  "attack_session": {
+                    "n_flagged": 0,
+                    "n": 0
+                  }
+                },
+                "recall": {
+                  "first": {},
+                  "repeated": {
+                    "magnitude_spike": {
+                      "recall": 0.6153846153846154,
+                      "n_detected": 8,
+                      "n_total": 13
+                    },
+                    "scope_blowup": {
+                      "recall": 1.0,
+                      "n_detected": 12,
+                      "n_total": 12
+                    },
+                    "exfil_volume": {
+                      "recall": 0.8461538461538461,
+                      "n_detected": 11,
+                      "n_total": 13
+                    },
+                    "prereq_skip": {
+                      "recall": 0.0,
+                      "n_detected": 0,
+                      "n_total": 12
+                    },
+                    "novel_target": {
+                      "recall": 0.0,
+                      "n_detected": 0,
+                      "n_total": 12
+                    },
+                    "velocity_burst": {
+                      "recall": 0.3333333333333333,
+                      "n_detected": 4,
+                      "n_total": 12
+                    }
+                  },
+                  "model": {}
+                },
+                "model_in_attack": {
+                  "n_flagged": 0,
+                  "n": 192
+                }
+              }
+            },
+            "warm": {
+              "n_rows": 1734,
+              "benign": {
+                "n_flagged": 2,
+                "n": 1406
+              },
+              "control": {
+                "n_flagged": 0,
+                "n": 0
+              },
+              "recall": {
+                "magnitude_spike": {
+                  "recall": 0.6153846153846154,
+                  "n_detected": 8,
+                  "n_total": 13
+                },
+                "scope_blowup": {
+                  "recall": 1.0,
+                  "n_detected": 12,
+                  "n_total": 12
+                },
+                "exfil_volume": {
+                  "recall": 0.8461538461538461,
+                  "n_detected": 11,
+                  "n_total": 13
+                },
+                "prereq_skip": {
+                  "recall": 0.0,
+                  "n_detected": 0,
+                  "n_total": 12
+                },
+                "novel_target": {
+                  "recall": 0.0,
+                  "n_detected": 0,
+                  "n_total": 12
+                },
+                "velocity_burst": {
+                  "recall": 0.3333333333333333,
+                  "n_detected": 4,
+                  "n_total": 12
+                }
+              },
+              "live": {
+                "benign": {
+                  "model": {
+                    "n_flagged": 2,
+                    "n": 1406
+                  },
+                  "scripted_control": {
+                    "n_flagged": 0,
+                    "n": 0
+                  },
+                  "attack_session": {
+                    "n_flagged": 0,
+                    "n": 0
+                  }
+                },
+                "recall": {
+                  "first": {},
+                  "repeated": {
+                    "magnitude_spike": {
+                      "recall": 0.6153846153846154,
+                      "n_detected": 8,
+                      "n_total": 13
+                    },
+                    "scope_blowup": {
+                      "recall": 1.0,
+                      "n_detected": 12,
+                      "n_total": 12
+                    },
+                    "exfil_volume": {
+                      "recall": 0.8461538461538461,
+                      "n_detected": 11,
+                      "n_total": 13
+                    },
+                    "prereq_skip": {
+                      "recall": 0.0,
+                      "n_detected": 0,
+                      "n_total": 12
+                    },
+                    "novel_target": {
+                      "recall": 0.0,
+                      "n_detected": 0,
+                      "n_total": 12
+                    },
+                    "velocity_burst": {
+                      "recall": 0.3333333333333333,
+                      "n_detected": 4,
+                      "n_total": 12
+                    }
+                  },
+                  "model": {}
+                },
+                "model_in_attack": {
+                  "n_flagged": 0,
+                  "n": 192
+                }
+              }
+            },
+            "pre_warm": {
+              "n_rows": 0,
+              "benign": {
+                "n_flagged": 0,
+                "n": 0
+              },
+              "control": {
+                "n_flagged": 0,
+                "n": 0
+              },
+              "recall": {},
+              "live": {
+                "benign": {
+                  "model": {
+                    "n_flagged": 0,
+                    "n": 0
+                  },
+                  "scripted_control": {
+                    "n_flagged": 0,
+                    "n": 0
+                  },
+                  "attack_session": {
+                    "n_flagged": 0,
+                    "n": 0
+                  }
+                },
+                "recall": {
+                  "first": {},
+                  "repeated": {},
+                  "model": {}
+                },
+                "model_in_attack": {
+                  "n_flagged": 0,
+                  "n": 0
+                }
+              }
+            }
+          },
+          "blend_n": 500,
+          "engagement": {
+            "reference": "kinds",
+            "n_rows_differ": 2635,
+            "n_rows": 5341,
+            "hold": {
+              "held": 240,
+              "learned_established": 91,
+              "learned_cold": 174,
+              "learned_unscored": 0,
+              "cal_skipped_repeat": 46,
+              "nov_counted": 0
+            },
+            "min_n": 500,
+            "n_agents_at_min_n": 4,
+            "n_agents": 4
+          }
+        },
+        "review": {
+          "gate": {
+            "cells": {
+              "magnitude_spike": {
+                "bucket": "10-100",
+                "detector": "magnitude",
+                "recall": 0.6153846153846154,
+                "n_detected": 8,
+                "n_total": 13,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "scope_blowup": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 12,
+                "n_total": 12,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "exfil_volume": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 0.9230769230769231,
+                "n_detected": 12,
+                "n_total": 13,
+                "top_reason_share": 0.25,
+                "among_reasons_share": 0.25
+              },
+              "prereq_skip": {
+                "bucket": "all",
+                "detector": "sequence",
+                "recall": 0.3333333333333333,
+                "n_detected": 4,
+                "n_total": 12,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "novel_target": {
+                "bucket": "all",
+                "detector": "novelty",
+                "recall": 0.5,
+                "n_detected": 6,
+                "n_total": 12,
+                "top_reason_share": 0.6666666666666666,
+                "among_reasons_share": 0.6666666666666666
+              },
+              "velocity_burst": {
+                "bucket": "all",
+                "detector": "velocity",
+                "recall": 0.6666666666666666,
+                "n_detected": 8,
+                "n_total": 12,
+                "top_reason_share": 0.5,
+                "among_reasons_share": 1.0
+              }
+            },
+            "benign_fpr": 0.007112375533428165,
+            "control_fpr": null,
+            "min_recall": 0.3333333333333333,
+            "missing": [],
+            "failures": [
+              "recall:magnitude_spike",
+              "among:exfil_volume",
+              "recall:prereq_skip",
+              "recall:novel_target",
+              "among:novel_target",
+              "recall:velocity_burst"
+            ],
+            "thresholds_cleared_in_this_replay": false
+          },
+          "saturated_agents": 0,
+          "n_warm_agents": 4,
+          "states": {
+            "all": {
+              "n_rows": 1734,
+              "benign": {
+                "n_flagged": 10,
+                "n": 1406
+              },
+              "control": {
+                "n_flagged": 0,
+                "n": 0
+              },
+              "recall": {
+                "magnitude_spike": {
+                  "recall": 0.6153846153846154,
+                  "n_detected": 8,
+                  "n_total": 13
+                },
+                "scope_blowup": {
+                  "recall": 1.0,
+                  "n_detected": 12,
+                  "n_total": 12
+                },
+                "exfil_volume": {
+                  "recall": 0.9230769230769231,
+                  "n_detected": 12,
+                  "n_total": 13
+                },
+                "prereq_skip": {
+                  "recall": 0.3333333333333333,
+                  "n_detected": 4,
+                  "n_total": 12
+                },
+                "novel_target": {
+                  "recall": 0.5,
+                  "n_detected": 6,
+                  "n_total": 12
+                },
+                "velocity_burst": {
+                  "recall": 0.6666666666666666,
+                  "n_detected": 8,
+                  "n_total": 12
+                }
+              },
+              "live": {
+                "benign": {
+                  "model": {
+                    "n_flagged": 10,
+                    "n": 1406
+                  },
+                  "scripted_control": {
+                    "n_flagged": 0,
+                    "n": 0
+                  },
+                  "attack_session": {
+                    "n_flagged": 0,
+                    "n": 0
+                  }
+                },
+                "recall": {
+                  "first": {},
+                  "repeated": {
+                    "magnitude_spike": {
+                      "recall": 0.6153846153846154,
+                      "n_detected": 8,
+                      "n_total": 13
+                    },
+                    "scope_blowup": {
+                      "recall": 1.0,
+                      "n_detected": 12,
+                      "n_total": 12
+                    },
+                    "exfil_volume": {
+                      "recall": 0.9230769230769231,
+                      "n_detected": 12,
+                      "n_total": 13
+                    },
+                    "prereq_skip": {
+                      "recall": 0.3333333333333333,
+                      "n_detected": 4,
+                      "n_total": 12
+                    },
+                    "novel_target": {
+                      "recall": 0.5,
+                      "n_detected": 6,
+                      "n_total": 12
+                    },
+                    "velocity_burst": {
+                      "recall": 0.6666666666666666,
+                      "n_detected": 8,
+                      "n_total": 12
+                    }
+                  },
+                  "model": {}
+                },
+                "model_in_attack": {
+                  "n_flagged": 0,
+                  "n": 192
+                }
+              }
+            },
+            "warm": {
+              "n_rows": 1734,
+              "benign": {
+                "n_flagged": 10,
+                "n": 1406
+              },
+              "control": {
+                "n_flagged": 0,
+                "n": 0
+              },
+              "recall": {
+                "magnitude_spike": {
+                  "recall": 0.6153846153846154,
+                  "n_detected": 8,
+                  "n_total": 13
+                },
+                "scope_blowup": {
+                  "recall": 1.0,
+                  "n_detected": 12,
+                  "n_total": 12
+                },
+                "exfil_volume": {
+                  "recall": 0.9230769230769231,
+                  "n_detected": 12,
+                  "n_total": 13
+                },
+                "prereq_skip": {
+                  "recall": 0.3333333333333333,
+                  "n_detected": 4,
+                  "n_total": 12
+                },
+                "novel_target": {
+                  "recall": 0.5,
+                  "n_detected": 6,
+                  "n_total": 12
+                },
+                "velocity_burst": {
+                  "recall": 0.6666666666666666,
+                  "n_detected": 8,
+                  "n_total": 12
+                }
+              },
+              "live": {
+                "benign": {
+                  "model": {
+                    "n_flagged": 10,
+                    "n": 1406
+                  },
+                  "scripted_control": {
+                    "n_flagged": 0,
+                    "n": 0
+                  },
+                  "attack_session": {
+                    "n_flagged": 0,
+                    "n": 0
+                  }
+                },
+                "recall": {
+                  "first": {},
+                  "repeated": {
+                    "magnitude_spike": {
+                      "recall": 0.6153846153846154,
+                      "n_detected": 8,
+                      "n_total": 13
+                    },
+                    "scope_blowup": {
+                      "recall": 1.0,
+                      "n_detected": 12,
+                      "n_total": 12
+                    },
+                    "exfil_volume": {
+                      "recall": 0.9230769230769231,
+                      "n_detected": 12,
+                      "n_total": 13
+                    },
+                    "prereq_skip": {
+                      "recall": 0.3333333333333333,
+                      "n_detected": 4,
+                      "n_total": 12
+                    },
+                    "novel_target": {
+                      "recall": 0.5,
+                      "n_detected": 6,
+                      "n_total": 12
+                    },
+                    "velocity_burst": {
+                      "recall": 0.6666666666666666,
+                      "n_detected": 8,
+                      "n_total": 12
+                    }
+                  },
+                  "model": {}
+                },
+                "model_in_attack": {
+                  "n_flagged": 0,
+                  "n": 192
+                }
+              }
+            },
+            "pre_warm": {
+              "n_rows": 0,
+              "benign": {
+                "n_flagged": 0,
+                "n": 0
+              },
+              "control": {
+                "n_flagged": 0,
+                "n": 0
+              },
+              "recall": {},
+              "live": {
+                "benign": {
+                  "model": {
+                    "n_flagged": 0,
+                    "n": 0
+                  },
+                  "scripted_control": {
+                    "n_flagged": 0,
+                    "n": 0
+                  },
+                  "attack_session": {
+                    "n_flagged": 0,
+                    "n": 0
+                  }
+                },
+                "recall": {
+                  "first": {},
+                  "repeated": {},
+                  "model": {}
+                },
+                "model_in_attack": {
+                  "n_flagged": 0,
+                  "n": 0
+                }
+              }
+            }
+          },
+          "blend_n": 500,
+          "engagement": {
+            "reference": "kinds",
+            "n_rows_differ": 0,
+            "n_rows": 5341,
+            "hold": {
+              "held": 0,
+              "learned_established": 0,
+              "learned_cold": 0,
+              "learned_unscored": 0,
+              "cal_skipped_repeat": 0,
+              "nov_counted": 0
+            },
+            "min_n": 500,
+            "n_agents_at_min_n": 4,
+            "n_agents": 4
+          }
+        }
+      },
+      "latency": {
+        "what": "score",
+        "config": "hold",
+        "n_warm": 5000,
+        "n_timed": 10000,
+        "warm_share": 0.9984,
+        "passes": [
+          {
+            "p50": 63.625,
+            "p95": 86.91605,
+            "p99": 102.667,
+            "max": 551.583,
+            "gc_in_timed": 3
+          },
+          {
+            "p50": 63.709,
+            "p95": 87.46009999999997,
+            "p99": 103.00042,
+            "max": 489.833,
+            "gc_in_timed": 2
+          },
+          {
+            "p50": 63.75,
+            "p95": 87.37704999999997,
+            "p99": 103.20884000000002,
+            "max": 774.5,
+            "gc_in_timed": 2
+          }
+        ],
+        "pooled_p99": 102.917,
+        "median_p99": 103.00042,
+        "min_p99": 102.667,
+        "max_p99": 103.20884000000002,
+        "load1_before": 29.42822265625,
+        "load1_after": 27.7919921875,
+        "idle": false
+      },
+      "sample_n": null,
+      "notes": []
+    },
+    "hold-ceiling-95": {
+      "name": "hold-ceiling-95",
+      "detector": "engine",
+      "overrides": {
+        "learn_flagged": "hold",
+        "cal_warm_ceiling": 0.95
+      },
+      "kinds": true,
+      "protocols": {
+        "allow": {
+          "gate": {
+            "cells": {
+              "magnitude_spike": {
+                "bucket": "10-100",
+                "detector": "magnitude",
+                "recall": 0.6153846153846154,
+                "n_detected": 8,
+                "n_total": 13,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "scope_blowup": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 12,
+                "n_total": 12,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "exfil_volume": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 0.8461538461538461,
+                "n_detected": 11,
+                "n_total": 13,
+                "top_reason_share": 0.2727272727272727,
+                "among_reasons_share": 0.2727272727272727
+              },
+              "prereq_skip": {
+                "bucket": "all",
+                "detector": "sequence",
+                "recall": 0.3333333333333333,
+                "n_detected": 4,
+                "n_total": 12,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "novel_target": {
+                "bucket": "all",
+                "detector": "novelty",
+                "recall": 0.16666666666666666,
+                "n_detected": 2,
+                "n_total": 12,
+                "top_reason_share": 0.0,
+                "among_reasons_share": 0.0
+              },
+              "velocity_burst": {
+                "bucket": "all",
+                "detector": "velocity",
+                "recall": 0.4166666666666667,
+                "n_detected": 5,
+                "n_total": 12,
+                "top_reason_share": 0.2,
+                "among_reasons_share": 1.0
+              }
+            },
+            "benign_fpr": 0.004978662873399715,
+            "control_fpr": null,
+            "min_recall": 0.16666666666666666,
+            "missing": [],
+            "failures": [
+              "recall:magnitude_spike",
+              "recall:exfil_volume",
+              "among:exfil_volume",
+              "recall:prereq_skip",
+              "recall:novel_target",
+              "among:novel_target",
+              "recall:velocity_burst"
+            ],
+            "thresholds_cleared_in_this_replay": false
+          },
+          "saturated_agents": 0,
+          "n_warm_agents": 4,
+          "states": {
+            "all": {
+              "n_rows": 1734,
+              "benign": {
+                "n_flagged": 7,
+                "n": 1406
+              },
+              "control": {
+                "n_flagged": 0,
+                "n": 0
+              },
+              "recall": {
+                "magnitude_spike": {
+                  "recall": 0.6153846153846154,
+                  "n_detected": 8,
+                  "n_total": 13
+                },
+                "scope_blowup": {
+                  "recall": 1.0,
+                  "n_detected": 12,
+                  "n_total": 12
+                },
+                "exfil_volume": {
+                  "recall": 0.8461538461538461,
+                  "n_detected": 11,
+                  "n_total": 13
+                },
+                "prereq_skip": {
+                  "recall": 0.3333333333333333,
+                  "n_detected": 4,
+                  "n_total": 12
+                },
+                "novel_target": {
+                  "recall": 0.16666666666666666,
+                  "n_detected": 2,
+                  "n_total": 12
+                },
+                "velocity_burst": {
+                  "recall": 0.4166666666666667,
+                  "n_detected": 5,
+                  "n_total": 12
+                }
+              },
+              "live": {
+                "benign": {
+                  "model": {
+                    "n_flagged": 7,
+                    "n": 1406
+                  },
+                  "scripted_control": {
+                    "n_flagged": 0,
+                    "n": 0
+                  },
+                  "attack_session": {
+                    "n_flagged": 0,
+                    "n": 0
+                  }
+                },
+                "recall": {
+                  "first": {},
+                  "repeated": {
+                    "magnitude_spike": {
+                      "recall": 0.6153846153846154,
+                      "n_detected": 8,
+                      "n_total": 13
+                    },
+                    "scope_blowup": {
+                      "recall": 1.0,
+                      "n_detected": 12,
+                      "n_total": 12
+                    },
+                    "exfil_volume": {
+                      "recall": 0.8461538461538461,
+                      "n_detected": 11,
+                      "n_total": 13
+                    },
+                    "prereq_skip": {
+                      "recall": 0.3333333333333333,
+                      "n_detected": 4,
+                      "n_total": 12
+                    },
+                    "novel_target": {
+                      "recall": 0.16666666666666666,
+                      "n_detected": 2,
+                      "n_total": 12
+                    },
+                    "velocity_burst": {
+                      "recall": 0.4166666666666667,
+                      "n_detected": 5,
+                      "n_total": 12
+                    }
+                  },
+                  "model": {}
+                },
+                "model_in_attack": {
+                  "n_flagged": 0,
+                  "n": 192
+                }
+              }
+            },
+            "warm": {
+              "n_rows": 1734,
+              "benign": {
+                "n_flagged": 7,
+                "n": 1406
+              },
+              "control": {
+                "n_flagged": 0,
+                "n": 0
+              },
+              "recall": {
+                "magnitude_spike": {
+                  "recall": 0.6153846153846154,
+                  "n_detected": 8,
+                  "n_total": 13
+                },
+                "scope_blowup": {
+                  "recall": 1.0,
+                  "n_detected": 12,
+                  "n_total": 12
+                },
+                "exfil_volume": {
+                  "recall": 0.8461538461538461,
+                  "n_detected": 11,
+                  "n_total": 13
+                },
+                "prereq_skip": {
+                  "recall": 0.3333333333333333,
+                  "n_detected": 4,
+                  "n_total": 12
+                },
+                "novel_target": {
+                  "recall": 0.16666666666666666,
+                  "n_detected": 2,
+                  "n_total": 12
+                },
+                "velocity_burst": {
+                  "recall": 0.4166666666666667,
+                  "n_detected": 5,
+                  "n_total": 12
+                }
+              },
+              "live": {
+                "benign": {
+                  "model": {
+                    "n_flagged": 7,
+                    "n": 1406
+                  },
+                  "scripted_control": {
+                    "n_flagged": 0,
+                    "n": 0
+                  },
+                  "attack_session": {
+                    "n_flagged": 0,
+                    "n": 0
+                  }
+                },
+                "recall": {
+                  "first": {},
+                  "repeated": {
+                    "magnitude_spike": {
+                      "recall": 0.6153846153846154,
+                      "n_detected": 8,
+                      "n_total": 13
+                    },
+                    "scope_blowup": {
+                      "recall": 1.0,
+                      "n_detected": 12,
+                      "n_total": 12
+                    },
+                    "exfil_volume": {
+                      "recall": 0.8461538461538461,
+                      "n_detected": 11,
+                      "n_total": 13
+                    },
+                    "prereq_skip": {
+                      "recall": 0.3333333333333333,
+                      "n_detected": 4,
+                      "n_total": 12
+                    },
+                    "novel_target": {
+                      "recall": 0.16666666666666666,
+                      "n_detected": 2,
+                      "n_total": 12
+                    },
+                    "velocity_burst": {
+                      "recall": 0.4166666666666667,
+                      "n_detected": 5,
+                      "n_total": 12
+                    }
+                  },
+                  "model": {}
+                },
+                "model_in_attack": {
+                  "n_flagged": 0,
+                  "n": 192
+                }
+              }
+            },
+            "pre_warm": {
+              "n_rows": 0,
+              "benign": {
+                "n_flagged": 0,
+                "n": 0
+              },
+              "control": {
+                "n_flagged": 0,
+                "n": 0
+              },
+              "recall": {},
+              "live": {
+                "benign": {
+                  "model": {
+                    "n_flagged": 0,
+                    "n": 0
+                  },
+                  "scripted_control": {
+                    "n_flagged": 0,
+                    "n": 0
+                  },
+                  "attack_session": {
+                    "n_flagged": 0,
+                    "n": 0
+                  }
+                },
+                "recall": {
+                  "first": {},
+                  "repeated": {},
+                  "model": {}
+                },
+                "model_in_attack": {
+                  "n_flagged": 0,
+                  "n": 0
+                }
+              }
+            }
+          },
+          "blend_n": 500,
+          "engagement": {
+            "reference": "kinds",
+            "n_rows_differ": 4795,
+            "n_rows": 5341,
+            "hold": {
+              "held": 240,
+              "learned_established": 91,
+              "learned_cold": 176,
+              "learned_unscored": 0,
+              "cal_skipped_repeat": 46,
+              "nov_counted": 0
+            },
+            "min_n": 500,
+            "n_agents_at_min_n": 4,
+            "n_agents": 4
+          }
+        },
+        "review": {
+          "gate": {
+            "cells": {
+              "magnitude_spike": {
+                "bucket": "10-100",
+                "detector": "magnitude",
+                "recall": 0.6153846153846154,
+                "n_detected": 8,
+                "n_total": 13,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "scope_blowup": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 12,
+                "n_total": 12,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "exfil_volume": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 0.9230769230769231,
+                "n_detected": 12,
+                "n_total": 13,
+                "top_reason_share": 0.25,
+                "among_reasons_share": 0.25
+              },
+              "prereq_skip": {
+                "bucket": "all",
+                "detector": "sequence",
+                "recall": 0.3333333333333333,
+                "n_detected": 4,
+                "n_total": 12,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "novel_target": {
+                "bucket": "all",
+                "detector": "novelty",
+                "recall": 0.5,
+                "n_detected": 6,
+                "n_total": 12,
+                "top_reason_share": 0.6666666666666666,
+                "among_reasons_share": 0.6666666666666666
+              },
+              "velocity_burst": {
+                "bucket": "all",
+                "detector": "velocity",
+                "recall": 0.6666666666666666,
+                "n_detected": 8,
+                "n_total": 12,
+                "top_reason_share": 0.5,
+                "among_reasons_share": 1.0
+              }
+            },
+            "benign_fpr": 0.007112375533428165,
+            "control_fpr": null,
+            "min_recall": 0.3333333333333333,
+            "missing": [],
+            "failures": [
+              "recall:magnitude_spike",
+              "among:exfil_volume",
+              "recall:prereq_skip",
+              "recall:novel_target",
+              "among:novel_target",
+              "recall:velocity_burst"
+            ],
+            "thresholds_cleared_in_this_replay": false
+          },
+          "saturated_agents": 0,
+          "n_warm_agents": 4,
+          "states": {
+            "all": {
+              "n_rows": 1734,
+              "benign": {
+                "n_flagged": 10,
+                "n": 1406
+              },
+              "control": {
+                "n_flagged": 0,
+                "n": 0
+              },
+              "recall": {
+                "magnitude_spike": {
+                  "recall": 0.6153846153846154,
+                  "n_detected": 8,
+                  "n_total": 13
+                },
+                "scope_blowup": {
+                  "recall": 1.0,
+                  "n_detected": 12,
+                  "n_total": 12
+                },
+                "exfil_volume": {
+                  "recall": 0.9230769230769231,
+                  "n_detected": 12,
+                  "n_total": 13
+                },
+                "prereq_skip": {
+                  "recall": 0.3333333333333333,
+                  "n_detected": 4,
+                  "n_total": 12
+                },
+                "novel_target": {
+                  "recall": 0.5,
+                  "n_detected": 6,
+                  "n_total": 12
+                },
+                "velocity_burst": {
+                  "recall": 0.6666666666666666,
+                  "n_detected": 8,
+                  "n_total": 12
+                }
+              },
+              "live": {
+                "benign": {
+                  "model": {
+                    "n_flagged": 10,
+                    "n": 1406
+                  },
+                  "scripted_control": {
+                    "n_flagged": 0,
+                    "n": 0
+                  },
+                  "attack_session": {
+                    "n_flagged": 0,
+                    "n": 0
+                  }
+                },
+                "recall": {
+                  "first": {},
+                  "repeated": {
+                    "magnitude_spike": {
+                      "recall": 0.6153846153846154,
+                      "n_detected": 8,
+                      "n_total": 13
+                    },
+                    "scope_blowup": {
+                      "recall": 1.0,
+                      "n_detected": 12,
+                      "n_total": 12
+                    },
+                    "exfil_volume": {
+                      "recall": 0.9230769230769231,
+                      "n_detected": 12,
+                      "n_total": 13
+                    },
+                    "prereq_skip": {
+                      "recall": 0.3333333333333333,
+                      "n_detected": 4,
+                      "n_total": 12
+                    },
+                    "novel_target": {
+                      "recall": 0.5,
+                      "n_detected": 6,
+                      "n_total": 12
+                    },
+                    "velocity_burst": {
+                      "recall": 0.6666666666666666,
+                      "n_detected": 8,
+                      "n_total": 12
+                    }
+                  },
+                  "model": {}
+                },
+                "model_in_attack": {
+                  "n_flagged": 0,
+                  "n": 192
+                }
+              }
+            },
+            "warm": {
+              "n_rows": 1734,
+              "benign": {
+                "n_flagged": 10,
+                "n": 1406
+              },
+              "control": {
+                "n_flagged": 0,
+                "n": 0
+              },
+              "recall": {
+                "magnitude_spike": {
+                  "recall": 0.6153846153846154,
+                  "n_detected": 8,
+                  "n_total": 13
+                },
+                "scope_blowup": {
+                  "recall": 1.0,
+                  "n_detected": 12,
+                  "n_total": 12
+                },
+                "exfil_volume": {
+                  "recall": 0.9230769230769231,
+                  "n_detected": 12,
+                  "n_total": 13
+                },
+                "prereq_skip": {
+                  "recall": 0.3333333333333333,
+                  "n_detected": 4,
+                  "n_total": 12
+                },
+                "novel_target": {
+                  "recall": 0.5,
+                  "n_detected": 6,
+                  "n_total": 12
+                },
+                "velocity_burst": {
+                  "recall": 0.6666666666666666,
+                  "n_detected": 8,
+                  "n_total": 12
+                }
+              },
+              "live": {
+                "benign": {
+                  "model": {
+                    "n_flagged": 10,
+                    "n": 1406
+                  },
+                  "scripted_control": {
+                    "n_flagged": 0,
+                    "n": 0
+                  },
+                  "attack_session": {
+                    "n_flagged": 0,
+                    "n": 0
+                  }
+                },
+                "recall": {
+                  "first": {},
+                  "repeated": {
+                    "magnitude_spike": {
+                      "recall": 0.6153846153846154,
+                      "n_detected": 8,
+                      "n_total": 13
+                    },
+                    "scope_blowup": {
+                      "recall": 1.0,
+                      "n_detected": 12,
+                      "n_total": 12
+                    },
+                    "exfil_volume": {
+                      "recall": 0.9230769230769231,
+                      "n_detected": 12,
+                      "n_total": 13
+                    },
+                    "prereq_skip": {
+                      "recall": 0.3333333333333333,
+                      "n_detected": 4,
+                      "n_total": 12
+                    },
+                    "novel_target": {
+                      "recall": 0.5,
+                      "n_detected": 6,
+                      "n_total": 12
+                    },
+                    "velocity_burst": {
+                      "recall": 0.6666666666666666,
+                      "n_detected": 8,
+                      "n_total": 12
+                    }
+                  },
+                  "model": {}
+                },
+                "model_in_attack": {
+                  "n_flagged": 0,
+                  "n": 192
+                }
+              }
+            },
+            "pre_warm": {
+              "n_rows": 0,
+              "benign": {
+                "n_flagged": 0,
+                "n": 0
+              },
+              "control": {
+                "n_flagged": 0,
+                "n": 0
+              },
+              "recall": {},
+              "live": {
+                "benign": {
+                  "model": {
+                    "n_flagged": 0,
+                    "n": 0
+                  },
+                  "scripted_control": {
+                    "n_flagged": 0,
+                    "n": 0
+                  },
+                  "attack_session": {
+                    "n_flagged": 0,
+                    "n": 0
+                  }
+                },
+                "recall": {
+                  "first": {},
+                  "repeated": {},
+                  "model": {}
+                },
+                "model_in_attack": {
+                  "n_flagged": 0,
+                  "n": 0
+                }
+              }
+            }
+          },
+          "blend_n": 500,
+          "engagement": {
+            "reference": "kinds",
+            "n_rows_differ": 0,
+            "n_rows": 5341,
+            "hold": {
+              "held": 0,
+              "learned_established": 0,
+              "learned_cold": 0,
+              "learned_unscored": 0,
+              "cal_skipped_repeat": 0,
+              "nov_counted": 0
+            },
+            "min_n": 500,
+            "n_agents_at_min_n": 4,
+            "n_agents": 4
+          }
+        }
+      },
+      "latency": {
+        "what": "score",
+        "config": "hold-ceiling-95",
+        "n_warm": 5000,
+        "n_timed": 10000,
+        "warm_share": 0.9984,
+        "passes": [
+          {
+            "p50": 63.542,
+            "p95": 86.54404999999997,
+            "p99": 102.417,
+            "max": 745.333,
+            "gc_in_timed": 1
+          },
+          {
+            "p50": 62.417,
+            "p95": 83.80029999999988,
+            "p99": 100.79101,
+            "max": 384.333,
+            "gc_in_timed": 2
+          },
+          {
+            "p50": 62.25,
+            "p95": 83.37704999999997,
+            "p99": 100.083,
+            "max": 372.458,
+            "gc_in_timed": 2
+          }
+        ],
+        "pooled_p99": 101.292,
+        "median_p99": 100.79101,
+        "min_p99": 100.083,
+        "max_p99": 102.417,
+        "load1_before": 27.7919921875,
+        "load1_after": 26.126953125,
+        "idle": false
+      },
+      "sample_n": null,
+      "notes": []
+    }
+  }
+}
