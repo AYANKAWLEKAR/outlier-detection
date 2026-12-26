@@ -421,29 +421,47 @@ class SequenceDetector:
         hint = self._hints.get(tool)
         return hint is not None and hint.kind == kind
 
-    def _reads(self, e: ActionEnvelope) -> Iterator[tuple[str, tuple[int, ...], bool]]:
-        """(path, value hashes, was every value named by a declared read earlier?) by path name;
-        nothing unless the tool is a declared write and ``normalize`` looked the values up."""
+    def _named(
+        self, e: ActionEnvelope
+    ) -> Iterator[tuple[str, tuple[int, ...], tuple[frozenset[str], ...]]]:
+        """(path, value hashes, the tools that named each value) by path name; nothing unless the
+        tool is a declared write and ``normalize`` looked the values up. A path without values, or
+        with a name set too few or too many (a hand-built envelope), is left out: it is neither
+        read nor unread."""
         if e.arg_hashes is None or not self._declared(e.tool_id, "write"):
             return
         for path in sorted(e.arg_hashes):
-            named = e.named_by.get(path)
-            if named is not None:
-                read = all(any(self._declared(t, "read") for t in tools) for tools in named)
-                yield path, e.arg_hashes[path], read
+            hashes, named = e.arg_hashes[path], e.named_by.get(path)
+            if hashes and named is not None and len(named) == len(hashes):
+                yield path, hashes, named
+
+    def _is_read(
+        self, named: tuple[frozenset[str], ...], known: dict[frozenset[str], bool]
+    ) -> bool:
+        """Did a declared read name every value? ``known`` holds the answer per tool set, for one
+        call only: the hints can change between calls."""
+        for tools in set(named):  # many values share a set
+            read = known.get(tools)
+            if read is None:
+                read = known[tools] = any(self._declared(t, "read") for t in tools)
+            if not read:
+                return False
+        return True
 
     def _s_read(self, e: ActionEnvelope) -> tuple[float, dict[str, object]]:
         best, best_n, deepest = 0.0, 0, 0
         unread: str | None = None
-        for path, _, read in self._reads(e):
+        known: dict[frozenset[str], bool] = {}
+        for path, _, named in self._named(e):
             rec = self._store.get(key_read(e.agent_id, e.tool_id, path))
             if not isinstance(rec, ReadRecord):
                 continue
             deepest = max(deepest, rec.total)
-            if read or rec.total < self._cfg.prereq_min_n:
+            if rec.total < self._cfg.prereq_min_n:
                 continue
             r = rec.present / rec.total
-            if r >= self._cfg.prereq_rate and r > best:
+            # last, because it looks at every value
+            if r >= self._cfg.prereq_rate and r > best and not self._is_read(named, known):
                 best, best_n, unread = r, rec.total, path
         n = deepest if unread is None else best_n
         return best, {"unread_path": unread, "r_read": best, "n_read": n}
@@ -451,7 +469,9 @@ class SequenceDetector:
     def _update_read(self, e: ActionEnvelope, approved: bool) -> None:
         if e.index_truncated and not approved:
             return  # what this session read is only partly known
-        for path, hashes, read in self._reads(e):
+        known: dict[frozenset[str], bool] = {}
+        for path, hashes, named in self._named(e):
+            read = self._is_read(named, known)
             sig = hashes[0]
             if len(hashes) > 1:
                 sig = xxhash.xxh64_intdigest(struct.pack(f"<{len(hashes)}Q", *hashes))

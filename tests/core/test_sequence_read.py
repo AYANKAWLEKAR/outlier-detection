@@ -56,6 +56,13 @@ class NoTypes(TypeView):
         return FieldType.UNKNOWN
 
 
+class AllIds(NoTypes):
+    """Every path is ID-typed."""
+
+    def __call__(self, path: str) -> FieldType:
+        return FieldType.ID
+
+
 TYPES: Final = NoTypes()
 
 
@@ -260,6 +267,32 @@ def test_undeclared_tools_are_ignored() -> None:
     assert (record(store).present, record(store).total) == (0, 60)  # an undeclared reader
 
 
+def test_the_learned_write_guess_does_not_declare_a_write() -> None:
+    """The id-flow part takes this undeclared tool for a write; the read part does not."""
+    det, store = detector(hints={READ: ToolHint(kind="read")})
+    ids = AllIds()
+    for i in range(61):
+        s = Session()
+        for tool, rm in ((READ, OK), (WRITE, ResponseMeta())):
+            e = s.env(tool, {"id": f"item-{i}"}, rm)
+            det.update(e, ids)
+            s.tr.observe(e)
+    assert det.is_write(AGENT, WRITE)
+    (score,) = det.score(write_after([{"id": "item-a"}], {"id": "item-b"}), ids)
+    assert (score.evidence["unread_path"], score.evidence["n_read"]) == (None, 0)
+    assert read_records(store) == []
+
+
+def test_a_declaration_made_later_counts() -> None:
+    """The hints are a live mapping the caller may add to."""
+    hints: dict[str, ToolHint] = {}
+    det, _ = detector(hints=hints)
+    warm(det, 60)
+    hints.update(HINTS)
+    warm(det, 60)
+    assert part(det, write_after([{PR: 7}], {PR: 8}))[0] == 1.0
+
+
 def test_a_declared_read_is_never_scored() -> None:
     det, store = detector()
     warm(det, 60)
@@ -292,6 +325,66 @@ def test_an_envelope_without_hashes_is_silent() -> None:
     assert record(store).to_dict() == before
 
 
+@pytest.mark.parametrize(
+    ("hashes", "named"),
+    [
+        ((), ()),
+        ((), (frozenset({READ}),)),
+        ((1,), ()),
+        ((1, 2), (frozenset({READ}),)),
+        ((1,), (frozenset[str](), frozenset[str]())),
+    ],
+    ids=["empty", "no-hash", "no-names", "one-name-short", "one-name-over"],
+)
+def test_a_path_whose_hashes_and_names_do_not_match_is_silent(
+    hashes: tuple[int, ...], named: tuple[frozenset[str], ...]
+) -> None:
+    """Only a hand-built envelope has one. It is neither read nor unread; its other paths are
+    handled as usual."""
+    det, store = detector()
+    for i in range(60):
+        two: Args = {PR: i, "path": f"p{i}"}
+        learn(det, [two], two)
+    before = record(store).to_dict()
+    e = write_after([], {PR: 7, "path": "new"})
+    assert e.arg_hashes is not None
+    bad = dataclasses.replace(
+        e, arg_hashes={**e.arg_hashes, PR: hashes}, named_by={**e.named_by, PR: named}
+    )
+    assert part(det, bad) == (1.0, {"unread_path": "path", "r_read": 1.0, "n_read": 60})
+    alone = dataclasses.replace(e, arg_hashes={PR: hashes}, named_by={PR: named})
+    assert part(det, alone) == (0.0, {"unread_path": None, "r_read": 0.0, "n_read": 0})
+    for odd in (bad, alone):
+        det.update(odd, TYPES, approved=True)
+    assert record(store).to_dict() == before
+    assert (record(store, "path").present, record(store, "path").total) == (60, 61)
+
+
+def test_many_values_ask_for_each_tool_kind_once() -> None:
+    """Values named by the same tools share one answer, across the call's paths too. A path with
+    no rule yet asks nothing."""
+
+    class Counting(dict[str, ToolHint]):
+        asked = 0
+
+        def get(self, key: str, default: Any = None) -> Any:
+            self.asked += key == READ
+            return super().get(key, default)
+
+    hints = Counting(HINTS)
+    det, _ = detector(hints=hints)
+    warm_args: list[Args] = [{"a": [f"a{i}"], "b": [f"b{i}"]} for i in range(60)]
+    for args in warm_args:
+        learn(det, [args], args)
+    many: Args = {k: [f"{k}{i}" for i in range(300)] for k in ("a", "b")}
+    e = write_after([many], many)
+    hints.asked = 0
+    assert part(det, e)[0] == 0.0
+    assert hints.asked == 1
+    assert part(det, write_after([many], {"c": "x"}))[0] == 0.0
+    assert hints.asked == 1
+
+
 def test_every_value_on_a_path_must_be_read() -> None:
     det, store = detector()
     for i in range(60):
@@ -306,6 +399,10 @@ def test_every_value_on_a_path_must_be_read() -> None:
     assert record(store, "files[]").total == 60
     learn(det, [last], {"files": ["b59", "a59"]})
     assert record(store, "files[]").total == 61
+    # nor is a list that differs only after its first value
+    other: Args = {"files": ["b59", "c"]}
+    learn(det, [other], other)
+    assert record(store, "files[]").total == 62
 
 
 def test_the_highest_rate_wins_and_ties_go_by_path() -> None:
@@ -330,6 +427,17 @@ def test_n_read_is_the_count_of_the_path_that_fired() -> None:
     assert (record(store, "a").total, record(store, "b").total) == (80, 60)
     e = write_after([], {"a": "x", "b": "y"})
     assert part(det, e) == (1.0, {"unread_path": "b", "r_read": 1.0, "n_read": 60})
+
+
+def test_n_read_is_the_deepest_count_when_nothing_fires() -> None:
+    det, store = detector()
+    for i in range(80):
+        args: Args = {"a": f"a{i}"} if i < 20 else {"a": f"a{i}", "b": f"b{i}"}
+        learn(det, [args], args)
+    assert (record(store, "a").total, record(store, "b").total) == (80, 60)
+    both: Args = {"a": "x", "b": "y"}
+    quiet = {"unread_path": None, "r_read": 0.0, "n_read": 80}
+    assert part(det, write_after([both], both)) == (0.0, quiet)
 
 
 def test_switch_off_leaves_no_trace(tmp_path: Path) -> None:

@@ -33,6 +33,10 @@ Score views (``score_view``, Task 2.2 of the Tier-2 plan, D§6.5):
   on the same view. The engine reads nothing of a call's own response when scoring (T-58), so
   under allow-all it gives the same rows in both views; the view matters for refused calls and
   for detectors that read the response. Live datasets are replayed this way.
+
+Judge the read rule (``seq_read_index``) with ``pre_response`` only: ``full`` puts the recorded
+response of a denied or blocked read into the session's read index, so what a refused read named
+counts as read.
 """
 
 from __future__ import annotations

@@ -122,8 +122,11 @@ class ReadIndex:
 
     def named_by(self, hashes: Hashes) -> dict[str, tuple[frozenset[str], ...]]:
         """Per path, for each value in order, the tools that named it (empty if none)."""
+        none: frozenset[str] = frozenset()
+        if not self._values:
+            return {path: (none,) * len(hs) for path, hs in hashes.items()}
         names = list(self._tools)
-        sets: dict[int, frozenset[str]] = {0: frozenset()}
+        sets: dict[int, frozenset[str]] = {0: none}
         out: dict[str, tuple[frozenset[str], ...]] = {}
         for path, hs in hashes.items():
             row = []

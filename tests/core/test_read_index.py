@@ -103,6 +103,13 @@ def test_named_by_reports_every_tool() -> None:
     }
 
 
+def test_an_empty_index_names_nothing() -> None:
+    probe = value_hashes({"p": ["/a", "/a", "/b"], "q": 1})
+    none: frozenset[str] = frozenset()
+    assert ReadIndex().named_by(probe) == {"p[]": (none, none, none), "q": (none,)}
+    assert ReadIndex().named_by({}) == {}
+
+
 def seen(ix: ReadIndex, v: object) -> bool:
     return bool(ix.named_by(value_hashes({"i": v}))["i"][0])
 
