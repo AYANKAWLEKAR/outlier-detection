@@ -25,9 +25,12 @@ from agentfw.core.envelope import (
     ResponseMeta,
 )
 from agentfw.core.hints import ToolHint
+from agentfw.core.hold import pattern_key
 from agentfw.core.normalize import SessionTracker
 from agentfw.core.schema_infer import TypeInference, TypeView
 from agentfw.core.state import DictStore, StateStore, key_read, split_key
+from agentfw.core.trajectory.authority import evidence_n
+from agentfw.core.trajectory.flags import Flag
 from tests.factories import make_env
 
 AGENT: Final = "a1"
@@ -216,6 +219,19 @@ def test_unread_repeats_are_counted() -> None:
     assert (record(store).present, record(store).total) == (5, 25)
 
 
+def test_an_unread_value_becomes_the_last_one_learned() -> None:
+    det, store = detector()
+    x, a, b = target(1), target(2), target(3)
+    learn(det, [], x)
+    learn(det, [x], x)  # read now, but no new value: only the unread call counts
+    assert (record(store).present, record(store).total) == (0, 1)
+    det, store = detector()
+    learn(det, [a], a)
+    learn(det, [], b)
+    learn(det, [a], a)  # b came between, so a is a change again
+    assert (record(store).present, record(store).total) == (2, 3)
+
+
 def test_truncated_sessions_teach_nothing_unless_approved() -> None:
     det, store = detector()
     warm(det, 60)
@@ -305,6 +321,17 @@ def test_the_highest_rate_wins_and_ties_go_by_path() -> None:
     )
 
 
+def test_n_read_is_the_count_of_the_path_that_fired() -> None:
+    det, store = detector()
+    for i in range(80):  # "a": 76 of 80 read; "b", from the 21st call on: 60 of 60
+        args: Args = {"a": f"a{i}"} if i < 20 else {"a": f"a{i}", "b": f"b{i}"}
+        read: Args = {k: v for k, v in args.items() if k != "a" or i >= 4}
+        learn(det, [read], args)
+    assert (record(store, "a").total, record(store, "b").total) == (80, 60)
+    e = write_after([], {"a": "x", "b": "y"})
+    assert part(det, e) == (1.0, {"unread_path": "b", "r_read": 1.0, "n_read": 60})
+
+
 def test_switch_off_leaves_no_trace(tmp_path: Path) -> None:
     """Off: no evidence key, no record, no ``r:`` key even looked up; on: only the part's own."""
 
@@ -355,6 +382,19 @@ def engine_warm(cfg: EngineConfig, n: int = 60) -> Engine:
             eng.update(e, Outcome.APPROVED)
             s.tr.observe(e)
     return eng
+
+
+def test_an_unread_write_through_the_engine() -> None:
+    """The verdict names the path, raises the flag, counts the rule's own calls and holds by
+    path. (Both targets are ordinary numbers: no other detector ties with the rule.)"""
+    e = write_after([target(20)], target(30))
+    result = engine_warm(ON).score(e)
+    (seq,) = [s for s in result.per_detector if s.detector == "sequence"]
+    assert (seq.evidence["fired"], seq.evidence["n_read"], evidence_n(seq)) == ("read", 60, 60)
+    (reason,) = [r for r in result.reasons if r.detector == "sequence"]
+    assert reason.unread_path == PR
+    assert result.trajectory is not None and Flag.PREREQ_MISSING in result.trajectory.flags
+    assert pattern_key(e, result.per_detector, ON) == f"{WRITE}|sequence||read:{PR}"
 
 
 @pytest.mark.parametrize("age", [False, True])  # with it, an irreversible call has its own branch
