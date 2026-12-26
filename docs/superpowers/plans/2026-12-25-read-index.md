@@ -72,6 +72,7 @@
 **Files:**
 - Create: `agentfw/core/read_index.py`
 - Modify: `agentfw/core/normalize.py` (import `MAX_DEPTH` from the new module; keep the name exported there)
+- As built (2026-12-26): `MAX_DEPTH` lives in `agentfw/core/patterns.py`, and both modules import it, so the recalibration guard covers it.
 - Test: `tests/core/test_read_index.py`
 
 **Interfaces:**
