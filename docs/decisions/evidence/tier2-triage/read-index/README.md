@@ -178,11 +178,55 @@ Most of the 147 calls (118) are refunds on a charge that was not looked up in th
 where the rule is on top under allow-all. The calls are generated, not made by an agent, so the rate says little
 about real traffic. It does show that 0 false alarms is not a property of the rule.
 
+## Latency (R3, R4)
+
+**Indicative: one local machine (macOS), 2026-12-26.** Nothing else of ours was running, but a system indexing process
+kept the 1-minute load at 2.0 to 3.1. Times are microseconds.
+
+| check | limit | measured | result |
+|---|---|---|---|
+| R3, p99 of `Engine.score` with the rule running | under 200 | 156.2 (p50 127.0) | holds |
+| R4, growth of the median p99 of `normalize` plus `observe` | at most 10 | +8.3 | holds, with little room |
+
+**R3** is `test_score_p99_under_budget_with_the_read_index` in `tests/perf/test_latency.py`: hold with the 0.95 ceiling
+and the switch on, 20 fields, 5000 warm-up and 10000 timed calls. Of the timed calls, the rule fired on the unread
+path in 50, and 3332 were in a session at the 2000-value cap. The most calls learned by one record was 2159. A
+one-off run of the same stream with the switch off gave p99 140.9, against 155.6 with it on.
+
+The other single-pass tests pass too: p99 127.9 (default), 145.8 (hold with the trajectory switches) and 136.9 (every
+trajectory switch). The three repeated-pass budget tests skipped themselves, because they need a load of 2.0 or less. Their
+worst p99 values were 128.8, 133.9 and 158.6, printed but not asserted.
+
+**R4**: `scripts/read_index_check.py time` on live-s3 (5341 calls, 5 rounds per run), 5 runs of each tree, alternating.
+The sum is taken per call. Each cell is the median over the 5 runs.
+
+| | p50, base | p50, branch | p99, base | p99, branch | p99 growth |
+|---|---|---|---|---|---|
+| `normalize` | 9.0 | 11.7 | 20.2 | 34.8 | +14.6 |
+| `observe` | 8.8 | 9.5 | 26.0 | 26.3 | +0.3 |
+| **sum per call (R4)** | 17.6 | 21.5 | 43.5 | 51.8 | **+8.3** |
+
+p99 of the sum ranged over 43.3 to 43.5 (base) and 51.5 to 52.0 (branch). `normalize` alone grows by more
+than 10 at p99; R4 is about the sum. The design's estimate for the hashing and lookup, 2.8 at p99, was
+too low.
+
+**Outside R3: calls with many values in one argument.** The budget is for calls of at most 20 fields with
+few values each. A list of 250 or more values exceeds 200 with the switch off, and on the base branch too, so this
+predates the rule. The rule adds to it. One-off runs, p99:
+
+| values in one list | base | switch off | switch on |
+|---|---|---|---|
+| 100 | 160.7 | 156.3 | 184.5 |
+| 250 | 296.4 | 293.2 | 359.9 |
+| 500 | 515.6 | 521.6 | 640.2 |
+| 1000 | 977.7 | 986.3 | 1202.5 |
+
 ## Limits
 
 - Reading first defeats it: an agent that opens the wrong PR and then merges it passes.
 - Values are matched without their path: reading issue 7 also counts as having read PR 7.
 - A file the agent just created and then deletes, without a read between, is flagged.
+- A call with a few hundred values in one argument misses the 200 µs budget, with or without the rule.
 - It needs 50 counted calls before it acts, and it does nothing for tools without a declared kind.
 - Under allow-all, attacks that get through weaken it, as shown above.
 - No S3 session comes near the index's limits (2000 values, 64 tools), so S3 does not test them.
@@ -218,6 +262,14 @@ check SW1/sw1-a1-seed0   "$ON"  --live    sw1-a1-read
 For the base side of R1, run the same script with `PYTHONPATH` set to a checkout of `exp/warm-up-ceiling`
 and compare `sha256`. `allow` in the files is `spec §5.2 allow-all`; `review` is
 `oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)`.
+
+For R3 and R4, with nothing else running (R4: alternate `PYTHONPATH` between the two checkouts):
+
+```bash
+PYTHONPATH=$PWD uv run --no-sync --group tier2 --group sandbox python -m pytest -m "" -s tests/perf
+PYTHONPATH=TREE uv run --no-sync --group tier2 --group sandbox \
+  python scripts/read_index_check.py time --traces DATA/live-s3 --out OUT.json
+```
 
 First 12 characters of each `sha256`:
 
