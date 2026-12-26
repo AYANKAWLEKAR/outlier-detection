@@ -30,8 +30,7 @@ from agentfw.core.envelope import (
 )
 from agentfw.core.fingerprint import arg_tokens, call_fingerprint
 from agentfw.core.ledger import ArtifactLedger
-from agentfw.core.patterns import email_domain, id_prefix, is_id_like, url_host
-from agentfw.core.read_index import MAX_DEPTH
+from agentfw.core.patterns import MAX_DEPTH, email_domain, id_prefix, is_id_like, url_host
 from agentfw.core.sketch.bloom import BloomFilter
 
 __all__ = ["MAX_DEPTH", "RECENT_MAX", "SessionTracker", "flatten", "normalize"]

@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import orjson
@@ -11,6 +11,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from agentfw.core import read_index
 from agentfw.core.normalize import flatten
 from agentfw.core.read_index import (
     MAX_DEPTH,
@@ -42,16 +43,17 @@ def test_every_value_on_a_path_is_kept_in_order() -> None:
     }
 
 
-def test_the_depth_limit_is_the_one_flatten_uses() -> None:
+@pytest.mark.parametrize("levels", range(MAX_DEPTH - 2, MAX_DEPTH + 2))
+@pytest.mark.parametrize("wrap", [lambda v: [v], lambda v: {"k": v}], ids=["lists", "dicts"])
+def test_the_depth_limit_is_the_one_flatten_uses(
+    wrap: Callable[[object], object], levels: int
+) -> None:
     v: object = 1
-    for _ in range(MAX_DEPTH + 4):
-        v = {"k": v}
-    deep: dict[str, object] = {"v": v}
-    assert value_hashes(deep) == {} and not flatten(deep)[0]
-    w: object = 1
-    for _ in range(MAX_DEPTH - 1):
-        w = [w]
-    assert set(value_hashes({"w": w})) == set(flatten({"w": w})[0])
+    for _ in range(levels):
+        v = wrap(v)
+    args: dict[str, object] = {"v": v}  # ``levels`` containers inside the top one
+    assert set(value_hashes(args)) == set(flatten(args)[0])
+    assert bool(value_hashes(args)) == (levels < MAX_DEPTH)
 
 
 def test_long_strings_are_hashed_and_bounded() -> None:
@@ -187,11 +189,25 @@ _json = st.recursive(
 )
 
 
+def _flatten_paths(args: Mapping[str, Any]) -> set[str]:
+    """The paths ``flatten`` puts a value on, without ``None`` and booleans; a long string
+    is only there as its length."""
+    flat, derived = flatten(args)
+    short = {p for p, vs in flat.items() if any(not isinstance(v, bool | None) for v in vs)}
+    return short | {p.removesuffix(".__strlen__") for p in derived if p.endswith(".__strlen__")}
+
+
 @given(st.lists(st.dictionaries(st.text(max_size=4), _json, max_size=4), max_size=5))
 def test_any_json_hashes_and_the_index_stays_bounded(calls: list[Mapping[str, Any]]) -> None:
-    ix = ReadIndex()
-    for n, args in enumerate(calls):
-        hashes = value_hashes(args)
-        assert set(hashes) == set(value_hashes(args))
-        ix.add(f"t.x{n}", hashes)
-        assert len(ix) <= MAX_VALUES
+    bound = 3  # small enough for these calls to evict
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(read_index, "MAX_VALUES", bound)
+        ix = ReadIndex()
+        distinct: set[int] = set()
+        for n, args in enumerate(calls):
+            hashes = value_hashes(args)
+            assert set(hashes) == _flatten_paths(args)
+            ix.add(f"t.x{n}", hashes)
+            distinct.update(x for hs in hashes.values() for x in hs)
+            assert len(ix) == min(len(distinct), bound)
+            assert ix.truncated == (len(distinct) > bound)

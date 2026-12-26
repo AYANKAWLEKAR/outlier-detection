@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -22,6 +23,13 @@ def test_calibrated_constants_match_normalizer() -> None:
     assert load_calibrated().normalizer_hash == normalizer_hash(), (
         "normalizer changed: recalibrate, or restamp with --reason if no constant depends on it"
     )
+
+
+def test_the_flatten_depth_limit_is_defined_in_a_hashed_file() -> None:
+    """``flatten`` imports ``MAX_DEPTH``; changing its value must change the hash."""
+    root = Path(calibrated.__file__).parents[2]
+    assignment = re.compile(r"^MAX_DEPTH\b[^=\n]*=", re.MULTILINE)
+    assert any(assignment.search((root / rel).read_text()) for rel in NORMALIZER_FILES)
 
 
 def test_normalizer_files_exist_and_hash_is_cwd_independent(tmp_path: Path) -> None:

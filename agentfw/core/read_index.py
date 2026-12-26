@@ -14,6 +14,8 @@ from typing import Any, Self
 
 import xxhash
 
+from agentfw.core.patterns import MAX_DEPTH
+
 __all__ = [
     "MAX_DEPTH",
     "MAX_HASH_CHARS",
@@ -24,7 +26,6 @@ __all__ = [
     "value_hashes",
 ]
 
-MAX_DEPTH = 16  # container nesting walked (shared with ``normalize.flatten``)
 MAX_VALUES = 2000  # per session
 MAX_TOOLS = 64  # per session
 MAX_HASH_CHARS = 4096
