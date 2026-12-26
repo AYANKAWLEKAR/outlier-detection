@@ -68,7 +68,7 @@ _NOTICE: dict[Maturity, Notice | None] = {
 }
 _RANK: dict[Maturity, int] = {"bare": 0, "cold": 1, "warm": 2, "mature": 3}
 #: The sequence part that fired -> the evidence key of that part's own history depth (T-45).
-_SEQ_N = {"trans": "n_trans", "prereq": "n_prereq", "flow": "n"}
+_SEQ_N = {"trans": "n_trans", "prereq": "n_prereq", "flow": "n", "read": "n_read"}
 _N_KEYS = ("n", "n_total", "n_hist")
 
 
@@ -88,7 +88,8 @@ def _count(v: object) -> int | None:
 def evidence_n(s: DetectorScore) -> int | None:
     """The evidence count of one score: the first of evidence ``n`` (magnitude), ``n_total``
     (novelty), ``n_hist`` (velocity); for the sequence detector, the count of the part that
-    fired (``n_trans``, ``n_prereq``, or the flow part's ``n``). ``None`` when absent."""
+    fired (``n_trans``, ``n_prereq``, the flow part's ``n``, or ``n_read``). ``None`` when
+    absent."""
     ev = s.evidence
     if s.detector == "sequence":
         key = _SEQ_N.get(str(ev.get("fired")))

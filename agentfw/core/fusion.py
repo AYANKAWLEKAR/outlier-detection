@@ -48,6 +48,7 @@ def reason_from(s: DetectorScore) -> Reason:
     ``observed`` is taken from evidence ``observed`` (magnitude), else ``window_count``
     (velocity). Novelty evidence carries only a value hash, so its ``observed`` stays ``None``
     and raw ids never enter a reason. ``BaselineSummary`` needs median, iqr and n together.
+    ``unread_path`` is set only when the sequence score's ``read`` part is the one that fired.
     """
     ev = s.evidence
     observed = _scalar(ev["observed"]) if "observed" in ev else _scalar(ev.get("window_count"))
@@ -58,6 +59,7 @@ def reason_from(s: DetectorScore) -> Reason:
         else None
     )
     pm = ev.get("prereq_missing")
+    unread = ev.get("unread_path") if ev.get("fired") == "read" else None
     return Reason(
         detector=s.detector,
         field=s.field,
@@ -67,6 +69,7 @@ def reason_from(s: DetectorScore) -> Reason:
         blast_radius=None,
         prereq_missing=pm if isinstance(pm, str) else None,
         prior_used=ev.get("prior_used") is True,
+        unread_path=unread if isinstance(unread, str) else None,
     )
 
 

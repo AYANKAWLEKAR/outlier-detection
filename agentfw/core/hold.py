@@ -75,6 +75,8 @@ def _value_key(e: ActionEnvelope, top: DetectorScore) -> str:
             x = e.prior_tools[-1] if e.prior_tools else ""
         elif fired == "flow":
             x = str(ev.get("missing_id_path") or "")
+        elif fired == "read":
+            x = str(ev.get("unread_path") or "")
         return f"{_seg(str(fired or ''))}:{_seg(x)}"
     return ""
 

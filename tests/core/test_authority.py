@@ -184,6 +184,11 @@ def test_evidence_n_of_sequence_follows_the_part_that_fired() -> None:
     assert evidence_n(seq(0.0, None, n_trans=640, n_prereq=90, n_flow=12)) == 12
 
 
+def test_evidence_n_of_an_unread_target_is_its_own_history() -> None:
+    s = seq(0.95, "read", n_trans=640, n_prereq=90, n_flow=12)
+    assert evidence_n(DetectorScore("sequence", None, 0.95, {**s.evidence, "n_read": 61})) == 61
+
+
 def test_sequence_evidence_carries_n_on_every_part() -> None:
     eng, clock = warm(EngineConfig(), n=40)
     r = score_alone(eng, refund(clock, "x", 0, charge(3)))

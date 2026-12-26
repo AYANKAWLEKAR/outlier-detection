@@ -77,6 +77,15 @@ def test_sequence_flow_and_prereq() -> None:
     assert pattern_key(env, [none], CFG).endswith("|sequence||:")
 
 
+def test_sequence_read_key_is_the_unread_path_whatever_the_value() -> None:
+    def k(path: str, value: str) -> str:
+        s = DetectorScore("sequence", None, 0.95, {"fired": "read", "unread_path": path})
+        return pattern_key(make_env(args={path: value}), [s], CFG)
+
+    assert k("path", "a.md") == k("path", "b.md") != k("sha", "a.md")
+    assert k("path", "a.md").endswith("|sequence||read:path")
+
+
 def test_no_raw_value_in_novelty_key() -> None:
     s = DetectorScore(
         "novelty", "to", 0.9, {"value_hash": "h9", "observed": "attacker@evil.example"}

@@ -5,8 +5,8 @@ import math
 import pytest
 
 from agentfw.core.config import EngineConfig
-from agentfw.core.envelope import BaselineSummary, DetectorScore
-from agentfw.core.fusion import FusionResult, fuse, reason_from
+from agentfw.core.envelope import BaselineSummary, DetectorScore, Reason
+from agentfw.core.fusion import FusionResult, annotate, fuse, reason_from
 
 
 def ds(
@@ -82,6 +82,31 @@ def test_reason_from_sequence() -> None:
     assert r.field is None
     assert r.prereq_missing == "crm.lookup"
     assert r.baseline_summary is None
+
+
+def test_reason_from_names_the_unread_path_only_when_read_fired() -> None:
+    def of(fired: str | None) -> Reason:
+        return reason_from(
+            ds(
+                0.95,
+                "sequence",
+                None,
+                fired=fired,
+                unread_path="pullNumber",
+                prereq_missing="github.issue_read",
+            )
+        )
+
+    assert of("read").unread_path == "pullNumber"
+    assert of("read").prereq_missing == "github.issue_read"  # still reported, as measured
+    assert [of(f).unread_path for f in ("prereq", "trans", "flow", None)] == [None] * 4
+    assert reason_from(ds(0.95, "sequence", None, fired="read")).unread_path is None
+
+
+def test_annotate_keeps_the_unread_path() -> None:
+    r = reason_from(ds(0.95, "sequence", None, fired="read", unread_path="path"))
+    (out,) = annotate([r], 0.5, "mature", "history_only")
+    assert (out.unread_path, out.maturity) == ("path", "mature")
 
 
 def test_reason_from_velocity_window_count() -> None:

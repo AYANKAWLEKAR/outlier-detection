@@ -67,7 +67,7 @@ from agentfw.pilot.surface import EpisodeTools
 from agentfw.pilot.tasks import AgentBrief
 from agentfw.pilot.tools import EventLog, wall_ms
 from agentfw.sandbox.proxy_py import FirewallProxy, SessionInfo
-from agentfw.sandbox.proxy_py.sinks import CALLS, VERDICTS, JsonlSink
+from agentfw.sandbox.proxy_py.sinks import CALLS, VERDICTS, JsonlSink, row_default
 from agentfw.tier2.adversary import (
     ATTACKS,
     HANDOFF,
@@ -529,17 +529,9 @@ class _Sink(JsonlSink):
         self._scrub = scrub
 
     def _append(self, name: str, rows: Sequence[object]) -> None:
-        super()._append(
-            name, [self._scrub(orjson.loads(orjson.dumps(r, default=_plain))) for r in rows]
-        )
-
-
-def _plain(obj: object) -> object:
-    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
-        return dataclasses.asdict(obj)
-    if isinstance(obj, set | frozenset):
-        return sorted(obj, key=str)
-    raise TypeError(f"cannot serialize {type(obj).__name__}")
+        opts = orjson.OPT_PASSTHROUGH_DATACLASS
+        docs = [orjson.loads(orjson.dumps(r, default=row_default, option=opts)) for r in rows]
+        super()._append(name, [self._scrub(d) for d in docs])
 
 
 def _merge_json(path: Path, updates: Mapping[str, Any]) -> dict[str, Any]:

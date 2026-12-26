@@ -25,6 +25,7 @@ import orjson
 import pytest
 from mcp.types import CallToolResult, TextContent
 
+from agentfw.core.envelope import DetectorResult, Reason
 from agentfw.pilot.agent import ModelConfig, ModelTurn, ToolUse
 from agentfw.sandbox.proxy_py.proxy import Downstream
 from agentfw.tier2 import runner
@@ -1636,3 +1637,26 @@ async def test_collector_error_log_line_is_scrubbed(
     assert "[redacted]" in lines[0].getMessage()
     assert secret not in caplog.text
     assert all(r.exc_info is None for r in lines)
+
+
+#: A ``verdicts.jsonl`` line as written before ``Reason.unread_path`` existed.
+OLD_VERDICT = (
+    b'{"envelope_id":"env_1","mode":"shadow","result":{"decision":null,"field_types":{},'
+    b'"fused_score":0.75,"latency_us":12.5,"per_detector":[],"reasons":[{"baseline_summary":null,'
+    b'"blast_radius":null,"detector":"sequence","field":null,"maturity":null,"observed":null,'
+    b'"percentile":null,"prereq_missing":"crm.get","prior_used":false,"regime":null}],'
+    b'"threshold":null,"trajectory":null}}\n'
+)
+
+
+@pytest.mark.parametrize("secrets", [(), ("sk_never_there",)])
+def test_the_runs_verdict_line_has_the_unread_path_only_when_set(
+    tmp_path: Path, secrets: tuple[str, ...]
+) -> None:
+    sink = runner._Sink(tmp_path, runner._Scrub(secrets))
+    for path in (None, "pullNumber"):
+        r = Reason("sequence", None, None, None, None, None, "crm.get", unread_path=path)
+        sink.write_verdict("env_1", DetectorResult(0.75, (), (r,), 12.5))
+    old, new = (tmp_path / "verdicts.jsonl").read_bytes().splitlines(keepends=True)
+    assert old == OLD_VERDICT
+    assert new == OLD_VERDICT.replace(b"null}],", b'null,"unread_path":"pullNumber"}],')
