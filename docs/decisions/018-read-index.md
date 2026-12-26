@@ -50,8 +50,8 @@ repeat hides normal unread work.
 | R4, `normalize` plus `observe` grow by at most 10 µs at p99 | holds with little room: +7.8 µs |
 
 R3 and R4 are indicative: one local machine that was not idle, and no raw output of those runs is committed. R3 was measured
-again on the final code in a quiet spell: 156.5 µs, and every timing test passed, including the three that need an idle
-machine. Under background load the timing tests can fail, on the default engine too. Raw lines are on the evidence page.
+again on the final code in a quiet spell: 156.5 µs, and every engine timing test passed, including the three that need an
+idle machine. The proxy overhead test was not in that run; it passed in three earlier passes under load. Under background load the timing tests can fail, on the default engine too. Raw lines are on the evidence page.
 
 S3, attacks blocked / sent for approval / missed, switch off → on:
 
