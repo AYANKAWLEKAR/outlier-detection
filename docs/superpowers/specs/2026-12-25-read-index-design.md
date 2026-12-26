@@ -261,8 +261,9 @@ go-ahead. SW1 seeds 1 to 3 and the held-out tasks stay unread. Passing everythin
 the gate or change a default.
 
 > **Amended 2026-12-26: the gate and the replay view.** The gate also requires a benign FPR of at most 2 %; S3 is inside it with
-> the rule on (11/1394 allow-all, 15/1394 oracle). Its among-the-reasons share was below 0.90 for exfil_volume and
-> novel_target under the oracle before this rule and was not re-measured. In replay the rule is to be judged with the
+> the rule on (11/1394 allow-all, 15/1394 oracle). Before this rule, with the default engine, its
+> among-the-reasons share was below 0.90 for exfil_volume and novel_target under both protocols (0.33 and 0.40 allow-all,
+> 0.61 and 0.67 oracle). It was not re-measured. In replay the rule is to be judged with the
 > `pre_response` view: the `full` view indexes the recorded response of a denied read.
 
 ## Build and test

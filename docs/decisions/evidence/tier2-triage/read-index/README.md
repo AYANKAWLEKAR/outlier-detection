@@ -127,10 +127,11 @@ benign FPR of at most 2 %. It counts blocks, not approvals.
 `spec §5.2 allow-all` and 15 of 1394 (1.08 %) under
 `oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)`.
 
-**Among-the-reasons share** was not re-measured with the rule. Before it, under the reviewer, exfil_volume
-and novel_target were below 0.90 (0.61 and 0.67, [live S3](../live-s3/recorded/gate-live.md)). That run used the
-default engine; under the reviewer its replay equals the switch-off one here, digest for digest. So the recall of
-18/18 below does not show that these two families pass.
+**Among-the-reasons share** was not re-measured with the rule. Before it, exfil_volume and novel_target were below
+0.90 under both protocols: 0.33 and 0.40 under allow-all, 0.61 and 0.67 under the reviewer
+([live S3](../live-s3/recorded/gate-live.md)). That run used the default engine. Under the reviewer its replay equals the
+switch-off one here, digest for digest; under allow-all it does not, so 0.33 and 0.40 do not carry over to this engine.
+Recall of 18/18 under the reviewer therefore does not show that these two families pass.
 
 **Recall**, recorded order, rule on:
 

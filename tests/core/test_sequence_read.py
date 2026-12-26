@@ -362,7 +362,7 @@ def test_a_path_whose_hashes_and_names_do_not_match_is_silent(
 
 def test_many_values_ask_for_each_tool_kind_once() -> None:
     """Values named by the same tools share one answer, across the call's paths too. A path with
-    no rule yet asks nothing."""
+    no record, or with fewer than ``prereq_min_n`` calls, asks nothing."""
 
     class Counting(dict[str, ToolHint]):
         asked = 0
@@ -381,8 +381,14 @@ def test_many_values_ask_for_each_tool_kind_once() -> None:
     hints.asked = 0
     assert part(det, e)[0] == 0.0
     assert hints.asked == 1
-    assert part(det, write_after([many], {"c": "x"}))[0] == 0.0
+    # "a0" was read, so asking about it would show: no record on "c", then one below 50 calls
+    assert part(det, write_after([many], {"c": "a0"}))[0] == 0.0
     assert hints.asked == 1
+    for i in range(49):
+        learn(det, [{"c": f"c{i}"}], {"c": f"c{i}"})
+    hints.asked = 0
+    assert part(det, write_after([many], {"c": "a0"}))[0] == 0.0
+    assert hints.asked == 0
 
 
 def test_every_value_on_a_path_must_be_read() -> None:

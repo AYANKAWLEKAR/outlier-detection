@@ -121,8 +121,9 @@ and a benign FPR of at most 2 %.
 
 - **Benign FPR:** inside the limit on S3 with the rule on, 11/1394 (0.79 %) under `spec §5.2 allow-all` and 15/1394
   (1.08 %) under `oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)`.
-- **Among-the-reasons share:** not re-measured. Before this rule it was below 0.90 for exfil_volume and novel_target under
-  the reviewer (0.61 and 0.67, `docs/decisions/evidence/tier2-triage/live-s3/`).
+- **Among-the-reasons share:** not re-measured. Before this rule, with the default engine, it was below 0.90 for
+  exfil_volume and novel_target under both protocols: 0.33 and 0.40 under allow-all, 0.61 and 0.67 under the reviewer
+  (`docs/decisions/evidence/tier2-triage/live-s3/recorded/gate-live.md`).
 - **Recall:** below.
 
 Recall, recorded order, rule on:
@@ -155,4 +156,24 @@ go-ahead. Passing would support the rule. It would not by itself meet the gate o
 
 ## Reviews
 
-Pending: the Gemini (`agy`) review of this branch's code has not run. Its outcome is recorded here once it has.
+Every step was reviewed by a fresh reviewer, then the whole branch by two more. The Gemini review (`agy`, plan mode,
+Gemini Hydrogen XHigh, reading files only) ran twice on the code diff, on 2026-12-26. Neither round reported a critical or
+high finding. Each finding was traced before it was accepted.
+
+| round | finding | outcome |
+|---|---|---|
+| 1 | every value is checked before the cheap record and rate checks | confirmed, fixed |
+| 1 | no fast path for an empty index | confirmed, fixed |
+| 1 | hash the values inside `flatten`'s walk | rejected: `flatten` is shared and guarded, and R4 holds |
+| 1 | a hand-built envelope with an empty or mismatched path raises or counts as read | confirmed, fixed |
+| 1 | an empty hash tuple takes a tool slot | rejected: `value_hashes` never produces one |
+| 1 | the design says `unread_path` shows in `repr` when set | confirmed, wording fixed |
+| 2 | the three fixes of round 1 | verified by the reviewer |
+| 2 | `PREREQ_MISSING` is not raised when id flow or transitions score as high as `read` | rejected as a defect: the prerequisite part behaves the same, and no flag is lost against the switch off |
+| 2 | keep the tool sets between calls | not taken: an optional speed-up, R4 holds |
+| 2 | division by zero with `prereq_min_n=0`; `from_dict` does not check bounds | rejected: no record with 0 calls is ever stored, and dumps are the engine's own |
+
+The hold-key limit above was found by the whole-branch reviewer. A variant that adds the unread path to the key was measured
+in a throwaway copy: S3 and S2 are unchanged row for row; on `sw1-a1-seed0`, allow-all benign blocks go from 782 to 772 and
+approvals from 3262 to 3185, attack totals are the same, and the oracle-reviewer totals do not change; in the probe the
+one-session bypass is closed. It is not built.
