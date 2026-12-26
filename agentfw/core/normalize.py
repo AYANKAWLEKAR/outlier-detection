@@ -3,7 +3,9 @@
 Session context per ``session_id`` (``SessionTracker``): the last ``k`` tools, the ids seen
 (Bloom beyond ``max_ids``), the previous response, the artifact ledger (F1) and the recent-call
 ring of the vital signs (F2): the last ``RECENT_MAX`` completed calls as ``RecentCall`` plus
-their response fingerprints. ``normalize`` copies the ring to ``ActionEnvelope.recent`` and
+their response fingerprints, and the read index (``core.read_index``: which tools' successful
+calls named each value). ``normalize`` copies the ring to ``ActionEnvelope.recent``, looks the
+call's values up in the index and
 computes the call's ``call_fp``; ``observe`` computes the call's ``delta_i`` and appends it. The
 envelope never carries anything derived from its own response (``response_meta`` aside, which
 only ``update`` reads): a proxy scores a call before it has one (T-58).
@@ -31,6 +33,7 @@ from agentfw.core.envelope import (
 from agentfw.core.fingerprint import arg_tokens, call_fingerprint
 from agentfw.core.ledger import ArtifactLedger
 from agentfw.core.patterns import MAX_DEPTH, email_domain, id_prefix, is_id_like, url_host
+from agentfw.core.read_index import ReadIndex, value_hashes
 from agentfw.core.sketch.bloom import BloomFilter
 
 __all__ = ["MAX_DEPTH", "RECENT_MAX", "SessionTracker", "flatten", "normalize"]
@@ -39,6 +42,7 @@ FREETEXT_MIN_LEN = 40
 RECENT_MAX = 32  # recent-call ring per session (F2 bound)
 
 _EMPTY_LEDGER = ArtifactLedger()
+_EMPTY_INDEX = ReadIndex()  # for a session not seen yet; only ever read
 _Out = dict[str, list[Scalar]]
 
 
@@ -102,6 +106,7 @@ class _Session:
     # Response fingerprints aligned with ``recent`` (None where the call had none).
     fps: deque[np.ndarray | None] = field(default_factory=lambda: deque(maxlen=RECENT_MAX))
     recent_t: tuple[RecentCall, ...] | None = None  # cached tuple view of ``recent``
+    index: ReadIndex = field(default_factory=ReadIndex)
 
 
 def _fp_array(fp: tuple[int, ...] | None) -> np.ndarray | None:
@@ -138,6 +143,10 @@ class SessionTracker:
     def ledger(self, session_id: str) -> ArtifactLedger | None:
         s = self._sessions.get(session_id)
         return None if s is None else s.ledger
+
+    def index(self, session_id: str) -> ReadIndex | None:
+        s = self._sessions.get(session_id)
+        return None if s is None else s.index
 
     def recent(self, session_id: str) -> tuple[RecentCall, ...]:
         """The session's ring of completed calls, oldest first."""
@@ -178,6 +187,8 @@ class SessionTracker:
             for v in rm.ids:
                 self._add_id(s, v)
         s.prev = PrevResponse(e.tool_id, rm.item_count if rm is not None else None)
+        if rm is not None and not rm.error:  # a failed or unanswered call proves nothing
+            s.index.add(e.tool_id, value_hashes(e.args) if e.arg_hashes is None else e.arg_hashes)
         fp = rm.fp if rm is not None else None
         s.recent.append(
             RecentCall(
@@ -220,6 +231,7 @@ class SessionTracker:
                     for rc in s.recent
                 ],
                 "fps": [None if f is None else [int(x) for x in f] for f in s.fps],
+                "read_index": s.index.to_dict(),
             }
             lines.append(orjson.dumps(rec, option=orjson.OPT_SORT_KEYS))
         Path(path).write_bytes(b"\n".join(lines) + (b"\n" if lines else b""))
@@ -246,6 +258,10 @@ class SessionTracker:
                     (_fp_array(None if f is None else tuple(f)) for f in r.get("fps", [])),
                     maxlen=RECENT_MAX,
                 ),
+                # A dump without the index: what the session read earlier is unknown.
+                index=ReadIndex.from_dict(r["read_index"])
+                if "read_index" in r
+                else ReadIndex(truncated=True),
             )
             tr._sessions[r["session_id"]] = s
         return tr
@@ -257,6 +273,10 @@ def normalize(raw: RawCall, tracker: SessionTracker) -> ActionEnvelope:
     prior_tools, ids_seen, prev = tracker.snapshot(raw.session_id)
     ledger = tracker.ledger(raw.session_id)
     refs = (_EMPTY_LEDGER if ledger is None else ledger).refs_for(flat, raw.task_ids)
+    index = tracker.index(raw.session_id)
+    if index is None:
+        index = _EMPTY_INDEX
+    hashes = value_hashes(raw.args)
     return ActionEnvelope(
         envelope_id=raw.envelope_id,
         schema_version=raw.schema_version,
@@ -278,4 +298,7 @@ def normalize(raw: RawCall, tracker: SessionTracker) -> ActionEnvelope:
         call_fp=call_fingerprint(raw.tool_id, flat),
         recent=tracker.recent(raw.session_id),
         arg_tokens=arg_tokens(flat),
+        arg_hashes=hashes,
+        named_by=index.named_by(hashes),
+        index_truncated=index.truncated,
     )

@@ -208,6 +208,14 @@ class ActionEnvelope:
     # the loop near-duplicate check and ``SessionTracker.observe`` read it. ``None`` (an
     # envelope built without ``normalize``): both compute it from ``flat_args``, same value.
     arg_tokens: frozenset[int] | None = None
+    # Read index (``core.read_index``), never written to traces. ``arg_hashes``: the value hashes
+    # of the raw ``args`` per path, computed once by ``normalize`` (``None``: built without it,
+    # ``SessionTracker.observe`` computes them). ``named_by``: per path, for each value in order,
+    # the tools whose earlier successful calls in the session named it. ``index_truncated``: the
+    # session's index has lost, refused or never had some values.
+    arg_hashes: Mapping[str, tuple[int, ...]] | None = None
+    named_by: Mapping[str, tuple[frozenset[str], ...]] = field(default_factory=dict)
+    index_truncated: bool = False
 
 
 class Label(BaseModel):
