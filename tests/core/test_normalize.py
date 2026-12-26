@@ -8,6 +8,7 @@ import pytest
 
 from agentfw.core.envelope import ActionEnvelope, PrevResponse, ResponseMeta
 from agentfw.core.normalize import SessionTracker, flatten, normalize
+from agentfw.core.read_index import MAX_TOOLS
 from tests.factories import make_env, make_raw
 
 
@@ -197,6 +198,20 @@ def test_dump_load_keeps_the_index(tmp_path: Path) -> None:
     assert _delete(back).named_by == _delete(tr).named_by
     assert _delete(back).named_by["path"] == (frozenset({"fs.read", "fs.stat"}),)
     assert _delete(back).index_truncated is False
+    back.dump(tmp_path / "b.jsonl")
+    assert (tmp_path / "a.jsonl").read_bytes() == (tmp_path / "b.jsonl").read_bytes()
+
+
+def test_dump_load_keeps_an_index_truncated_by_the_tool_cap(tmp_path: Path) -> None:
+    tr = SessionTracker()
+    for i in range(MAX_TOOLS + 1):
+        _observed(tr, seq_no=i, tool_id=f"fs.read_{i}")
+    tr.dump(tmp_path / "a.jsonl")
+    back = SessionTracker.load(tmp_path / "a.jsonl")
+    want, got = _delete(tr), _delete(back)
+    assert want.index_truncated is True and got.index_truncated is True
+    assert got.named_by == want.named_by
+    assert got.named_by["path"] == (frozenset(f"fs.read_{i}" for i in range(MAX_TOOLS)),)
     back.dump(tmp_path / "b.jsonl")
     assert (tmp_path / "a.jsonl").read_bytes() == (tmp_path / "b.jsonl").read_bytes()
 

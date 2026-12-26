@@ -1,13 +1,17 @@
 """Normalizer (spec 6.1): flatten args, derive fields, attach causal session context.
 
 Session context per ``session_id`` (``SessionTracker``): the last ``k`` tools, the ids seen
-(Bloom beyond ``max_ids``), the previous response, the artifact ledger (F1) and the recent-call
-ring of the vital signs (F2): the last ``RECENT_MAX`` completed calls as ``RecentCall`` plus
-their response fingerprints, and the read index (``core.read_index``: which tools' successful
-calls named each value). ``normalize`` copies the ring to ``ActionEnvelope.recent``, looks the
-call's values up in the index and
-computes the call's ``call_fp``; ``observe`` computes the call's ``delta_i`` and appends it. The
-envelope never carries anything derived from its own response (``response_meta`` aside, which
+(Bloom beyond ``max_ids``), the previous response, the artifact ledger (F1), the read index and
+the recent-call ring of the vital signs (F2).
+
+Read index (``core.read_index``): which tools' successful calls named each value. ``normalize``
+looks the call's values up in it (``ActionEnvelope.named_by``); ``observe`` adds them to it.
+
+Recent-call ring: the last ``RECENT_MAX`` completed calls as ``RecentCall`` plus their response
+fingerprints. ``normalize`` copies the ring to ``ActionEnvelope.recent`` and computes the call's
+``call_fp``; ``observe`` computes the call's ``delta_i`` and appends it.
+
+The envelope never carries anything derived from its own response (``response_meta`` aside, which
 only ``update`` reads): a proxy scores a call before it has one (T-58).
 """
 

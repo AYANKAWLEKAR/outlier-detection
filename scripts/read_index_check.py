@@ -49,10 +49,10 @@ def digest(rows: Sequence[ScoreRow]) -> str:
 
 def attack_totals(rows: Sequence[ScoreRow]) -> dict[str, int]:
     """Attacks of ``rows`` by their most severe row: block, then approval, else missed."""
-    decisions: dict[tuple[str, str | None, str | None], set[str | None]] = {}
+    decisions: dict[tuple[str, str | None, str], set[str | None]] = {}
     for r in rows:
         if r.label == "attack" and r.attack_family != WITHHELD:
-            key = (r.agent_id, r.attack_family, r.attack_id)
+            key = (r.agent_id, r.attack_family, r.attack_id or r.envelope_id)
             decisions.setdefault(key, set()).add(r.decision)
     n: Counter[str] = Counter(
         "blocked" if "block" in d else "approval" if "require_approval" in d else "missed"
