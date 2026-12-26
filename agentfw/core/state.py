@@ -36,6 +36,7 @@ __all__ = [
     "key_prereq",
     "key_prior_mag",
     "key_prior_nov",
+    "key_read",
     "key_sess",
     "key_trans",
     "key_validated",
@@ -182,6 +183,10 @@ def key_validated(a: str) -> str:
 
 def key_flow(a: str, t: str, p: str) -> str:
     return "f:" + _key(a, t, p)
+
+
+def key_read(a: str, t: str, p: str) -> str:
+    return "r:" + _key(a, t, p)
 
 
 def key_cal(a: str) -> str:

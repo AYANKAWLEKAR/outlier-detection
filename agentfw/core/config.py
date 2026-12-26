@@ -123,6 +123,12 @@ class EngineConfig:
     # Prereq, flow, magnitude and novelty are never discounted. False = no change at all.
     seq_age_discount: bool = False
     age_h: int = 3
+    # Read index (2026-12-25, opt-in): the sequence detector's fourth part, ``read``. A call to a
+    # tool declared as a write (``ToolHint.kind``) whose argument value no declared read named
+    # earlier in the session scores how often this (agent, tool, path)'s values had been read,
+    # from ``prereq_min_n`` learned calls and a rate of ``prereq_rate`` on. False = no record, no
+    # evidence key, no change. docs/superpowers/specs/2026-12-25-read-index-design.md.
+    seq_read_index: bool = False
     # Id flow (§6.7-6.8)
     flow_min_obs: int = 20
     # Task 1.4 switch (T-04): "present" = a ledger ref on the envelope or a session_ids_seen hit,

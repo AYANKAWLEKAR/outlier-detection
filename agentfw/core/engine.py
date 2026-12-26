@@ -627,8 +627,9 @@ class Engine:
             self.warm_capped += 1
         irr = self._irreversible(e) if self.cfg.seq_age_discount else False
         for d in self._detectors:
-            if irr and d is self._sequence:
-                self._sequence.update(e, view, irreversible=True)
+            if d is self._sequence:
+                approved = outcome is Outcome.APPROVED
+                self._sequence.update(e, view, irreversible=irr, approved=approved)
             else:
                 d.update(e, view)
         self._observe_priors(e, view)
