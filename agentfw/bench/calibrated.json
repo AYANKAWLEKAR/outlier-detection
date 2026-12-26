@@ -18,7 +18,8 @@
     "2026-11-16 final review I1 (T-58): normalize.py no longer computes the current call's delta_i (ActionEnvelope.delta_i removed; SessionTracker.recent returns the ring only); every completed call's delta_i is unchanged; no calibrated constant depends on it",
     "2026-11-17 CodeRabbit PR #1: fingerprint.py clips a response to MAX_RESP_BYTES chars before encoding; the clipped bytes are identical for every input, no constant depends on it",
     "2026-12-25 read-index Task 1: MAX_DEPTH (still 16) moved from normalize.py to read_index.py and is imported back; flattening is unchanged, no constant depends on it",
-    "2026-12-25 read-index review fix: MAX_DEPTH (still 16) is now defined in patterns.py, a hashed file, and imported by normalize.py and read_index.py; flattening is unchanged, no constant depends on it"
+    "2026-12-25 read-index review fix: MAX_DEPTH (still 16) is now defined in patterns.py, a hashed file, and imported by normalize.py and read_index.py; flattening is unchanged, no constant depends on it",
+    "2026-12-26 read-index Task 2: normalize.py keeps a per-session read index and adds three envelope fields; flattening and every existing feature are unchanged, no constant depends on it"
   ],
-  "normalizer_hash": "a1cc549589edff0239568cc81b15f7772e857a96887532777bd3e35c2889e662"
+  "normalizer_hash": "68e52f7126d0ebccab555a42fa5ec4aa2bfee5343cf3e6860da75dbdcdbec71d"
 }
