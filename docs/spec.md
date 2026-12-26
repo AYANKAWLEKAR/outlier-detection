@@ -934,7 +934,7 @@ Status: **optional. The default engine's scores, thresholds and decisions are un
 With `EngineConfig.seq_read_index` on, the sequence score is `max(s_trans, s_prereq, s_flow, s_read)`; the first part wins ties. The fourth part applies only to a tool *declared* a write (`ToolHint.kind`); the inference of §6.6 (c) is not used.
 
 - An argument path is read if every value on it was named earlier in the session by a successful call of a tool declared a read. Values are compared by hash, over the raw arguments.
-- Per (agent, tool, path) the engine keeps the rate `r_read` at which the path was read. A read value equal to the last one learned is not counted. In a session whose index has dropped or refused a value, only an approved call is counted.
+- Per (agent, tool, path) the engine keeps the rate `r_read` at which the path was read. A read value equal to the last one learned is not counted. In a session whose index has dropped or refused a value, or that was loaded from a dump without the index, only an approved call is counted.
 - For an unread path with at least `prereq_min_n` (50) counted calls and `r_read ≥ prereq_rate` (0.90), `s_read = r_read`. The highest path wins, ties by path name; otherwise 0.
 - Evidence: `unread_path`, `r_read`, `n_read`. Never a value or its hash.
 
@@ -943,6 +943,6 @@ With `EngineConfig.seq_read_index` on, the sequence score is `max(s_trans, s_pre
 | Key pattern | Record | Size |
 |---|---|---|
 | `r:{agent}:{tool}:{path}` (new; written only with `seq_read_index` on) | r_read numerator/denominator, hash of the last value learned | 24 B |
-| `sess:{session}` (gains the read index) | as in §7, plus value hash → the set of tools that named it, at most 2000 values and 64 tools, and a flag set for good once a value was dropped or refused | as in §7, plus 16 B per value, 32 KB at the cap |
+| `sess:{session}` (gains the read index) | as in §7, plus value hash → the set of tools that named it, at most 2000 values and 64 tools, and a flag set for good once a value was dropped or refused, and from the start for a session loaded from a dump without the index | as in §7, plus 16 B per value, 32 KB at the cap |
 
 The sizes are the design's packed sizes for Redis, not measurements. The index holds no argument text and is kept whether or not the switch is on. By design it adds no Redis round trip: the index is part of `sess:`, and the `r:` records join the call's `MGET`.

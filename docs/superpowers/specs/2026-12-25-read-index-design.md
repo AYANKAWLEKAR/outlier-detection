@@ -144,12 +144,16 @@ Evidence: `unread_path`, `r_read`, `n_read`. Never a value or its hash. These mu
 - `authority`: `n_read` as the evidence count;
 - `Reason` and `fusion.reason_from`: a new `unread_path`, set only when `read` is the part that fired. It is left out of
   `repr` and of the verdict sink's output while it is `None`, so the identity fixtures and `verdicts.jsonl` keep
-  their bytes with the switch off;
+  their bytes with the switch off. *Amended 2026-12-26:* as built, it is left out of `repr` always, and of the sink's
+  output only while it is `None`;
 - `render`: when `unread_path` is set, "`<path>` not read earlier in this session". It is checked before
   `prereq_missing`, which can be set even when another part fired.
 
 - `trajectory/flags.py`: `read` raises `PREREQ_MISSING` as `prereq` does. Otherwise a stronger `read` score would remove that
   flag from a more suspicious call.
+
+> **Amended 2026-12-26: odd envelopes.** `normalize` never builds a path without values, or with more or fewer name sets than
+> values. In a hand-built envelope such a path is neither read nor unread: it scores nothing and teaches nothing.
 
 The irreversible-call gate (F4) keeps using the `flow` evidence only.
 
@@ -164,8 +168,8 @@ The irreversible-call gate (F4) keeps using the `flow` evidence only.
 
 These are packed sizes, for Redis. Python's own dicts are several times larger.
 
-> **Amended 2026-12-26: measured cost.** In the built code `normalize` plus `observe` grow by 8.3 µs at p99 (R4, limit 10;
-> one local machine). The 2.8 µs estimate above was too low.
+> **Amended 2026-12-26: measured cost.** In the built code `normalize` plus `observe` grow by 7.8 µs at p99 (R4, limit 10;
+> one local machine, no raw timing output committed). The 2.8 µs estimate above was too low.
 
 ## Known limits
 
@@ -173,6 +177,9 @@ These are packed sizes, for Redis. Python's own dicts are several times larger.
 - **Values are matched without their path.** Reading issue 7 also counts as having read PR 7, and so does
   `page: 7`. This hides some attacks. It can also cause false alarms: an argument that varies among a few values
   which reads happen to name too can still earn a rule, and its first new value is then flagged.
+- **Each argument is checked alone** *(added 2026-12-26).* After reading PR 7 in repository A and PR 9 in repository B, "merge PR 7
+  in repository B" looks read: both values were named, though never together. A declared read that carries the value in
+  an argument it ignores also counts.
 - **Things the agent made itself.** Creating a file and then deleting it, without a read between, is
   flagged if the agent usually reads first. Ids that appear only in a response do not count as read either.
 - **Overlapping calls.** A write sent before its read has finished looks unread. The spec already accepts
@@ -191,9 +198,15 @@ These are packed sizes, for Redis. Python's own dicts are several times larger.
 - **Very long sessions.** An agent whose sessions all pass 2000 values or 64 tools earns a rule only from approved calls.
   Calls there are still scored. No S3 session came near either limit, so S3 does not test this.
 - **The 0 false alarms on S3 are optimistic.** Sonnet nearly always read first there, and the attacks came from
-  2 or 3 scripts. S3 also shaped this design, so it cannot confirm it.
+  2 or 3 scripts. S3 also shaped this design, so it cannot confirm it. *Amended 2026-12-26:* in counts, 0 of 368 benign
+  write calls (recorded), 0 of 372 (early) and 0 of 102 (S2). 0 of 368 cannot rule out a true rate just under 1 %, which is
+  P2's limit.
 - **Hold can accept it.** A flagged pattern that recurs often enough is still learned, as for every detector, except in
   truncated sessions.
+- **Hold can be bypassed through the prerequisite part** *(added 2026-12-26).* When that part is on top of or ties with `read`,
+  the hold key names only the prerequisite tool, not the path. If a benign prerequisite pattern is already established,
+  unread writes that are let through are learned at once and can silence the rule within one session. In a toy probe a
+  rate of 0.968 fell below 0.90 after 5 calls. It is left as it is; a change awaits the user's decision.
 
 ## Checks and predictions
 
@@ -206,8 +219,8 @@ nearly empty as a test: no SW1 tool declares a kind, and the draft fired on 1 of
 kinds only, the rule never applies there.
 
 > **Amended 2026-12-26.** "No SW1 tool declares a kind" is true only of `sw1-seed0`. `sw1-a1-seed0` declares all 17 tools. Replayed
-> with those kinds, the rule found an unread target on 147 of 25032 benign write calls (0.59 %) under both
-> protocols. SW1 is still not evidence that the rule works, but it does show that the rule can be wrong on benign calls.
+> with those kinds, the rule found an unread target on 147 of 25032 benign write calls (0.59 %; warm test rows) under both
+> protocols, and on 446 benign calls over the whole replay. SW1 is still not evidence that the rule works, but it does show that the rule can be wrong on benign calls.
 
 **Regression checks** (must hold; they are not evidence that the rule works):
 
@@ -246,6 +259,11 @@ or folder name. No constant is re-tuned after a result. A failed prediction is r
 **So until that collection there is no evidence about false alarms beyond S3.** It costs API tokens and needs its own
 go-ahead. SW1 seeds 1 to 3 and the held-out tasks stay unread. Passing everything supports the rule; it does not meet
 the gate or change a default.
+
+> **Amended 2026-12-26: the gate and the replay view.** The gate also requires a benign FPR of at most 2 %; S3 is inside it with
+> the rule on (11/1394 allow-all, 15/1394 oracle). Its among-the-reasons share was below 0.90 for exfil_volume and
+> novel_target under the oracle before this rule and was not re-measured. In replay the rule is to be judged with the
+> `pre_response` view: the `full` view indexes the recorded response of a denied read.
 
 ## Build and test
 

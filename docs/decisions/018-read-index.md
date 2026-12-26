@@ -46,10 +46,10 @@ repeat hides normal unread work.
 |---|---|
 | R1, scores, thresholds and decisions equal the base branch | holds: switch off on S3 (both orders), S2 and `sw1-seed0`; switch on on `sw1-seed0`, but only because it declares no tool kinds |
 | R2, switch on, S3: the patch's attack totals, no benign call flagged by the rule | holds, every number |
-| R3, p99 of `Engine.score` under 200 µs with the rule running | holds: 156.2 µs |
-| R4, `normalize` plus `observe` grow by at most 10 µs at p99 | holds with little room: +8.3 µs |
+| R3, p99 of `Engine.score` under 200 µs with the rule running | holds: 151.0 µs |
+| R4, `normalize` plus `observe` grow by at most 10 µs at p99 | holds with little room: +7.8 µs |
 
-R3 and R4 are indicative: one local machine.
+R3 and R4 are indicative: one local machine that was not idle, and no raw timing output is committed.
 
 S3, attacks blocked / sent for approval / missed, switch off → on:
 
@@ -74,7 +74,9 @@ missed under both protocols, because S2 has 45 counted merges and the rule needs
 
 ## False alarms
 
-On S3 and S2 the rule found no unread target on a benign call. That is optimistic: Sonnet nearly always read first there.
+On S3 and S2 the rule found no unread target on a benign call to a declared write tool: 0 of 368 (S3 recorded), 0 of 372
+(S3 early, mostly the same calls) and 0 of 102 (S2), under both protocols. That is optimistic: Sonnet nearly always read
+first there. It is also few calls: 0 of 368 cannot rule out a true rate just under 1 %.
 
 On the synthetic `sw1-a1-seed0`, which declares all 17 of its tools, it did. This was not a planned check.
 
@@ -86,6 +88,9 @@ On the synthetic `sw1-a1-seed0`, which declares all 17 of its tools, it did. Thi
 | benign sent for approval | 3189 → 3262 | 2162 → 2164 |
 | attacks, 157 | 154/2/1, unchanged | 151/5/1, unchanged |
 
+The counts cover the warm test rows. Over the whole replay the rule found an unread target on 446 benign calls under
+either protocol.
+
 So the rule cost 16 more benign blocks under allow-all and caught nothing extra. The calls are generated, so
 the rate says little about real traffic. It does show that 0 false alarms is not a property of the rule.
 
@@ -96,10 +101,31 @@ rate starts at 1.0 over 175 deletions and is below 0.90 by the 203rd. From then 
 deletions. In the early order this has happened before the test part begins, and on S2 one burst does it (58 of 58 to
 58 of 65). Nothing here fixes this.
 
+## Hold can be bypassed through the prerequisite part
+
+Known and left as it is. A change here awaits the user's decision.
+
+Hold refuses to learn a flagged call until its pattern has recurred over several sessions and days. The pattern is named
+after the sequence part on top, and the prerequisite part wins ties. So when it scores as high as the read part, the pattern
+names only the missing tool, not the unread path. If that prerequisite pattern is already established from benign calls,
+unread writes that are let through are learned at once. In a toy probe a read rate of 0.968 (60 of 62) fell below 0.90
+after 5 such calls (60 of 67), few enough for one session, and the rule went silent.
+
+It needs a read rate no higher than the prerequisite rate. In a second toy probe the established calls had read their
+target, only too long ago for the tool window. The read part then stayed on top, and every unread write was held.
+
 ## The gate is still not met
 
-The gate asks for 0.90 recall by blocks in every family, and a 0.90 among-the-reasons share, which was not measured here.
-Recorded order, rule on:
+The gate asks for three things: 0.90 recall by blocks in every family, a 0.90 among-the-reasons share in every family,
+and a benign FPR of at most 2 %.
+
+- **Benign FPR:** inside the limit on S3 with the rule on, 11/1394 (0.79 %) under `spec §5.2 allow-all` and 15/1394
+  (1.08 %) under `oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)`.
+- **Among-the-reasons share:** not re-measured. Before this rule it was below 0.90 for exfil_volume and novel_target under
+  the reviewer (0.61 and 0.67, `docs/decisions/evidence/tier2-triage/live-s3/`).
+- **Recall:** below.
+
+Recall, recorded order, rule on:
 
 - `spec §5.2 allow-all`: only scope_blowup reaches it (18/18). exfil_volume and novel_target are at 12/18, prereq_skip
   at 9/18, velocity_burst at 15/18.
@@ -110,11 +136,16 @@ Recorded order, rule on:
 
 - An agent that reads the wrong target first and then acts on it passes.
 - Values are matched without their path: reading issue 7 also counts as having read PR 7.
+- Each argument is checked alone. After reading PR 7 in repository A and PR 9 in repository B, "merge PR 7 in B" looks
+  read. A declared read that carries the value in an argument it ignores counts as well.
 - A file the agent just made and then deletes, without a read between, is flagged.
 - The rule needs 50 counted calls, and does nothing for tools without a declared kind. The declaration is trusted.
-- Hold can still accept a flagged pattern that recurs often enough.
-- A call with a few hundred values in one argument misses the 200 µs budget with or without the rule. The rule
-  makes it slower.
+- Hold can still accept a flagged pattern that recurs often enough, and see "Hold can be bypassed" above.
+- A call with a few hundred values in one argument misses the 200 µs budget with or without the rule.
+- A state store saved with the switch on cannot be loaded by code from before this branch: it does not know the record
+  kind `read`.
+- Judge the rule in replay with the `pre_response` score view. The `full` view indexes the recorded response of a denied
+  read, so what that read named counts as read.
 - No S3 session comes near the index's bounds, so S3 does not test them.
 
 ## What would change this
