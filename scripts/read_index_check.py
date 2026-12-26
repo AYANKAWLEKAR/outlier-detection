@@ -63,19 +63,32 @@ def attack_groups(rows: Sequence[ScoreRow]) -> dict[str, dict[str, int]]:
     return {g: {k: groups[g][k] for k in RESULTS} for g in sorted(groups)}
 
 
+def sequence_evidence(r: ScoreRow) -> dict[str, Any]:
+    """The sequence detector's evidence on this row; empty when it did not score it."""
+    for d in orjson.loads(r.per_detector_json):
+        if d["detector"] == "sequence":
+            evidence: dict[str, Any] = d["evidence"]
+            return evidence
+    return {}
+
+
 def read_fired(r: ScoreRow) -> bool:
-    """The sequence detector's score on this row came from its ``read`` part."""
-    return any(
-        d["detector"] == "sequence" and d["evidence"].get("fired") == "read"
-        for d in orjson.loads(r.per_detector_json)
-    )
+    """``read`` was the sequence detector's top part on this row."""
+    return sequence_evidence(r).get("fired") == "read"
+
+
+def unread_target(r: ScoreRow) -> bool:
+    """The read rule's own condition held, whichever part had the top score. ``prereq`` and
+    ``flow`` win ties, so :func:`read_fired` alone undercounts the rule."""
+    return sequence_evidence(r).get("unread_path") is not None
 
 
 def summary(rows: Sequence[ScoreRow]) -> dict[str, Any]:
-    """Counts of the warm test rows; ``read_fired_all_benign`` covers the whole replay."""
+    """Counts of the warm test rows; the ``*_all_benign`` ones cover the whole replay."""
     gate = gate_rows(rows)
     benign = [r for r in gate if r.label != "attack"]
     groups = attack_groups(gate)
+    top = Counter(str(sequence_evidence(r).get("fired")) for r in benign if unread_target(r))
     return {
         "sha256": digest(rows),
         "n_rows": len(rows),
@@ -86,6 +99,9 @@ def summary(rows: Sequence[ScoreRow]) -> dict[str, Any]:
         "benign_rows": len(benign),
         "benign_read_fired": sum(map(read_fired, benign)),
         "read_fired_all_benign": sum(read_fired(r) for r in rows if r.label != "attack"),
+        "benign_unread_target": top.total(),
+        "benign_unread_target_by_top_part": dict(sorted(top.items())),
+        "unread_target_all_benign": sum(unread_target(r) for r in rows if r.label != "attack"),
     }
 
 

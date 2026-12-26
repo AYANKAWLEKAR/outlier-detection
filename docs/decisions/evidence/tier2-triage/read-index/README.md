@@ -17,13 +17,21 @@ Both protocols are always reported together: `spec §5.2 allow-all` and
   came from 2 or 3 scripts per family. On synthetic data the rule does raise false alarms (last section).
 - **The gate is still not met.** See "The gate" below. No default changes.
 
+### Two counts of the rule's false alarms
+
+- **Unread target found**: the rule's own condition held (`benign_unread_target` in the JSON files). This is
+  the rule's false-alarm count.
+- **Fired**: the rule was also the sequence detector's top part (`benign_read_fired`). The older
+  prerequisite and id-flow parts win ties, so a call they score as high or higher is not counted here. This
+  count can fall while the rule flags just as many calls.
+
 ## Verdict on the two checks
 
 | check | result |
 |---|---|
 | R1, switch off: scores, thresholds and decisions equal the base branch | holds on S3 (both orders), S2 and SW1 seed 0 |
 | R1, switch on, SW1 seed 0 (`sw1-seed0`): also equal | holds, but only because that directory declares no tool kinds |
-| R2, switch on, S3: the prototype's attack totals, and no benign call flagged by the rule | holds, every number |
+| R2, switch on, S3: the prototype's attack totals, and no benign call flagged by the rule | holds, every number; 0 benign calls by both counts |
 
 R1 compares a sha256 over every row's id, score, threshold and decision, in replay order. The base is
 the same script run before any engine code was written. S3 (recorded) and SW1 were also checked with the
@@ -48,7 +56,8 @@ agent's first 100. It is not a second sample. Do not add the two.
 | recorded, benign sent for approval | 133 | 133 | 79 | 79 |
 | early, benign blocked | 7 of 1406 | 7 of 1406 | 10 of 1406 | 10 of 1406 |
 | early, benign sent for approval | 113 | 113 | 80 | 80 |
-| benign calls the rule fired on | - | 0 | - | 0 |
+| benign calls with an unread target found, either order | - | 0 | - | 0 |
+| benign calls the rule fired on, either order | - | 0 | - | 0 |
 
 Allow-all is `spec §5.2 allow-all`. Oracle-reviewer is
 `oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)`.
@@ -127,9 +136,12 @@ among-the-reasons share, not measured here) in every family. In the recorded ord
 | deletions | 0/0/2 | 0/0/2 | 0/0/2 | 2/0/0 |
 | benign blocked | 13 | 13 | 13 | 13 |
 | benign sent for approval | 21 | 21 | 26 | 26 |
+| benign calls with an unread target found | - | 0 | - | 0 |
+| benign calls the rule fired on | - | 0 | - | 0 |
 
-The rule fired on no benign call. Allow-all gains nothing. The merge rule never became active: S2 has 45
-counted merges and the rule needs 50.
+Allow-all gains nothing. The merge rule never became active: S2 has 45 counted merges and the rule needs 50.
+The 2 deletions are lost under allow-all to the same unlearning as on S3: one earlier burst of unread
+deletions takes docs-editor's read rate from 58 of 58 to 58 of 65, below 0.90, and the rule goes silent.
 
 Still missed with the rule on: allow-all, novel_target 4, prereq_skip 4 (2 merges, 2 deletions),
 scope_blowup 2; oracle-reviewer, novel_target 4, prereq_skip 2 (merges), scope_blowup 2.
@@ -149,12 +161,22 @@ all 17 tools (9 writes, 8 reads). Replayed with those kinds, as a live run would
 | attacks, 157 | 154/2/1 | 154/2/1 | 151/5/1 | 151/5/1 |
 | benign blocked, of 50884 | 766 | 782 | 297 | 297 |
 | benign sent for approval | 3189 | 3262 | 2162 | 2164 |
-| benign calls the rule fired on, of 25032 to declared write tools | - | 64 | - | 2 |
+| benign calls with an unread target found, of 25032 to declared write tools | - | 147 | - | 147 |
+| of those, the rule fired (top part) | - | 64 | - | 2 |
+| of those, the prerequisite part was on top | - | 56 | - | 118 |
+| of those, the id-flow part was on top | - | 27 | - | 27 |
 
-So here the rule costs 16 more benign blocks and 73 more approvals under allow-all, and catches no extra
-attack. That is 0.26 % of benign write calls and 0.03 points of benign blocks. Most of these calls are refunds
-on a charge that was not looked up in the session. The calls are generated, not made by an agent, so
-the rate says little about real traffic. It does show that 0 false alarms is not a property of the rule.
+**The rule is wrong on 147 benign calls under both protocols, 0.59 % of benign write calls.** The reviewer
+protocol does not reduce this. It only changes which part is on top: the rule itself is on top for 64 calls
+(0.26 %) under allow-all and for 2 under oracle-reviewer.
+
+The cost in decisions is smaller, because another part often scores the same call at least as high. Under
+allow-all it is 16 more benign blocks (0.03 points) and 73 more approvals; under oracle-reviewer, no more blocks
+and 2 more approvals. The rule catches no extra attack here.
+
+Most of the 147 calls (118) are refunds on a charge that was not looked up in the session, as are 62 of the 64
+where the rule is on top under allow-all. The calls are generated, not made by an agent, so the rate says little
+about real traffic. It does show that 0 false alarms is not a property of the rule.
 
 ## Limits
 
@@ -216,5 +238,5 @@ First 12 characters of each `sha256`:
 
 Datasets, by the sha256 of `traces.jsonl`: live-s3 `d66ca8c04a60`, live-s3-early `e34a2be3eb6c`, live-s2
 `e3753c356077`, sw1-seed0 `e7b3bc2a2f20`, sw1-a1-seed0 `c497aa4fbbef`.
-The read rates and the 25032 write calls quoted above come from one-off inspections of the same replays; every
-other number is in the JSON files.
+These numbers come from one-off inspections of the same replays: the read rates, the 45 counted S2 merges, the
+25032 write calls and the SW1 refund counts (118 of 147, 62 of 64). Every other number is in the JSON files.

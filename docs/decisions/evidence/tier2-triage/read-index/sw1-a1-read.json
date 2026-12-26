@@ -322,7 +322,14 @@
       "benign_approvals": 3262,
       "benign_rows": 50884,
       "benign_read_fired": 64,
-      "read_fired_all_benign": 71
+      "read_fired_all_benign": 71,
+      "benign_unread_target": 147,
+      "benign_unread_target_by_top_part": {
+        "flow": 27,
+        "prereq": 56,
+        "read": 64
+      },
+      "unread_target_all_benign": 446
     },
     "review": {
       "label": "oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)",
@@ -639,7 +646,14 @@
       "benign_approvals": 2164,
       "benign_rows": 50884,
       "benign_read_fired": 2,
-      "read_fired_all_benign": 4
+      "read_fired_all_benign": 4,
+      "benign_unread_target": 147,
+      "benign_unread_target_by_top_part": {
+        "flow": 27,
+        "prereq": 118,
+        "read": 2
+      },
+      "unread_target_all_benign": 446
     }
   }
 }
