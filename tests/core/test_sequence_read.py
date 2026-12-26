@@ -542,6 +542,80 @@ def test_held_calls_teach_nothing() -> None:
     assert record(ref.store).to_dict() != before  # what holding kept out
 
 
+def test_an_established_prerequisite_pattern_does_not_teach_unread_writes() -> None:
+    """Benign writes that read their target too long ago for the tool window establish a
+    prerequisite pattern. Unread writes score as high on that part, and are still held."""
+    filler = "gh.list_issues"
+    cfg = ON.replace(learn_flagged="hold", hold_warm_n=100, hold_min_days=1, hold_min_share=0.0)
+    eng = Engine(cfg, hints=HINTS | {filler: ToolHint(kind="read")})
+
+    def call(s: Session, tool: str, args: Args, outcome: Outcome) -> str:
+        e = s.env(tool, args)
+        result = eng.score(e)
+        eng.update(e, outcome)
+        s.tr.observe(e)
+        return pattern_key(e, result.per_detector, cfg)
+
+    for i in range(60):  # two unread writes: neither rate is 1.0
+        s = Session()
+        call(s, READ, target(i if i >= 2 else i + 30), Outcome.APPROVED)
+        call(s, WRITE, target(i), Outcome.APPROVED)
+    benign = f"{WRITE}|sequence||prereq:{READ}"
+    for i in range(cfg.hold_min_sessions):  # the last one is accepted and learned
+        s = Session()
+        call(s, READ, target(i + 10), Outcome.ALLOWED)
+        for _ in range(4):
+            call(s, filler, {}, Outcome.ALLOWED)
+        assert call(s, WRITE, target(i + 10), Outcome.ALLOWED) == benign
+    assert record(eng.store).total == 61
+
+    before, stats = record(eng.store).to_dict(), eng.hold_stats()
+    s = Session()
+    keys = [call(s, WRITE, target(i + 30), Outcome.ALLOWED) for i in range(8)]
+    assert record(eng.store).to_dict() == before
+    assert eng.hold_stats()["held"] == stats["held"] + 8
+    assert keys == [f"{benign}|read:{PR}"] * 8
+
+
+def test_an_established_velocity_pattern_does_not_teach_unread_writes() -> None:
+    """Benign writes of a large amount, target read, establish a velocity pattern whose key does
+    not hold the amount. Unread writes of large amounts tie or lose to it, and are still held."""
+    day = 86_400_000
+    cfg = ON.replace(learn_flagged="hold", hold_warm_n=100, hold_min_share=0.0)
+    eng = Engine(cfg, hints=HINTS)
+    ts = make_env().ts_unix_ms // day * day
+
+    def call(s: Session, tool: str, args: Args, outcome: Outcome) -> str:
+        nonlocal ts
+        ts += 5 * 60_000
+        e = dataclasses.replace(s.env(tool, args), ts_unix_ms=ts)
+        result = eng.score(e)
+        eng.update(e, outcome)
+        s.tr.observe(e)
+        return pattern_key(e, result.per_detector, cfg)
+
+    def pair(s: Session, i: int, amount: int, outcome: Outcome, *, read: bool) -> str:
+        call(s, READ, target(i if read else i + 5000), outcome)
+        return call(s, WRITE, target(i) | {"amount": amount}, outcome)
+
+    for i in range(60):
+        pair(Session(), i, 50 + i % 7, Outcome.APPROVED, read=i >= 2)
+        ts += day // 4
+    keys = []
+    for i in range(6):
+        ts += day
+        keys.append(pair(Session(), 100 + i, 900 + 17 * i, Outcome.ALLOWED, read=True))
+    benign = f"{WRITE}|velocity|amount|sum:1"
+    assert keys.count(benign) >= cfg.hold_min_sessions  # accepted
+
+    ts += day
+    before = record(eng.store).to_dict()
+    s = Session()
+    keys = [pair(s, 200 + i, 900 + 31 * i, Outcome.ALLOWED, read=False) for i in range(8)]
+    assert record(eng.store).to_dict() == before
+    assert keys == [f"{benign}|read:{PR}"] * 8
+
+
 _values = st.one_of(
     st.integers(0, 3), st.text("ab", max_size=2), st.none(), st.lists(st.integers(0, 3), max_size=3)
 )

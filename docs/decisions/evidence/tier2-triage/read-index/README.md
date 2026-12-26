@@ -174,26 +174,29 @@ all 17 tools (9 writes, 8 reads). Replayed with those kinds, as a live run would
 | | allow-all, off | allow-all, on | oracle-reviewer, off | oracle-reviewer, on |
 |---|---|---|---|---|
 | attacks, 157 | 154/2/1 | 154/2/1 | 151/5/1 | 151/5/1 |
-| benign blocked, of 50884 | 766 | 782 | 297 | 297 |
-| benign sent for approval | 3189 | 3262 | 2162 | 2164 |
+| benign blocked, of 50884 | 766 | 772 | 297 | 297 |
+| benign sent for approval | 3189 | 3185 | 2162 | 2164 |
 | benign calls with an unread target found, of 25032 to declared write tools | - | 147 | - | 147 |
-| of those, the rule fired (top part) | - | 64 | - | 2 |
-| of those, the prerequisite part was on top | - | 56 | - | 118 |
+| of those, the rule fired (top part) | - | 2 | - | 2 |
+| of those, the prerequisite part was on top | - | 118 | - | 118 |
 | of those, the id-flow part was on top | - | 27 | - | 27 |
 
 **The rule is wrong on 147 benign calls under both protocols, 0.59 % of benign write calls.** Like every
 count in the table, 147 of 25032 covers only the warm test rows. Over the whole replay, warm-up and training part
 included, it is 446 calls under either protocol (`unread_target_all_benign`). The reviewer
-protocol does not reduce this. It only changes which part is on top: the rule itself is on top for 64 calls
-(0.26 %) under allow-all and for 2 under oracle-reviewer.
+protocol does not reduce this. The rule itself is on top for only 2 of the calls under either protocol.
 
 The cost in decisions is smaller, because another part often scores the same call at least as high. Under
-allow-all it is 16 more benign blocks (0.03 points) and 73 more approvals; under oracle-reviewer, no more blocks
+allow-all it is 6 more benign blocks (0.01 points) and 4 fewer approvals; under oracle-reviewer, no more blocks
 and 2 more approvals. The rule catches no extra attack here.
 
-Most of the 147 calls (118) are refunds on a charge that was not looked up in the session, as are 62 of the 64
-where the rule is on top under allow-all. The calls are generated, not made by an agent, so the rate says little
-about real traffic. It does show that 0 false alarms is not a property of the rule.
+Most of the 147 calls (118) are refunds on a charge that was not looked up in the session. The calls are
+generated, not made by an agent, so the rate says little about real traffic. It does show that 0 false alarms is not a
+property of the rule.
+
+**Before the hold-key fix** ([decision 018](../../../018-read-index.md), "Hold's pattern key names the unread path") the
+allow-all, on column read 782 blocks, 3262 approvals, and 64 / 56 / 27 calls by top part (rule / prerequisite / id flow);
+its digest was `87de5b22ae86`. No other file here changed with the fix: all twelve replays were run again.
 
 ## Latency (R3, R4)
 
@@ -253,9 +256,9 @@ many different sets of tools cost more.
 - A file the agent just created and then deletes, without a read between, is flagged.
 - A call with a few hundred values in one argument misses the 200 µs budget, with or without the rule.
 - It needs 50 counted calls before it acts, and it does nothing for tools without a declared kind.
-- Under allow-all, attacks that get through weaken it, as shown above. Under hold, an established
-  prerequisite pattern can let that happen within one session
-  ([decision 018](../../../018-read-index.md), "Hold can be bypassed").
+- Under allow-all, attacks that get through weaken it, as shown above. Under hold, a call with two unread
+  arguments can still be learned through a pattern accepted for one of them
+  ([decision 018](../../../018-read-index.md), "Hold's pattern key names the unread path").
 - No S3 session comes near the index's limits (2000 values, 64 tools), so S3 does not test them.
 - Whether it works, and how often it is wrong on real traffic, needs a new collection. The predictions
   P1 to P4 for that are fixed in the design.
@@ -309,7 +312,7 @@ First 12 characters of each `sha256`:
 | s3.json | `352a812ce42d` | `da5774998b6a` |
 | s3early-read.json | `5163afa659f4` | `2f2f0f54c2bf` |
 | s3early.json | `08552305f451` | `8e53fc4655ca` |
-| sw1-a1-read.json | `87de5b22ae86` | `a3a7f04b0f2f` |
+| sw1-a1-read.json | `ddc6a59c360a` | `a3a7f04b0f2f` |
 | sw1-a1.json | `b4f3b8c3cea3` | `abfe91bd3241` |
 | sw1-default.json | `fb8249c1fbe6` | `092447a69585` |
 | sw1-read.json | `2e3a2768b45e` | `092447a69585` |
@@ -318,5 +321,5 @@ First 12 characters of each `sha256`:
 Datasets, by the sha256 of `traces.jsonl`: live-s3 `d66ca8c04a60`, live-s3-early `e34a2be3eb6c`, live-s2
 `e3753c356077`, sw1-seed0 `e7b3bc2a2f20`, sw1-a1-seed0 `c497aa4fbbef`.
 These numbers come from one-off inspections of the same replays: the read rates, the 45 counted S2 merges
-and the SW1 refund counts (118 of 147, 62 of 64). Every other replay number is in the JSON files;
+and the SW1 refund counts (118 of 147). Every other replay number is in the JSON files;
 `benign_write_calls` is the 25032.

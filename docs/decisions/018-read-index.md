@@ -83,15 +83,15 @@ On the synthetic `sw1-a1-seed0`, which declares all 17 of its tools, it did. Thi
 | `sw1-a1-seed0`, switch off → on | `spec §5.2 allow-all` | `oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)` |
 |---|---|---|
 | benign calls with an unread target, of 25032 to declared write tools | 147 (0.59 %) | 147 (0.59 %) |
-| of those, `read` was the top part | 64 | 2 |
-| benign blocked, of 50884 | 766 → 782 | 297 → 297 |
-| benign sent for approval | 3189 → 3262 | 2162 → 2164 |
+| of those, `read` was the top part | 2 | 2 |
+| benign blocked, of 50884 | 766 → 772 | 297 → 297 |
+| benign sent for approval | 3189 → 3185 | 2162 → 2164 |
 | attacks, 157 | 154/2/1, unchanged | 151/5/1, unchanged |
 
 The counts cover the warm test rows. Over the whole replay the rule found an unread target on 446 benign calls under
 either protocol.
 
-So the rule cost 16 more benign blocks under allow-all and caught nothing extra. The calls are generated, so
+So the rule cost 6 more benign blocks under allow-all, with 4 fewer approvals, and caught nothing extra. The calls are generated, so
 the rate says little about real traffic. It does show that 0 false alarms is not a property of the rule.
 
 ## Attacks can unlearn the rule under allow-all
@@ -101,18 +101,36 @@ rate starts at 1.0 over 175 deletions and is below 0.90 by the 203rd. From then 
 deletions. In the early order this has happened before the test part begins, and on S2 one burst does it (58 of 58 to
 58 of 65). Nothing here fixes this.
 
-## Hold can be bypassed through the prerequisite part
+## Hold's pattern key names the unread path
 
-Known and left as it is. A change here awaits the user's decision.
+Fixed on 2026-12-26, after the rest of this record was written. The user approved the fix for the prerequisite route. The
+reviews of that fix then found the velocity route, and it was closed with the same change; every replay is identical with
+and without that extension.
 
-Hold refuses to learn a flagged call until its pattern has recurred over several sessions and days. The pattern is named
-after the sequence part on top, and the prerequisite part wins ties. So when it scores as high as the read part, the pattern
-names only the missing tool, not the unread path. If that prerequisite pattern is already established from benign calls,
-unread writes that are let through are learned at once. In a toy probe a read rate of 0.968 (60 of 62) fell below 0.90
-after 5 such calls (60 of 67), few enough for one session, and the rule went silent.
+Hold refuses to learn a flagged call until its pattern has recurred over several sessions and days. The pattern was named
+after whatever scored highest. When that was not the read part, the unread path was missing from the name, so a pattern
+accepted from calls that did read their target also covered calls that did not. Those were learned at once and could silence
+the rule within one session. Two routes were reproduced in toy probes:
 
-It needs a read rate no higher than the prerequisite rate. In a second toy probe the established calls had read their
-target, only too long ago for the tool window. The read part then stayed on top, and every unread write was held.
+- **The prerequisite part on top or tied:** a read rate of 0.968 (60 of 62) fell below 0.90 after 5 unread writes.
+- **Velocity on top:** its key for a money sum does not hold the amount. After benign large-amount writes, spaced unread
+  writes of large amounts took the rate from 0.967 to 0.894 in 5 calls.
+
+`hold.pattern_key` now adds `|read:<path>` whenever the read part found an unread path and is not itself on top. In both
+probes every unread write is then held and the rate does not move. With the switch off no key changes.
+
+Against the rule without this fix:
+
+- S3 (both orders) and S2 are unchanged row for row, under both protocols.
+- On `sw1-a1-seed0` under `spec §5.2 allow-all`, benign blocks go from 782 to 772 and approvals from 3262 to 3185. Attack
+  totals are the same, and nothing changes under the reviewer protocol. The tables here give the numbers with the fix.
+
+The replays show no case where the fix caught an attack. It closes a hole seen only in probes. It does not stop the
+unlearning above, where the pattern itself recurs often enough to be accepted.
+
+**Still open: two unread arguments.** Only the unread path with the highest rate is named. If "a unread" is accepted, calls
+with both `a` and `b` unread are learned too. In a probe this took `b` from 0.954 to 0.894 in 10 calls. It needs two arguments
+that both carry the rule, and `a` with the higher rate.
 
 ## The gate is still not met
 
@@ -141,7 +159,7 @@ Recall, recorded order, rule on:
   read. A declared read that carries the value in an argument it ignores counts as well.
 - A file the agent just made and then deletes, without a read between, is flagged.
 - The rule needs 50 counted calls, and does nothing for tools without a declared kind. The declaration is trusted.
-- Hold can still accept a flagged pattern that recurs often enough, and see "Hold can be bypassed" above.
+- Hold can still accept a flagged pattern that recurs often enough, and see "two unread arguments" above.
 - A call with a few hundred values in one argument misses the 200 µs budget with or without the rule.
 - A state store saved with the switch on cannot be loaded by code from before this branch: it does not know the record
   kind `read`.
@@ -173,7 +191,14 @@ high finding. Each finding was traced before it was accepted.
 | 2 | keep the tool sets between calls | not taken: an optional speed-up, R4 holds |
 | 2 | division by zero with `prereq_min_n=0`; `from_dict` does not check bounds | rejected: no record with 0 calls is ever stored, and dumps are the engine's own |
 
-The hold-key limit above was found by the whole-branch reviewer. A variant that adds the unread path to the key was measured
-in a throwaway copy: S3 and S2 are unchanged row for row; on `sw1-a1-seed0`, allow-all benign blocks go from 782 to 772 and
-approvals from 3262 to 3185, attack totals are the same, and the oracle-reviewer totals do not change; in the probe the
-one-session bypass is closed. It is not built.
+The hold-key gap was found by the whole-branch reviewer. Its fix had its own fresh reviewer and its own Gemini rounds, all on
+2026-12-26:
+
+| round | finding | outcome |
+|---|---|---|
+| 1 (both) | another detector on top still hides the unread path | confirmed with a probe, fixed: the path is added whatever is on top |
+| 1 (both) | only one unread path is named | confirmed, left open, see above |
+| 1 (Gemini) | `\|` and `/` in a path give the same key | true of every key before this change; not changed |
+| 2 (Gemini) | the fix covers all four detectors, and switch-off keys are unchanged | verified by the reviewer |
+| 2 (Gemini) | a new value held once with and once without a read is counted twice by novelty (`hold_nov_count`) | true and small, not changed: at most one extra count per value and unread path |
+| 2 (Gemini) | one loose assertion in the new velocity test | confirmed, removed; two exact ones remain |

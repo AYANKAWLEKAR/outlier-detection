@@ -140,7 +140,7 @@ evidence key is added, nothing changes.
 
 Evidence: `unread_path`, `r_read`, `n_read`. Never a value or its hash. These must know the new part:
 
-- `hold.pattern_key`: the path, as for `flow`;
+- `hold.pattern_key`: the path, as for `flow`. *Amended 2026-12-26:* also when another part or detector is on top;
 - `authority`: `n_read` as the evidence count;
 - `Reason` and `fusion.reason_from`: a new `unread_path`, set only when `read` is the part that fired. It is left out of
   `repr` and of the verdict sink's output while it is `None`, so the identity fixtures and `verdicts.jsonl` keep
@@ -203,10 +203,10 @@ These are packed sizes, for Redis. Python's own dicts are several times larger.
   P2's limit.
 - **Hold can accept it.** A flagged pattern that recurs often enough is still learned, as for every detector, except in
   truncated sessions.
-- **Hold can be bypassed through the prerequisite part** *(added 2026-12-26).* When that part is on top of or ties with `read`,
-  the hold key names only the prerequisite tool, not the path. If a benign prerequisite pattern is already established,
-  unread writes that are let through are learned at once and can silence the rule within one session. In a toy probe a
-  rate of 0.968 fell below 0.90 after 5 calls. It is left as it is; a change awaits the user's decision.
+- **Hold could be bypassed when another part or detector was on top** *(added 2026-12-26, fixed the same day, see
+  decision 018).* The hold key then left out the unread path, so a pattern accepted from calls that read their target also
+  covered calls that did not. The key now always names the path. Still open: only the unread path with the highest rate is
+  named, so a pattern accepted for one argument covers calls where a second one is unread too.
 
 ## Checks and predictions
 

@@ -9,7 +9,7 @@
   "protocols": {
     "allow": {
       "label": "spec §5.2 allow-all",
-      "sha256": "87de5b22ae8669b81c8666f272f5cdb134cd772a44e0ea62558c5a16ce926bba",
+      "sha256": "ddc6a59c360a807b0b7e65b4089f9a724e3dd097574ba023bf7ea3d3111920e7",
       "n_rows": 174878,
       "attacks": {
         "blocked": 154,
@@ -318,17 +318,17 @@
           "missed": 0
         }
       },
-      "benign_blocks": 782,
-      "benign_approvals": 3262,
+      "benign_blocks": 772,
+      "benign_approvals": 3185,
       "benign_rows": 50884,
       "benign_write_calls": 25032,
-      "benign_read_fired": 64,
-      "read_fired_all_benign": 71,
+      "benign_read_fired": 2,
+      "read_fired_all_benign": 4,
       "benign_unread_target": 147,
       "benign_unread_target_by_top_part": {
         "flow": 27,
-        "prereq": 56,
-        "read": 64
+        "prereq": 118,
+        "read": 2
       },
       "unread_target_all_benign": 446
     },

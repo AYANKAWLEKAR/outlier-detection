@@ -946,3 +946,7 @@ With `EngineConfig.seq_read_index` on, the sequence score is `max(s_trans, s_pre
 | `sess:{session}` (gains the read index) | as in §7, plus value hash → the set of tools that named it, at most 2000 values and 64 tools, and a flag set for good once a value was dropped or refused, and from the start for a session loaded from a dump without the index | as in §7, plus 16 B per value, 32 KB at the cap |
 
 The sizes are the design's packed sizes for Redis, not measurements. The index holds no argument text and is kept whether or not the switch is on. By design it adds no Redis round trip: the index is part of `sess:`, and the `r:` records join the call's `MGET`.
+
+### A3.3 Amends A2.2 Pattern key
+
+With both `seq_read_index` and hold mode on, a flagged call for which (d) found an unread path gets that path in its pattern key. When (d) is the top hit the value key is `read:<path>`. When anything else is on top, `| read:<path>` is added to the key as a fifth part. Only the unread path that (d) reports is named. Without an unread path the key is as in A2.2.
