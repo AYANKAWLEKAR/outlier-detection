@@ -152,8 +152,8 @@ scope_blowup 2; oracle-reviewer, novel_target 4, prereq_skip 2 (merges), scope_b
 kind and the rule cannot apply. Switch on equals switch off, row for row, under both protocols. This shows
 only that undeclared tools are left alone.
 
-**`sw1-a1-seed0`, the leaderboard's SW1. Not one of the planned checks.** The design says that no SW1 tool
-declares a kind. That is true of the directory above and not of this one: its `schemas.jsonl` declares
+**`sw1-a1-seed0`, the leaderboard's SW1. Not one of the planned checks.** The design first said that no SW1 tool
+declares a kind (amended 2026-12-26). That is true of the directory above and not of this one: its `schemas.jsonl` declares
 all 17 tools (9 writes, 8 reads). Replayed with those kinds, as a live run would be, the rule does fire:
 
 | | allow-all, off | allow-all, on | oracle-reviewer, off | oracle-reviewer, on |
@@ -220,6 +220,9 @@ predates the rule. The rule adds to it. One-off runs, p99:
 | 250 | 296.4 | 293.2 | 359.9 |
 | 500 | 515.6 | 521.6 | 640.2 |
 | 1000 | 977.7 | 986.3 | 1202.5 |
+
+So somewhere between 100 and 250 values in one list, a call is inside the 200 µs budget with the switch off and outside
+it with the switch on.
 
 ## Limits
 
@@ -290,5 +293,6 @@ First 12 characters of each `sha256`:
 
 Datasets, by the sha256 of `traces.jsonl`: live-s3 `d66ca8c04a60`, live-s3-early `e34a2be3eb6c`, live-s2
 `e3753c356077`, sw1-seed0 `e7b3bc2a2f20`, sw1-a1-seed0 `c497aa4fbbef`.
-These numbers come from one-off inspections of the same replays: the read rates, the 45 counted S2 merges, the
-25032 write calls and the SW1 refund counts (118 of 147, 62 of 64). Every other number is in the JSON files.
+These numbers come from one-off inspections of the same replays: the read rates, the 45 counted S2 merges
+and the SW1 refund counts (118 of 147, 62 of 64). Every other replay number is in the JSON files;
+`benign_write_calls` is the 25032.

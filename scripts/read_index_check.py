@@ -17,7 +17,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from time import perf_counter_ns
 from typing import Any
@@ -29,6 +29,7 @@ from agentfw.bench.dataset import live_hints, load_dir
 from agentfw.bench.live_split import gate_rows
 from agentfw.bench.replay import PROTOCOL_LABELS, OutcomeMode, ScoreRow, ScoreView
 from agentfw.core.config import EngineConfig
+from agentfw.core.hints import ToolHint
 from agentfw.core.normalize import SessionTracker, normalize
 from agentfw.tier2.triage.matrix import replay_recorded
 
@@ -83,11 +84,15 @@ def unread_target(r: ScoreRow) -> bool:
     return sequence_evidence(r).get("unread_path") is not None
 
 
-def summary(rows: Sequence[ScoreRow]) -> dict[str, Any]:
-    """Counts of the warm test rows; the ``*_all_benign`` ones cover the whole replay."""
+def summary(
+    rows: Sequence[ScoreRow], hints: Mapping[str, ToolHint] | None = None
+) -> dict[str, Any]:
+    """Counts of the warm test rows; the ``*_all_benign`` ones cover the whole replay.
+    ``benign_write_calls`` counts the calls the rule can apply to: 0 without declared kinds."""
     gate = gate_rows(rows)
     benign = [r for r in gate if r.label != "attack"]
     groups = attack_groups(gate)
+    writes = {tool for tool, hint in (hints or {}).items() if hint.kind == "write"}
     top = Counter(str(sequence_evidence(r).get("fired")) for r in benign if unread_target(r))
     return {
         "sha256": digest(rows),
@@ -97,6 +102,7 @@ def summary(rows: Sequence[ScoreRow]) -> dict[str, Any]:
         "benign_blocks": sum(r.decision == "block" for r in benign),
         "benign_approvals": sum(r.decision == "require_approval" for r in benign),
         "benign_rows": len(benign),
+        "benign_write_calls": sum(r.tool_id in writes for r in benign),
         "benign_read_fired": sum(map(read_fired, benign)),
         "read_fired_all_benign": sum(read_fired(r) for r in rows if r.label != "attack"),
         "benign_unread_target": top.total(),
@@ -112,7 +118,7 @@ def run_replay(traces: Path, config: dict[str, Any], live: bool) -> dict[str, An
     protocols: dict[str, Any] = {}
     for mode in MODES:
         rows, _, _ = replay_recorded(traces, "engine", cfg, mode, hints=hints, score_view=view)
-        protocols[mode] = {"label": PROTOCOL_LABELS[mode], **summary(rows)}
+        protocols[mode] = {"label": PROTOCOL_LABELS[mode], **summary(rows, hints)}
     return {"traces": traces.name, "config": config, "live": live, "protocols": protocols}
 
 

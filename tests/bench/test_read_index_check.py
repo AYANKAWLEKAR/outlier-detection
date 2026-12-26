@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 from pathlib import Path
 from types import ModuleType
@@ -9,6 +10,7 @@ from types import ModuleType
 import orjson
 
 from agentfw.bench.replay import ScoreRow
+from agentfw.core.hints import ToolHint
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "read_index_check.py"
 
@@ -64,3 +66,30 @@ def test_summary_counts_unread_targets_that_another_part_outscored() -> None:
     assert s["benign_unread_target_by_top_part"] == {"flow": 1, "prereq": 2, "read": 1}
     assert s["read_fired_all_benign"] == 1
     assert s["unread_target_all_benign"] == 5
+
+
+def test_summary_counts_benign_warm_calls_to_declared_write_tools() -> None:
+    """The denominator of the false-alarm rate; without declared kinds the rule never applies."""
+
+    def call(eid: str, tool: str, *, warm: bool = True, label: str = "benign") -> ScoreRow:
+        row = _row(eid, None, None, warm=warm)
+        return dataclasses.replace(row, tool_id=tool, label=label)
+
+    rows = [
+        call("1", "write"),
+        call("2", "write"),
+        call("3", "write", warm=False),
+        call("4", "write", label="attack"),
+        call("5", "read"),
+        call("6", "undeclared"),
+        call("7", "unhinted"),
+    ]
+    hints = {
+        "write": ToolHint(kind="write"),
+        "read": ToolHint(kind="read"),
+        "undeclared": ToolHint(),
+    }
+    summary = _load().summary
+    assert summary(rows, hints)["benign_write_calls"] == 2
+    assert summary(rows)["benign_write_calls"] == 0
+    assert summary(rows, {})["benign_write_calls"] == 0
