@@ -232,6 +232,24 @@ p99 of the sum ranged over 43.2 to 43.9 (base) and 50.8 to 51.5 (branch). `norma
 than 10 at p99; R4 is about the sum. The design's estimate for the hashing and lookup, 2.8 at p99, was
 too low.
 
+**Measured again on the final code (`fd6178d`, after the hold-key fix), 2026-12-26.** Raw lines, failed runs included:
+[timing-final.txt](timing-final.txt). Limit 200, p99 in microseconds.
+
+| | first quiet spell (load 1.5 to 1.9) |
+|---|---|
+| default engine | 136.8 |
+| hold with the trajectory switches | 162.1 |
+| read index (R3) | 156.5 |
+| every trajectory switch | 148.3 |
+| repeated passes, worst of 5: default / hold / hold-stream | 182.8 / 145.6 / 168.0, asserted, all pass |
+
+Under background load the same tests are not reliable. Of three earlier full passes at load 3 to 14, two were clean and one
+failed three single-pass tests (216.5 default, 271.2 hold, 239.8 read index). In eight alternating rounds, runs with a
+failure were 3 of 8 (new), 1 of 8 (before the fix) and 2 of 8 (branch base), all in the first four rounds, with the
+load between 3.4 and 13.9 when they ended.
+Median paired difference, new minus before the fix, read index: +0.4 at p50, -0.1 at p99. So the fix has no measurable cost
+here. R4 was not measured again; the fix does not touch `normalize` or `observe`.
+
 **Outside R3: calls with many values in one argument.** The budget is for calls of at most 20 fields with
 few values each. A list of 250 or more values exceeds 200 with the switch off, and on the base branch too, so this
 predates the rule. Median p99 of 3 one-off runs:

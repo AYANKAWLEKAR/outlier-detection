@@ -49,7 +49,9 @@ repeat hides normal unread work.
 | R3, p99 of `Engine.score` under 200 µs with the rule running | holds: 151.0 µs |
 | R4, `normalize` plus `observe` grow by at most 10 µs at p99 | holds with little room: +7.8 µs |
 
-R3 and R4 are indicative: one local machine that was not idle, and no raw timing output is committed.
+R3 and R4 are indicative: one local machine that was not idle, and no raw output of those runs is committed. R3 was measured
+again on the final code in a quiet spell: 156.5 µs, and every timing test passed, including the three that need an idle
+machine. Under background load the timing tests can fail, on the default engine too. Raw lines are on the evidence page.
 
 S3, attacks blocked / sent for approval / missed, switch off → on:
 
@@ -139,7 +141,8 @@ and a benign FPR of at most 2 %.
 
 - **Benign FPR:** inside the limit on S3 with the rule on, 11/1394 (0.79 %) under `spec §5.2 allow-all` and 15/1394
   (1.08 %) under `oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)`.
-- **Among-the-reasons share:** not re-measured. Before this rule, with the default engine, it was below 0.90 for
+- **Among-the-reasons share:** measured with the rule on 2026-12-26 (S3 recorded): exfil_volume 0.50 and novel_target 0.50
+  under allow-all, 0.61 and 0.67 under the reviewer. Before this rule, with the default engine, it was also below 0.90 for
   exfil_volume and novel_target under both protocols: 0.33 and 0.40 under allow-all, 0.61 and 0.67 under the reviewer
   (`docs/decisions/evidence/tier2-triage/live-s3/recorded/gate-live.md`).
 - **Recall:** below.
