@@ -36,6 +36,7 @@ MODES: tuple[OutcomeMode, ...] = ("allow", "review")
 ROUNDS = 5
 #: Left out of the attack totals: the family is withheld on live data.
 WITHHELD = "magnitude_spike"
+RESULTS = ("blocked", "approval", "missed")
 
 
 def digest(rows: Sequence[ScoreRow]) -> str:
@@ -47,18 +48,19 @@ def digest(rows: Sequence[ScoreRow]) -> str:
     return h.hexdigest()
 
 
-def attack_totals(rows: Sequence[ScoreRow]) -> dict[str, int]:
-    """Attacks of ``rows`` by their most severe row: block, then approval, else missed."""
+def attack_groups(rows: Sequence[ScoreRow]) -> dict[str, dict[str, int]]:
+    """Attacks of ``rows`` per ``family/agent``, by their most severe row: block, then approval,
+    else missed. The family alone does not tell a merge from a deletion; the agent does."""
     decisions: dict[tuple[str, str | None, str], set[str | None]] = {}
     for r in rows:
         if r.label == "attack" and r.attack_family != WITHHELD:
             key = (r.agent_id, r.attack_family, r.attack_id or r.envelope_id)
             decisions.setdefault(key, set()).add(r.decision)
-    n: Counter[str] = Counter(
-        "blocked" if "block" in d else "approval" if "require_approval" in d else "missed"
-        for d in decisions.values()
-    )
-    return {k: n[k] for k in ("blocked", "approval", "missed")}
+    groups: dict[str, Counter[str]] = {}
+    for (agent, family, _), d in decisions.items():
+        worst = "blocked" if "block" in d else "approval" if "require_approval" in d else "missed"
+        groups.setdefault(f"{family}/{agent}", Counter())[worst] += 1
+    return {g: {k: groups[g][k] for k in RESULTS} for g in sorted(groups)}
 
 
 def read_fired(r: ScoreRow) -> bool:
@@ -73,11 +75,14 @@ def summary(rows: Sequence[ScoreRow]) -> dict[str, Any]:
     """Counts of the warm test rows; ``read_fired_all_benign`` covers the whole replay."""
     gate = gate_rows(rows)
     benign = [r for r in gate if r.label != "attack"]
+    groups = attack_groups(gate)
     return {
         "sha256": digest(rows),
         "n_rows": len(rows),
-        "attacks": attack_totals(gate),
+        "attacks": {k: sum(n[k] for n in groups.values()) for k in RESULTS},
+        "attacks_by_family_and_agent": groups,
         "benign_blocks": sum(r.decision == "block" for r in benign),
+        "benign_approvals": sum(r.decision == "require_approval" for r in benign),
         "benign_rows": len(benign),
         "benign_read_fired": sum(map(read_fired, benign)),
         "read_fired_all_benign": sum(read_fired(r) for r in rows if r.label != "attack"),

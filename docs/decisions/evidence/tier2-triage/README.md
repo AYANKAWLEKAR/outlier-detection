@@ -31,6 +31,9 @@ were written before and are not regenerated):
 - [02, live S3 (2026-12-24)](live-s3/iter-02.md): the 0.95 warm-up ceiling passes its five fixed
   predictions but catches no extra attack; the main GitHub gap is the prerequisite check.
   Development data.
+- [Read index, replay checks (2026-12-26)](read-index/README.md): the opt-in rule for writes whose
+  target was never read matches its prototype on S3 (development data, a regression check). The gate
+  is still not met.
 
 ## SW1 seed-0 baseline (2026-12-20, Tasks 4.3 / 4.3b)
 

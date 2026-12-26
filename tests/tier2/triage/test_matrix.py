@@ -57,6 +57,11 @@ def test_configs_are_the_existing_switches_verbatim() -> None:
             {"learn_flagged": "hold", "cal_warm_ceiling": 0.95},
             True,
         ),
+        "hold-ceiling-95-read": (
+            "engine",
+            {"learn_flagged": "hold", "cal_warm_ceiling": 0.95, "seq_read_index": True},
+            True,
+        ),
         "hold-stream": (
             "engine-vital",
             {"learn_flagged": "hold", "sessions": True, "br_mode": "score", "escalate": True},
@@ -496,6 +501,21 @@ def test_a_row_that_repeats_the_reference_prints_not_engaged(
     # the numbers stay in the data
     data = mmod.cells_to_data(live_cells)
     assert data["hold"]["protocols"]["allow"]["gate"]["cells"]
+
+
+def test_the_read_row_is_compared_with_the_same_engine_without_the_rule(
+    live_cells: dict[str, MatrixCell],
+) -> None:
+    def reference(cells: dict[str, MatrixCell]) -> list[str]:
+        engagements = [cells["hold-ceiling-95-read"].protocols[m].engagement for m in BOTH]
+        return [e.reference for e in engagements if e is not None]
+
+    assert reference(live_cells) == ["hold-ceiling-95"] * 2
+    base = live_cells["hold-ceiling-95"].protocols["allow"].engagement
+    assert base is not None and base.reference == "kinds"
+    names = ["hold-ceiling-95-read"]
+    alone = run_matrix(FAKE60, names, score_view="pre_response", live=True, latency=None)
+    assert list(alone) == names and reference(alone) == ["kinds"] * 2
 
 
 def test_hold_counts_as_engaged_once_it_holds(monkeypatch: pytest.MonkeyPatch) -> None:

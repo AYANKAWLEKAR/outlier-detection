@@ -30,8 +30,9 @@ What a row can be read for is printed with it:
   before every call, and :func:`state_cells` gives the rates apart for rows scored on a fully
   warm threshold and on a pre-warm one (not interpreted).
 * **Engagement.** A row whose fused scores, thresholds and decisions all equal its reference row's
-  (``kinds``; for ``kinds`` itself, off live data, ``default``) prints ``not engaged`` instead of
-  repeating the reference's numbers; hold mode's counters are printed for every hold row.
+  (``kinds``; for ``kinds`` itself, off live data, ``default``; for ``hold-ceiling-95-read``,
+  ``hold-ceiling-95`` when it is in the run) prints ``not engaged`` instead of repeating the
+  reference's numbers; hold mode's counters are printed for every hold row.
 * **Actor** (live data with a ``surface.jsonl``). Benign FPR and recall are split by who made the
   call and by attack occurrence (:mod:`agentfw.bench.live_split`).
 """
@@ -119,7 +120,8 @@ __all__ = [
 #: (registry detector name, overrides on ``EngineConfig()``, whether declared kinds are passed).
 Config = tuple[str, dict[str, Any], bool]
 
-#: Existing switches (Task 4.3), and the warm-up ceiling the user approved on 2026-12-24.
+#: Existing switches (Task 4.3), the warm-up ceiling the user approved on 2026-12-24 and, on top of
+#: it, the read index (design of 2026-12-25).
 CONFIGS: dict[str, Config] = {
     "default": ("engine", {}, False),
     "kinds": ("engine", {}, True),
@@ -127,6 +129,11 @@ CONFIGS: dict[str, Config] = {
     "hold-ceiling-95": (
         "engine",
         {"learn_flagged": "hold", "cal_warm_ceiling": 0.95},
+        True,
+    ),
+    "hold-ceiling-95-read": (
+        "engine",
+        {"learn_flagged": "hold", "cal_warm_ceiling": 0.95, "seq_read_index": True},
         True,
     ),
     "hold-stream": (
@@ -150,8 +157,10 @@ PROTOCOLS: tuple[OutcomeMode, ...] = ("allow", "review")
 _MAGNITUDE = "magnitude_spike"
 #: Earlier calls of the (agent, tool) key a row needs to be warm (``replay``'s ``warmup_min_obs``).
 WARM_KEY_OBS = 30
-#: The row every switched configuration is compared with.
+#: The row every switched configuration is compared with, unless ``_CLOSER`` names a row of the run
+#: that differs from it by one switch.
 _REFERENCE = "kinds"
+_CLOSER = {"hold-ceiling-95-read": "hold-ceiling-95"}
 NOT_ENGAGED = "not engaged"
 #: The ``magnitude_spike`` cell off live data: the matrix has no companion rows (spec A1.5 rule 4).
 OFFLINE_MAGNITUDE_WITHHELD = (
@@ -371,7 +380,13 @@ def _reference(name: str, order: Sequence[str]) -> str | None:
         return None
     if name == _REFERENCE:
         return "default" if "default" in order else None
-    return _REFERENCE
+    closer = _CLOSER.get(name)
+    return closer if closer in order else _REFERENCE
+
+
+def _chain(name: str, refs: Mapping[str, str]) -> int:
+    """How many references lead on from ``name``: fewer must be replayed first."""
+    return 1 + _chain(refs[name], refs) if name in refs else 0
 
 
 def _engagement(
@@ -467,7 +482,8 @@ def run_matrix(
     signatures: dict[tuple[str, OutcomeMode], _Signature] = {}
     out: dict[str, MatrixCell] = {}
     # references first (one that was not asked for is replayed too, and not returned)
-    for name in dict.fromkeys([*sorted(set(refs.values())), *order]):
+    first = sorted(set(refs.values()), key=lambda n: _chain(n, refs))
+    for name in dict.fromkeys([*first, *order]):
         if name in CONFIGS:
             detector, over, kinds = CONFIGS[name]
             cfg = EngineConfig().replace(**over)
