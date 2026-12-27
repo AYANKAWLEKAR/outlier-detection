@@ -62,6 +62,16 @@ def test_configs_are_the_existing_switches_verbatim() -> None:
             {"learn_flagged": "hold", "cal_warm_ceiling": 0.95, "seq_read_index": True},
             True,
         ),
+        "hold-ceiling-95-read-block": (
+            "engine",
+            {
+                "learn_flagged": "hold",
+                "cal_warm_ceiling": 0.95,
+                "seq_read_index": True,
+                "rule_block": True,
+            },
+            True,
+        ),
         "hold-stream": (
             "engine-vital",
             {"learn_flagged": "hold", "sessions": True, "br_mode": "score", "escalate": True},
@@ -360,6 +370,16 @@ def test_cli_refuses_unknown_configs(
     assert "unknown" in capsys.readouterr().err
 
 
+def test_cli_refuses_the_block_row_alone_before_replaying(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = ["all", "--traces", str(tmp_path / "none"), "--out", str(tmp_path), "--configs"]
+    with pytest.raises(SystemExit) as e:
+        _run_cli([*args, "hold-ceiling-95-read-block"], monkeypatch)
+    assert e.value.code == 2
+    assert "hold-ceiling-95-read: ask for both" in capsys.readouterr().err
+
+
 BOTH: tuple[OutcomeMode, ...] = ("allow", "review")
 
 
@@ -516,6 +536,16 @@ def test_the_read_row_is_compared_with_the_same_engine_without_the_rule(
     names = ["hold-ceiling-95-read"]
     alone = run_matrix(FAKE60, names, score_view="pre_response", live=True, latency=None)
     assert list(alone) == names and reference(alone) == ["kinds"] * 2
+
+
+def test_the_block_row_needs_the_row_it_is_compared_with(
+    live_cells: dict[str, MatrixCell],
+) -> None:
+    name, ref = "hold-ceiling-95-read-block", "hold-ceiling-95-read"
+    engagements = [live_cells[name].protocols[m].engagement for m in BOTH]
+    assert [e.reference for e in engagements if e is not None] == [ref] * 2
+    with pytest.raises(ValueError, match=ref):
+        run_matrix(FAKE60, [name], score_view="pre_response", live=True, latency=None)
 
 
 def test_hold_counts_as_engaged_once_it_holds(monkeypatch: pytest.MonkeyPatch) -> None:

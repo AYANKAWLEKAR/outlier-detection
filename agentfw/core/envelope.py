@@ -45,6 +45,7 @@ __all__ = [
     "RecentCall",
     "Regime",
     "ResponseMeta",
+    "RuleBlock",
     "Scalar",
     "TrajectoryInfo",
     "Verdict",
@@ -59,6 +60,8 @@ Maturity = Literal["mature", "warm", "cold", "bare"]
 #: What the authority ceiling leaves of a capped decision (F8, T-14): a notice in the tool result
 #: (``warn``) or an audit entry only (``inform``).
 Notice = Literal["warn", "inform"]
+#: The rule whose clear break blocks a call (``core.trajectory.rule_block``).
+RuleBlock = Literal["read", "lookup"]
 
 
 class FieldType(StrEnum):
@@ -274,6 +277,9 @@ class Reason:
     #: so both keep their bytes with ``seq_read_index`` off. (``dataclasses.field``: the
     #: attribute ``field`` above hides the function here.)
     unread_path: str | None = dataclasses.field(default=None, repr=False)
+    #: The argument path whose id was not seen earlier in the session, set only when that made
+    #: the engine block (``EngineConfig.rule_block``). Left out as ``unread_path`` is.
+    missing_id_path: str | None = dataclasses.field(default=None, repr=False)
 
 
 @dataclass(slots=True, frozen=True)
@@ -316,6 +322,10 @@ class TrajectoryInfo:
     #: prerequisite block was kept above the ceiling that would otherwise have capped it (T-44).
     maturity_n: int | None = None
     ceiling_exempt: bool = False
+    #: The rule whose break turned an approval into a block (``EngineConfig.rule_block``); ``None``
+    #: when no rule did, a call the threshold blocks included. Left out of ``repr`` always and of
+    #: the verdict sink's output while ``None``.
+    rule_block: RuleBlock | None = dataclasses.field(default=None, repr=False)
 
 
 @dataclass(slots=True, frozen=True)

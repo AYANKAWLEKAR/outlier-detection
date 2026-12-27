@@ -57,11 +57,14 @@ PINNED_FAKE60_REVIEW = "5f60e45eba89f63f01ef5ffc675961a2487694535dab2cf17e6f255d
 
 
 def digest(rows: Sequence[ScoreRow]) -> str:
-    """sha256 over every ``ScoreRow`` field but the wall-clock ``latency_us`` (NaN as null)."""
+    """sha256 over every ``ScoreRow`` field but the wall-clock ``latency_us`` (NaN as null).
+    ``rule_block``, a later column, is left out while empty, so the pinned digests still hold."""
     h = hashlib.sha256()
     for r in rows:
         d = dataclasses.asdict(r)
         d.pop("latency_us")
+        if d["rule_block"] is None:
+            del d["rule_block"]
         d = {k: None if isinstance(v, float) and math.isnan(v) else v for k, v in d.items()}
         h.update(orjson.dumps(d, option=orjson.OPT_SORT_KEYS))
         h.update(b"\n")

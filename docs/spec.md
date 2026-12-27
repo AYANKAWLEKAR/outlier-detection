@@ -950,3 +950,29 @@ The sizes are the design's packed sizes for Redis, not measurements. The index h
 ### A3.3 Amends A2.2 Pattern key
 
 With both `seq_read_index` and hold mode on, a flagged call for which (d) found an unread path gets that path in its pattern key. When (d) is the top hit the value key is `read:<path>`. When anything else is on top, `| read:<path>` is added to the key as a fifth part. Only the unread path that (d) reports is named. Without an unread path the key is as in A2.2.
+
+---
+
+## Amendment A4 (2026-12-27): rule block (optional, default unchanged)
+
+Status: **optional. The default engine's scores, thresholds and decisions are unchanged.** `rule_block` defaults to `False`. The text of §1–§10 and of Amendments A1 to A3 above is left as written. This section records no gate result. Design: `docs/superpowers/specs/2026-12-26-rule-block-design.md`; outcome and limits: `docs/decisions/019-rule-block.md`.
+
+### A4.1 Amends §6.8 Decision band
+
+With `EngineConfig.rule_block` on, a call the band sends to `REQUIRE_APPROVAL` becomes `BLOCK` if the sequence evidence shows either break, whichever detector or part has the top score:
+
+| rule | condition | existing numbers |
+|---|---|---|
+| `read` (A3.1) | `unread_path` is set | `prereq_min_n`, `prereq_rate`, applied when the evidence is made |
+| `lookup` (§6.6 c) | `missing_id_path` is set and `r_flow ≥ gate_flow_rate` | `flow_min_obs` (below it `r_flow` is 0), `gate_flow_rate` |
+
+`read` is reported when both are broken. A missing prerequisite tool alone never blocks here. `ALLOW` and `BLOCK` are left as they are, so no allowed call becomes a block. No score, threshold or flagged call changes.
+
+The switch needs `learn_flagged = "hold"` and a `gate_flow_rate` in (0, 1]; anything else is refused at start-up. For the same outcome, hold learns from such a block as from the approval request it replaces. An enforced block is refused, so it teaches nothing.
+
+### A4.2 What is reported
+
+- `TrajectoryInfo.rule_block` is `read` or `lookup` when this rule made the block, else `None`.
+- The sequence reason comes first and names the path that broke the rule: `Reason.unread_path` or `Reason.missing_id_path`. Never an ID.
+- Both new fields are left out of a saved verdict while they are `None`.
+- The bench counts such a row as blocked only with the engine's own per-row thresholds (`ScoreRow.rule_block`).

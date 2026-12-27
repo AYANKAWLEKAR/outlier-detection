@@ -34,6 +34,8 @@ were written before and are not regenerated):
 - [Read index, replay checks (2026-12-26)](read-index/README.md): the opt-in rule for writes whose
   target was never read matches its prototype on S3 (development data, a regression check). The gate
   is still not met.
+- [Rule block, checks (2026-12-27)](rule-block/README.md): the opt-in switch that blocks a clear read or
+  lookup rule break instead of sending it for approval.
 
 ## SW1 seed-0 baseline (2026-12-20, Tasks 4.3 / 4.3b)
 

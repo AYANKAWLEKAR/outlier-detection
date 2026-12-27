@@ -164,6 +164,9 @@ class ScoreRow:
     # ``br_mode="modulate"``); None when unscored or the detector has no trajectory. With
     # ``per_detector_json`` it recomputes the call's contributors (F8 audit, T-50).
     threshold_eff: float | None = None
+    # The rule whose break turned an approval into a block (``TrajectoryInfo.rule_block``:
+    # "read" or "lookup"); None when none did, when unscored, and in tables saved before it.
+    rule_block: str | None = None
 
 
 def _order(r: RawCall) -> tuple[int, str, int]:
@@ -278,6 +281,7 @@ def replay(
         maturity: str | None = None
         regime: str | None = None
         threshold_eff: float | None = None
+        rule_block: str | None = None
         outcome = Outcome.ALLOWED
         flagged = False
         if scored:
@@ -300,6 +304,7 @@ def replay(
                 session_verdict = None if verdict is None else verdict.value
                 maturity, regime = res.trajectory.maturity, res.trajectory.regime
                 threshold_eff = res.trajectory.threshold_eff
+                rule_block = res.trajectory.rule_block
             if outcomes == "enforce" and res.decision is Decision.BLOCK:
                 outcome = Outcome.BLOCKED
         lab = labels.get(env.envelope_id)
@@ -337,6 +342,7 @@ def replay(
                 maturity=maturity,
                 regime=regime,
                 threshold_eff=threshold_eff,
+                rule_block=rule_block,
             )
         )
         if pre and outcome not in _REFUSED:

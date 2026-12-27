@@ -963,6 +963,7 @@ NOT_TRAJECTORY: Final = frozenset(
         "vel_count_stat",
         "seq_prereq_graded",
         "seq_read_index",
+        "rule_block",
         "cal_censor",
         "learn_flagged",
         "hold_cal",

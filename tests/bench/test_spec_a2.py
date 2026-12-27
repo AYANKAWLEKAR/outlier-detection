@@ -32,6 +32,7 @@ SPEC = ROOT / "docs/spec.md"
 D011 = ROOT / "docs/decisions/011-a2-hold-flagged.md"
 HEAD = "\n## Amendment A2 (2026-12-01): hold what the engine flags (optional, default unchanged)\n"
 NEXT = "\n## Amendment A3 (2026-12-26): read index (optional, default unchanged)\n"
+LAST = "\n## Amendment A4 (2026-12-27): rule block (optional, default unchanged)\n"
 # sha256 of docs/spec.md as it stood before Amendment A2 was appended (§1-§10 and Amendment A1)
 BEFORE_A2 = "8b5880e65a2139ec46e2445d39fe2184056414a15079af08378b0785fe99a832"
 # field -> the "other values" cell of the configuration table
@@ -67,7 +68,9 @@ def test_spec_text_before_a2_is_unchanged() -> None:
     before = SPEC.read_text().split(HEAD)[0]
     assert hashlib.sha256(before.encode()).hexdigest() == BEFORE_A2
     assert _a2().count("\n## ") == 0  # A3 follows A2 directly
-    assert SPEC.read_text().split(NEXT)[1].count("\n## ") == 0  # and is the last section
+    a3, a4 = SPEC.read_text().split(NEXT)[1].split(LAST)
+    assert a3.count("\n## ") == 0  # A4 follows A3 directly
+    assert a4.count("\n## ") == 0  # and is the last section
 
 
 def test_a2_status_says_optional_and_the_default_is_unchanged() -> None:

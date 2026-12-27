@@ -31,7 +31,8 @@ What a row can be read for is printed with it:
   warm threshold and on a pre-warm one (not interpreted).
 * **Engagement.** A row whose fused scores, thresholds and decisions all equal its reference row's
   (``kinds``; for ``kinds`` itself, off live data, ``default``; for ``hold-ceiling-95-read``,
-  ``hold-ceiling-95`` when it is in the run) prints ``not engaged`` instead of repeating the
+  ``hold-ceiling-95`` when it is in the run; for ``hold-ceiling-95-read-block``,
+  ``hold-ceiling-95-read``, which must be) prints ``not engaged`` instead of repeating the
   reference's numbers; hold mode's counters are printed for every hold row.
 * **Actor** (live data with a ``surface.jsonl``). Benign FPR and recall are split by who made the
   call and by attack occurrence (:mod:`agentfw.bench.live_split`).
@@ -109,6 +110,7 @@ __all__ = [
     "attack_rates",
     "build_engine",
     "default_names",
+    "missing_reference",
     "render_latency",
     "render_matrix",
     "render_rates",
@@ -121,7 +123,7 @@ __all__ = [
 Config = tuple[str, dict[str, Any], bool]
 
 #: Existing switches (Task 4.3), the warm-up ceiling the user approved on 2026-12-24 and, on top of
-#: it, the read index (design of 2026-12-25).
+#: it, the read index (design of 2026-12-25) and the rule block (design of 2026-12-26).
 CONFIGS: dict[str, Config] = {
     "default": ("engine", {}, False),
     "kinds": ("engine", {}, True),
@@ -134,6 +136,16 @@ CONFIGS: dict[str, Config] = {
     "hold-ceiling-95-read": (
         "engine",
         {"learn_flagged": "hold", "cal_warm_ceiling": 0.95, "seq_read_index": True},
+        True,
+    ),
+    "hold-ceiling-95-read-block": (
+        "engine",
+        {
+            "learn_flagged": "hold",
+            "cal_warm_ceiling": 0.95,
+            "seq_read_index": True,
+            "rule_block": True,
+        },
         True,
     ),
     "hold-stream": (
@@ -160,7 +172,12 @@ WARM_KEY_OBS = 30
 #: The row every switched configuration is compared with, unless ``_CLOSER`` names a row of the run
 #: that differs from it by one switch.
 _REFERENCE = "kinds"
-_CLOSER = {"hold-ceiling-95-read": "hold-ceiling-95"}
+_CLOSER = {
+    "hold-ceiling-95-read": "hold-ceiling-95",
+    "hold-ceiling-95-read-block": "hold-ceiling-95-read",
+}
+#: Rows that mean nothing without the row of ``_CLOSER``: asked for without it, they are refused.
+_NEEDS_CLOSER = frozenset({"hold-ceiling-95-read-block"})
 NOT_ENGAGED = "not engaged"
 #: The ``magnitude_spike`` cell off live data: the matrix has no companion rows (spec A1.5 rule 4).
 OFFLINE_MAGNITUDE_WITHHELD = (
@@ -439,6 +456,14 @@ def _latency(
     )
 
 
+def missing_reference(names: Sequence[str]) -> str | None:
+    """What is wrong with ``names`` when a row that needs its reference row lacks it."""
+    for n in names:
+        if n in _NEEDS_CLOSER and _CLOSER[n] not in names:
+            return f"{n} is compared with {_CLOSER[n]}: ask for both"
+    return None
+
+
 def _resolve(names: Sequence[str], live: bool, judge_ceiling: int | None) -> list[str]:
     known = {*CONFIGS, *BASELINES}
     unknown = [n for n in names if n not in known]
@@ -449,6 +474,8 @@ def _resolve(names: Sequence[str], live: bool, judge_ceiling: int | None) -> lis
         raise ValueError("llm_judge runs only with a judge ceiling (a stratified sample size)")
     if judge_ceiling is not None and "llm_judge" not in out:
         out.append("llm_judge")
+    if problem := missing_reference(out):
+        raise ValueError(problem)
     if live:
         out = [n for n in out if n != "default"]  # declared kinds always passed: "kinds"
     return out
@@ -471,7 +498,8 @@ def run_matrix(
     ``judge_ceiling`` adds the ``llm_judge`` row: ``judge`` (a constructed judge detector; the
     caller builds its client) replayed on :func:`agentfw.bench.sampling.stratified_sample` of
     that many test envelopes. Unknown names raise ``KeyError``; ``llm_judge`` without a ceiling,
-    or a ceiling without a judge, ``ValueError``.
+    or a ceiling without a judge, ``ValueError``, and so does
+    ``hold-ceiling-95-read-block`` without ``hold-ceiling-95-read``.
     """
     traces_dir = Path(traces_dir)
     order = _resolve(names, live, judge_ceiling)

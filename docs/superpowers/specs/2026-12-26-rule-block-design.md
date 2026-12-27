@@ -1,7 +1,7 @@
 # Design: a clear rule break blocks on its own evidence
 
-Date: 2026-12-26. Status: approach picked by the user ("Read and lookup only"). **This document is waiting for approval; nothing is
-built.** Opt-in, off by default. It is step 1 of `2026-12-26-allow-all-next-steps.md`.
+Date: 2026-12-26. Status: approach picked by the user ("Read and lookup only"). **Design approved by the user; built on
+`exp/rule-block`, outcome in `docs/decisions/019-rule-block.md`.** Opt-in, off by default. It is step 1 of `2026-12-26-allow-all-next-steps.md`.
 
 Labels: "allow-all" is `spec §5.2 allow-all`; "reviewer" is
 `oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)`.

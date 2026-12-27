@@ -1,0 +1,35 @@
+## tests/perf/test_latency.py load_before=1.93
+rc=0 load_after=1.56
+Engine.score latency: p50=108.9 us p99=127.3 us (n=10000)
+.hold + lifted switches Engine.score latency: p50=120.6 us p99=146.5 us (n=10000); timed calls: flagged 1414, escalated 661, with a flag density 4660; held calls 1939, session records 316
+.read index, rule_block=False: Engine.score latency: p50=121.8 us p99=152.5 us (n=10000); timed calls: read fired on the path 50, in a truncated session 3332, blocked by a rule 0; most calls learned by one read record 2159
+.read index, rule_block=True: Engine.score latency: p50=123.0 us p99=153.9 us (n=10000); timed calls: read fired on the path 50, in a truncated session 3332, blocked by a rule 0; most calls learned by one read record 2159
+.engine-traj Engine.score latency: p50=77.0 us p99=134.3 us (n=10000)
+6 passed in 29.42s
+## tests/perf/test_latency.py load_before=1.56
+rc=0 load_after=1.57
+Engine.score latency: p50=110.3 us p99=129.6 us (n=10000)
+.hold + lifted switches Engine.score latency: p50=123.1 us p99=148.1 us (n=10000); timed calls: flagged 1414, escalated 661, with a flag density 4660; held calls 1939, session records 316
+.read index, rule_block=False: Engine.score latency: p50=123.8 us p99=153.5 us (n=10000); timed calls: read fired on the path 50, in a truncated session 3332, blocked by a rule 0; most calls learned by one read record 2159
+.read index, rule_block=True: Engine.score latency: p50=124.0 us p99=153.0 us (n=10000); timed calls: read fired on the path 50, in a truncated session 3332, blocked by a rule 0; most calls learned by one read record 2159
+.engine-traj Engine.score latency: p50=78.5 us p99=136.5 us (n=10000)
+6 passed in 29.98s
+## tests/perf/test_latency_repeated.py::test_score_worst_pass_p99_under_budget_on_the_synthetic_stream load_before=1.57
+rc=0 load_after=1.98
+Engine.score latency [default], 5 passes of 10000 timed calls after 5000 warm (warm share 1.000): p99 pooled 130.5 us, median 129.3 us, min 128.5 us, max 138.3 us; per-pass p99 [138.3, 129.8, 129.2, 128.5, 129.3]; GCs in timed calls 55; load1 1.53 -> 1.77 (idle)
+diagnostic; the spec §6.11 criterion is the single-pass tests in tests/perf/test_latency.py
+Engine.update latency [default], 5 passes of 10000 timed calls after 5000 warm (warm share 1.000): p99 pooled 134.9 us, median 133.1 us, min 132.2 us, max 142.3 us; per-pass p99 [133.0, 134.1, 132.2, 133.1, 142.3]; GCs in timed calls 0; load1 1.77 -> 1.96 (idle)
+diagnostic; the spec §6.11 criterion is the single-pass tests in tests/perf/test_latency.py
+.Engine.score latency [hold], 5 passes of 10000 timed calls after 5000 warm (warm share 1.000): p99 pooled 134.0 us, median 134.1 us, min 133.5 us, max 134.7 us; per-pass p99 [134.1, 133.5, 134.3, 133.7, 134.7]; GCs in timed calls 51; load1 1.96 -> 2.21 (idle)
+diagnostic; the spec §6.11 criterion is the single-pass tests in tests/perf/test_latency.py
+Engine.update latency [hold], 5 passes of 10000 timed calls after 5000 warm (warm share 1.000): p99 pooled 135.6 us, median 133.7 us, min 133.3 us, max 144.3 us; per-pass p99 [133.7, 133.5, 133.9, 133.3, 144.3]; GCs in timed calls 0; load1 2.21 -> 2.01 (not idle)
+diagnostic; the spec §6.11 criterion is the single-pass tests in tests/perf/test_latency.py
+.Engine.score latency [hold-stream], 5 passes of 10000 timed calls after 5000 warm (warm share 1.000): p99 pooled 159.8 us, median 158.8 us, min 158.5 us, max 164.8 us; per-pass p99 [158.5, 164.8, 159.6, 158.5, 158.8]; GCs in timed calls 125; load1 2.01 -> 1.93 (not idle)
+diagnostic; the spec §6.11 criterion is the single-pass tests in tests/perf/test_latency.py
+Engine.update latency [hold-stream], 5 passes of 10000 timed calls after 5000 warm (warm share 1.000): p99 pooled 139.7 us, median 140.0 us, min 138.5 us, max 140.3 us; per-pass p99 [139.5, 140.0, 138.5, 140.0, 140.3]; GCs in timed calls 15; load1 1.93 -> 1.98 (idle)
+diagnostic; the spec §6.11 criterion is the single-pass tests in tests/perf/test_latency.py
+SKIPPED [1] tests/perf/test_latency_repeated.py:54: machine not idle: load 2.01 before the score passes (score p99 max 164.8 us, not asserted)
+2 passed, 1 skipped in 111.70s (0:01:51)
+## one repeated rule-breaking call, 20,000 timings each
+read approval (off): p50=39.5 p99=42.5 us rule block (on): p50=46.5 p99=49.7 us
+lookup approval (off): p50=38.0 p99=41.5 us rule block (on): p50=44.9 p99=49.6 us

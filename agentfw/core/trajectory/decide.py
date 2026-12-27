@@ -8,6 +8,10 @@ Stages, in order -- final since Task 3.4: **bands on θ_eff -> gate (irreversibl
    ``fused >= θ_eff`` -> ``BLOCK``; ``fused >= θ_eff - cal_delta`` -> ``REQUIRE_APPROVAL``; else
    ``ALLOW``. Exactly ``Calibrator.decide``, so with every switch off ``decide`` returns the
    calibrator's decision.
+   **Rule** (``EngineConfig.rule_block``): the engine then passes the read or lookup rule the call
+   breaks (``core.trajectory.rule_block``), and a ``REQUIRE_APPROVAL`` becomes ``BLOCK``, reported
+   as ``TrajectoryInfo.rule_block``. An ``ALLOW`` or a ``BLOCK`` is left as it is. It runs only
+   with hold, so never beside the gate, provisional, ceiling or enforced session stages below.
 2. **Gate** (F4, ``gate``; ``core.trajectory.gate``, T-41). An irreversible call runs ``gate``
    (it needs the call: ``e``, its ``types`` and the sequence detector ``seq``) and the outcome is
    reported as ``TrajectoryInfo.gate``: ``block`` -> ``BLOCK`` plus flag ``PREREQ_MISSING``;
@@ -63,7 +67,7 @@ from collections.abc import Callable, Sequence
 from agentfw.core.calibration import band
 from agentfw.core.config import EngineConfig
 from agentfw.core.detectors.sequence import SequenceDetector
-from agentfw.core.envelope import ActionEnvelope, Decision, Reason, TrajectoryInfo
+from agentfw.core.envelope import ActionEnvelope, Decision, Reason, RuleBlock, TrajectoryInfo
 from agentfw.core.schema_infer import TypeView
 from agentfw.core.trajectory.authority import CEILING, apply_ceiling, ceiling_exempt
 from agentfw.core.trajectory.escalate import SEVERITY, Judge, escalate
@@ -158,13 +162,17 @@ def decide(
     rescore: Callable[[], float] | None = None,
     judge: Judge | None = None,
     reasons: Sequence[Reason] = (),
+    rule: RuleBlock | None = None,
 ) -> tuple[Decision, TrajectoryInfo]:
     """``(decision, trajectory)`` of one call after fusion (module docstring). ``e``, ``types``
     and ``seq`` are needed only by the gate (``gate`` on and ``traj.irreversible``); ``e`` and
     ``rescore`` only by the escalation stage (``escalate`` on and an irreversible candidate),
     which shows ``judge`` the call and its ``reasons``; ``traj.maturity`` only by the ceiling
-    (``authority`` on)."""
+    (``authority`` on). ``rule`` is the rule the call breaks, ``None`` unless ``rule_block``."""
     decision = band(fused, traj.threshold_eff, cfg.cal_delta)
+    if rule is not None and decision is Decision.REQUIRE_APPROVAL:
+        decision = Decision.BLOCK
+        traj = dataclasses.replace(traj, rule_block=rule)
     if cfg.gate:
         decision, traj = _gate_stage(fused, decision, traj, cfg, e, types, seq)
     if cfg.escalate:

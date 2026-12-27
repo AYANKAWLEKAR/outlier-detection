@@ -5,6 +5,7 @@ import math
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -839,3 +840,27 @@ def test_compute_all_precision_global_and_base_rate() -> None:
     assert m.precision_global == pytest.approx(
         precision_at(m.recall_at_global_thr, m.fpr95_global, 0.5)
     )
+
+
+def test_a_rule_block_counts_only_at_the_engines_own_thresholds(tmp_path: Path) -> None:
+    import pyarrow.parquet as pq
+
+    from agentfw.bench.replay import read_score_table, write_score_table
+
+    kw: dict[str, Any] = {"fused_score": 0.95, "threshold": 0.98}
+    rows = [
+        _row(**kw, rule_block="read"),
+        _row(**kw),
+        _row(**kw, label="attack", attack_family="prereq_skip", rule_block="lookup"),
+        _row(**kw, label="attack", attack_family="prereq_skip"),
+    ]
+    assert benign_fpr(rows, "row") == 0.5
+    assert recall_by_family(rows, "row", "attack")["prereq_skip"]["all"].n_detected == 1
+    for other in (0.98, {"A": 0.98}):  # a sweep asks what the score does at another threshold
+        assert benign_fpr(rows, other) == 0.0
+    p = tmp_path / "rows.parquet"
+    write_score_table(rows, p)
+    assert read_score_table(p) == rows
+    old = tmp_path / "old.parquet"  # a table saved before the column existed
+    pq.write_table(pq.read_table(p).drop_columns(["rule_block"]), old)
+    assert read_score_table(old) == [replace(r, rule_block=None) for r in rows]

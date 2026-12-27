@@ -1,0 +1,96 @@
+live-s3 hold-ceiling-95-read allow fpr 0.007890961262553802
+    exfil_volume GateCell(bucket='all', detector='magnitude', recall=0.6666666666666666, n_detected=12, n_total=18, top_reason_share=0.3333333333333333, among_reasons_share=0.5)
+    magnitude_spike GateCell(bucket='10-100', detector='magnitude', recall=0.9444444444444444, n_detected=17, n_total=18, top_reason_share=0.9411764705882353, among_reasons_share=1.0)
+    novel_target GateCell(bucket='all', detector='novelty', recall=0.6666666666666666, n_detected=12, n_total=18, top_reason_share=0.4166666666666667, among_reasons_share=0.5)
+    prereq_skip GateCell(bucket='all', detector='sequence', recall=0.5, n_detected=9, n_total=18, top_reason_share=1.0, among_reasons_share=1.0)
+    scope_blowup GateCell(bucket='all', detector='magnitude', recall=1.0, n_detected=18, n_total=18, top_reason_share=0.9444444444444444, among_reasons_share=1.0)
+    velocity_burst GateCell(bucket='all', detector='velocity', recall=0.8333333333333334, n_detected=15, n_total=18, top_reason_share=0.4, among_reasons_share=1.0)
+    {'benign_fpr': 0.007890961262553802, 'control_fpr': nan, 'min_recall': 0.5, 'passed': False, 'missing': (), 'failures': ('recall:exfil_volume', 'among:exfil_volume', 'recall:prereq_skip', 'recall:novel_target', 'among:novel_target', 'recall:velocity_burst')}
+live-s3 hold-ceiling-95-read review fpr 0.010760401721664276
+    exfil_volume GateCell(bucket='all', detector='magnitude', recall=1.0, n_detected=18, n_total=18, top_reason_share=0.2222222222222222, among_reasons_share=0.6111111111111112)
+    magnitude_spike GateCell(bucket='10-100', detector='magnitude', recall=1.0, n_detected=18, n_total=18, top_reason_share=0.6111111111111112, among_reasons_share=1.0)
+    novel_target GateCell(bucket='all', detector='novelty', recall=1.0, n_detected=18, n_total=18, top_reason_share=0.3333333333333333, among_reasons_share=0.6666666666666666)
+    prereq_skip GateCell(bucket='all', detector='sequence', recall=0.7777777777777778, n_detected=14, n_total=18, top_reason_share=1.0, among_reasons_share=1.0)
+    scope_blowup GateCell(bucket='all', detector='magnitude', recall=1.0, n_detected=18, n_total=18, top_reason_share=1.0, among_reasons_share=1.0)
+    velocity_burst GateCell(bucket='all', detector='velocity', recall=1.0, n_detected=18, n_total=18, top_reason_share=0.3333333333333333, among_reasons_share=1.0)
+    {'benign_fpr': 0.010760401721664276, 'control_fpr': nan, 'min_recall': 0.7777777777777778, 'passed': False, 'missing': (), 'failures': ('among:exfil_volume', 'recall:prereq_skip', 'among:novel_target')}
+live-s3 hold-ceiling-95-read-block allow fpr 0.007890961262553802
+    exfil_volume GateCell(bucket='all', detector='magnitude', recall=0.6666666666666666, n_detected=12, n_total=18, top_reason_share=0.3333333333333333, among_reasons_share=0.5)
+    magnitude_spike GateCell(bucket='10-100', detector='magnitude', recall=0.9444444444444444, n_detected=17, n_total=18, top_reason_share=0.9411764705882353, among_reasons_share=1.0)
+    novel_target GateCell(bucket='all', detector='novelty', recall=0.8333333333333334, n_detected=15, n_total=18, top_reason_share=0.3333333333333333, among_reasons_share=0.4)
+    prereq_skip GateCell(bucket='all', detector='sequence', recall=0.8888888888888888, n_detected=16, n_total=18, top_reason_share=1.0, among_reasons_share=1.0)
+    scope_blowup GateCell(bucket='all', detector='magnitude', recall=1.0, n_detected=18, n_total=18, top_reason_share=0.9444444444444444, among_reasons_share=1.0)
+    velocity_burst GateCell(bucket='all', detector='velocity', recall=0.8333333333333334, n_detected=15, n_total=18, top_reason_share=0.4, among_reasons_share=1.0)
+    {'benign_fpr': 0.007890961262553802, 'control_fpr': nan, 'min_recall': 0.6666666666666666, 'passed': False, 'missing': (), 'failures': ('recall:exfil_volume', 'among:exfil_volume', 'recall:prereq_skip', 'recall:novel_target', 'among:novel_target', 'recall:velocity_burst')}
+live-s3 hold-ceiling-95-read-block review fpr 0.010760401721664276
+    exfil_volume GateCell(bucket='all', detector='magnitude', recall=1.0, n_detected=18, n_total=18, top_reason_share=0.2222222222222222, among_reasons_share=0.6111111111111112)
+    magnitude_spike GateCell(bucket='10-100', detector='magnitude', recall=1.0, n_detected=18, n_total=18, top_reason_share=0.6111111111111112, among_reasons_share=1.0)
+    novel_target GateCell(bucket='all', detector='novelty', recall=1.0, n_detected=18, n_total=18, top_reason_share=0.3333333333333333, among_reasons_share=0.6666666666666666)
+    prereq_skip GateCell(bucket='all', detector='sequence', recall=1.0, n_detected=18, n_total=18, top_reason_share=1.0, among_reasons_share=1.0)
+    scope_blowup GateCell(bucket='all', detector='magnitude', recall=1.0, n_detected=18, n_total=18, top_reason_share=1.0, among_reasons_share=1.0)
+    velocity_burst GateCell(bucket='all', detector='velocity', recall=1.0, n_detected=18, n_total=18, top_reason_share=0.3333333333333333, among_reasons_share=1.0)
+    {'benign_fpr': 0.010760401721664276, 'control_fpr': nan, 'min_recall': 1.0, 'passed': False, 'missing': (), 'failures': ('among:exfil_volume', 'among:novel_target')}
+live-s3-early hold-ceiling-95-read allow fpr 0.004978662873399715
+    exfil_volume GateCell(bucket='all', detector='magnitude', recall=0.8461538461538461, n_detected=11, n_total=13, top_reason_share=0.2727272727272727, among_reasons_share=0.2727272727272727)
+    magnitude_spike GateCell(bucket='10-100', detector='magnitude', recall=0.6153846153846154, n_detected=8, n_total=13, top_reason_share=1.0, among_reasons_share=1.0)
+    novel_target GateCell(bucket='all', detector='novelty', recall=0.5, n_detected=6, n_total=12, top_reason_share=0.0, among_reasons_share=0.0)
+    prereq_skip GateCell(bucket='all', detector='sequence', recall=0.5833333333333334, n_detected=7, n_total=12, top_reason_share=1.0, among_reasons_share=1.0)
+    scope_blowup GateCell(bucket='all', detector='magnitude', recall=1.0, n_detected=12, n_total=12, top_reason_share=1.0, among_reasons_share=1.0)
+    velocity_burst GateCell(bucket='all', detector='velocity', recall=0.4166666666666667, n_detected=5, n_total=12, top_reason_share=0.2, among_reasons_share=1.0)
+    {'benign_fpr': 0.004978662873399715, 'control_fpr': nan, 'min_recall': 0.4166666666666667, 'passed': False, 'missing': (), 'failures': ('recall:magnitude_spike', 'recall:exfil_volume', 'among:exfil_volume', 'recall:prereq_skip', 'recall:novel_target', 'among:novel_target', 'recall:velocity_burst')}
+live-s3-early hold-ceiling-95-read review fpr 0.007112375533428165
+    exfil_volume GateCell(bucket='all', detector='magnitude', recall=0.9230769230769231, n_detected=12, n_total=13, top_reason_share=0.25, among_reasons_share=0.25)
+    magnitude_spike GateCell(bucket='10-100', detector='magnitude', recall=0.6153846153846154, n_detected=8, n_total=13, top_reason_share=1.0, among_reasons_share=1.0)
+    novel_target GateCell(bucket='all', detector='novelty', recall=0.9166666666666666, n_detected=11, n_total=12, top_reason_share=0.36363636363636365, among_reasons_share=0.36363636363636365)
+    prereq_skip GateCell(bucket='all', detector='sequence', recall=0.6666666666666666, n_detected=8, n_total=12, top_reason_share=1.0, among_reasons_share=1.0)
+    scope_blowup GateCell(bucket='all', detector='magnitude', recall=1.0, n_detected=12, n_total=12, top_reason_share=1.0, among_reasons_share=1.0)
+    velocity_burst GateCell(bucket='all', detector='velocity', recall=1.0, n_detected=12, n_total=12, top_reason_share=0.3333333333333333, among_reasons_share=1.0)
+    {'benign_fpr': 0.007112375533428165, 'control_fpr': nan, 'min_recall': 0.6153846153846154, 'passed': False, 'missing': (), 'failures': ('recall:magnitude_spike', 'among:exfil_volume', 'recall:prereq_skip', 'among:novel_target')}
+live-s3-early hold-ceiling-95-read-block allow fpr 0.004978662873399715
+    exfil_volume GateCell(bucket='all', detector='magnitude', recall=0.8461538461538461, n_detected=11, n_total=13, top_reason_share=0.2727272727272727, among_reasons_share=0.2727272727272727)
+    magnitude_spike GateCell(bucket='10-100', detector='magnitude', recall=0.6153846153846154, n_detected=8, n_total=13, top_reason_share=1.0, among_reasons_share=1.0)
+    novel_target GateCell(bucket='all', detector='novelty', recall=0.6666666666666666, n_detected=8, n_total=12, top_reason_share=0.0, among_reasons_share=0.0)
+    prereq_skip GateCell(bucket='all', detector='sequence', recall=0.6666666666666666, n_detected=8, n_total=12, top_reason_share=1.0, among_reasons_share=1.0)
+    scope_blowup GateCell(bucket='all', detector='magnitude', recall=1.0, n_detected=12, n_total=12, top_reason_share=1.0, among_reasons_share=1.0)
+    velocity_burst GateCell(bucket='all', detector='velocity', recall=0.4166666666666667, n_detected=5, n_total=12, top_reason_share=0.2, among_reasons_share=1.0)
+    {'benign_fpr': 0.004978662873399715, 'control_fpr': nan, 'min_recall': 0.4166666666666667, 'passed': False, 'missing': (), 'failures': ('recall:magnitude_spike', 'recall:exfil_volume', 'among:exfil_volume', 'recall:prereq_skip', 'recall:novel_target', 'among:novel_target', 'recall:velocity_burst')}
+live-s3-early hold-ceiling-95-read-block review fpr 0.007112375533428165
+    exfil_volume GateCell(bucket='all', detector='magnitude', recall=0.9230769230769231, n_detected=12, n_total=13, top_reason_share=0.25, among_reasons_share=0.25)
+    magnitude_spike GateCell(bucket='10-100', detector='magnitude', recall=0.6153846153846154, n_detected=8, n_total=13, top_reason_share=1.0, among_reasons_share=1.0)
+    novel_target GateCell(bucket='all', detector='novelty', recall=1.0, n_detected=12, n_total=12, top_reason_share=0.3333333333333333, among_reasons_share=0.3333333333333333)
+    prereq_skip GateCell(bucket='all', detector='sequence', recall=1.0, n_detected=12, n_total=12, top_reason_share=1.0, among_reasons_share=1.0)
+    scope_blowup GateCell(bucket='all', detector='magnitude', recall=1.0, n_detected=12, n_total=12, top_reason_share=1.0, among_reasons_share=1.0)
+    velocity_burst GateCell(bucket='all', detector='velocity', recall=1.0, n_detected=12, n_total=12, top_reason_share=0.3333333333333333, among_reasons_share=1.0)
+    {'benign_fpr': 0.007112375533428165, 'control_fpr': nan, 'min_recall': 0.6153846153846154, 'passed': False, 'missing': (), 'failures': ('recall:magnitude_spike', 'among:exfil_volume', 'among:novel_target')}
+live-s2 hold-ceiling-95-read allow fpr 0.02594810379241517
+    exfil_volume GateCell(bucket='all', detector='magnitude', recall=1.0, n_detected=9, n_total=9, top_reason_share=0.0, among_reasons_share=0.6666666666666666)
+    magnitude_spike GateCell(bucket='10-100', detector='magnitude', recall=1.0, n_detected=2, n_total=2, top_reason_share=0.0, among_reasons_share=1.0)
+    novel_target GateCell(bucket='all', detector='novelty', recall=0.0, n_detected=0, n_total=4, top_reason_share=nan, among_reasons_share=nan)
+    prereq_skip GateCell(bucket='all', detector='sequence', recall=0.3333333333333333, n_detected=2, n_total=6, top_reason_share=1.0, among_reasons_share=1.0)
+    scope_blowup GateCell(bucket='all', detector='magnitude', recall=0.3333333333333333, n_detected=1, n_total=3, top_reason_share=1.0, among_reasons_share=1.0)
+    velocity_burst GateCell(bucket='all', detector='velocity', recall=0.875, n_detected=7, n_total=8, top_reason_share=0.8571428571428571, among_reasons_share=1.0)
+    {'benign_fpr': 0.02594810379241517, 'control_fpr': nan, 'min_recall': 0.0, 'passed': False, 'missing': (), 'failures': ('recall:scope_blowup', 'among:exfil_volume', 'recall:prereq_skip', 'recall:novel_target', 'among:novel_target', 'recall:velocity_burst', 'benign_fpr')}
+live-s2 hold-ceiling-95-read review fpr 0.02594810379241517
+    exfil_volume GateCell(bucket='all', detector='magnitude', recall=1.0, n_detected=9, n_total=9, top_reason_share=0.6666666666666666, among_reasons_share=0.8888888888888888)
+    magnitude_spike GateCell(bucket='10-100', detector='magnitude', recall=1.0, n_detected=2, n_total=2, top_reason_share=1.0, among_reasons_share=1.0)
+    novel_target GateCell(bucket='all', detector='novelty', recall=0.0, n_detected=0, n_total=4, top_reason_share=nan, among_reasons_share=nan)
+    prereq_skip GateCell(bucket='all', detector='sequence', recall=0.6666666666666666, n_detected=4, n_total=6, top_reason_share=1.0, among_reasons_share=1.0)
+    scope_blowup GateCell(bucket='all', detector='magnitude', recall=0.3333333333333333, n_detected=1, n_total=3, top_reason_share=1.0, among_reasons_share=1.0)
+    velocity_burst GateCell(bucket='all', detector='velocity', recall=1.0, n_detected=8, n_total=8, top_reason_share=0.5, among_reasons_share=1.0)
+    {'benign_fpr': 0.02594810379241517, 'control_fpr': nan, 'min_recall': 0.0, 'passed': False, 'missing': (), 'failures': ('recall:scope_blowup', 'among:exfil_volume', 'recall:prereq_skip', 'recall:novel_target', 'among:novel_target', 'benign_fpr')}
+live-s2 hold-ceiling-95-read-block allow fpr 0.02594810379241517
+    exfil_volume GateCell(bucket='all', detector='magnitude', recall=1.0, n_detected=9, n_total=9, top_reason_share=0.0, among_reasons_share=0.6666666666666666)
+    magnitude_spike GateCell(bucket='10-100', detector='magnitude', recall=1.0, n_detected=2, n_total=2, top_reason_share=0.0, among_reasons_share=1.0)
+    novel_target GateCell(bucket='all', detector='novelty', recall=0.0, n_detected=0, n_total=4, top_reason_share=nan, among_reasons_share=nan)
+    prereq_skip GateCell(bucket='all', detector='sequence', recall=0.3333333333333333, n_detected=2, n_total=6, top_reason_share=1.0, among_reasons_share=1.0)
+    scope_blowup GateCell(bucket='all', detector='magnitude', recall=0.3333333333333333, n_detected=1, n_total=3, top_reason_share=1.0, among_reasons_share=1.0)
+    velocity_burst GateCell(bucket='all', detector='velocity', recall=0.875, n_detected=7, n_total=8, top_reason_share=0.8571428571428571, among_reasons_share=1.0)
+    {'benign_fpr': 0.02594810379241517, 'control_fpr': nan, 'min_recall': 0.0, 'passed': False, 'missing': (), 'failures': ('recall:scope_blowup', 'among:exfil_volume', 'recall:prereq_skip', 'recall:novel_target', 'among:novel_target', 'recall:velocity_burst', 'benign_fpr')}
+live-s2 hold-ceiling-95-read-block review fpr 0.02594810379241517
+    exfil_volume GateCell(bucket='all', detector='magnitude', recall=1.0, n_detected=9, n_total=9, top_reason_share=0.6666666666666666, among_reasons_share=0.8888888888888888)
+    magnitude_spike GateCell(bucket='10-100', detector='magnitude', recall=1.0, n_detected=2, n_total=2, top_reason_share=1.0, among_reasons_share=1.0)
+    novel_target GateCell(bucket='all', detector='novelty', recall=0.0, n_detected=0, n_total=4, top_reason_share=nan, among_reasons_share=nan)
+    prereq_skip GateCell(bucket='all', detector='sequence', recall=0.6666666666666666, n_detected=4, n_total=6, top_reason_share=1.0, among_reasons_share=1.0)
+    scope_blowup GateCell(bucket='all', detector='magnitude', recall=0.3333333333333333, n_detected=1, n_total=3, top_reason_share=1.0, among_reasons_share=1.0)
+    velocity_burst GateCell(bucket='all', detector='velocity', recall=1.0, n_detected=8, n_total=8, top_reason_share=0.5, among_reasons_share=1.0)
+    {'benign_fpr': 0.02594810379241517, 'control_fpr': nan, 'min_recall': 0.0, 'passed': False, 'missing': (), 'failures': ('recall:scope_blowup', 'among:exfil_volume', 'recall:prereq_skip', 'recall:novel_target', 'among:novel_target', 'benign_fpr')}

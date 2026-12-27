@@ -67,6 +67,8 @@ def _what(r: Reason) -> str:
     if r.detector == "sequence":
         if r.unread_path is not None:  # first: ``prereq_missing`` can be set beside it
             return f"{r.unread_path} not read earlier in this session"
+        if r.missing_id_path is not None:
+            return f"{r.missing_id_path} value not seen earlier in this session"
         if r.prereq_missing is not None:
             return f"no prior {r.prereq_missing}"
         return "unusual tool sequence"

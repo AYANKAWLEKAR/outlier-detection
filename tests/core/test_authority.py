@@ -391,7 +391,7 @@ def test_score_row_maturity_and_regime_round_trip(tmp_path: Path) -> None:
     write_score_table(rows, p)
     assert read_score_table(p) == rows
     names = [f.name for f in dataclasses.fields(ScoreRow)]
-    assert names[-3:] == ["maturity", "regime", "threshold_eff"]
+    assert names[-4:] == ["maturity", "regime", "threshold_eff", "rule_block"]
 
 
 # -- the CI dataset: purity and the F8 audit ------------------------------------------------------

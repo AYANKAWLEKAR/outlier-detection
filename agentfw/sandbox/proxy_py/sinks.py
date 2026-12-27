@@ -9,7 +9,7 @@ from typing import Protocol
 
 import orjson
 
-from agentfw.core.envelope import DetectorResult, JsonValue, Label, RawCall, Reason
+from agentfw.core.envelope import DetectorResult, JsonValue, Label, RawCall, Reason, TrajectoryInfo
 
 __all__ = ["CALLS", "LABELS", "SCHEMAS", "VERDICTS", "EnvelopeSink", "JsonlSink", "row_default"]
 
@@ -32,14 +32,22 @@ class EnvelopeSink(Protocol):
         ...
 
 
+#: Fields added after verdicts were first saved: a row without a value keeps its earlier bytes.
+_OMIT_NONE: dict[type, tuple[str, ...]] = {
+    Reason: ("unread_path", "missing_id_path"),
+    TrajectoryInfo: ("rule_block",),
+}
+
+
 def row_default(obj: object) -> object:
     """orjson ``default`` of a verdict row, for use with ``OPT_PASSTHROUGH_DATACLASS``:
-    dataclasses pass through here as dicts so OPT_SORT_KEYS also orders their fields. A reason's
-    ``unread_path`` is left out while it is ``None``."""
+    dataclasses pass through here as dicts so OPT_SORT_KEYS also orders their fields. The
+    fields of ``_OMIT_NONE`` are left out while they are ``None``."""
     if is_dataclass(obj) and not isinstance(obj, type):
         out = {f.name: getattr(obj, f.name) for f in fields(obj)}
-        if isinstance(obj, Reason) and obj.unread_path is None:
-            del out["unread_path"]
+        for name in _OMIT_NONE.get(type(obj), ()):
+            if out[name] is None:
+                del out[name]
         return out
     if isinstance(obj, Mapping):
         return dict(obj)

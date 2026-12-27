@@ -129,6 +129,11 @@ class EngineConfig:
     # from ``prereq_min_n`` learned calls and a rate of ``prereq_rate`` on. False = no record, no
     # evidence key, no change. docs/superpowers/specs/2026-12-25-read-index-design.md.
     seq_read_index: bool = False
+    # Rule block (2026-12-26, opt-in; needs learn_flagged="hold"). A call the band sends for
+    # approval is blocked when it breaks a well-established read or lookup rule
+    # (``trajectory.rule_block``): an unread path, or a missing id whose rate is at least
+    # ``gate_flow_rate``. No score or threshold changes. False = no change at all.
+    rule_block: bool = False
     # Id flow (§6.7-6.8)
     flow_min_obs: int = 20
     # Task 1.4 switch (T-04): "present" = a ledger ref on the envelope or a session_ids_seen hit,

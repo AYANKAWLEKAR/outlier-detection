@@ -71,7 +71,10 @@ refused switch is refused. With ``sessions`` on, a held call is recorded in its 
 window, call count, verdict and fused mass like every executed call: the session book records
 the call before the hold branch returns. Nothing flows the other way: no trajectory signal (a
 blast radius, an escalation, a session's density, verdict or mass) ever grants, speeds up or
-releases learning. The hold branch of ``update`` reads the call's pattern key, its session and
+releases learning. ``rule_block`` (opt-in, hold only; ``core.trajectory.rule_block``) turns an
+approval request into a block when the call breaks a well-established read or lookup rule. Both are
+flagged, so for the same outcome the call is held or learned as without it. The hold branch of
+``update`` reads the call's pattern key, its session and
 timestamp and the calibrator's sample count, as it does with every switch off.
 
 A call that is learned (outcome ``ALLOWED`` or ``APPROVED``, and not held under Amendment A2:
@@ -225,6 +228,7 @@ from agentfw.core.trajectory.authority import grade
 from agentfw.core.trajectory.decide import HALT_REASON, decide, session_overlay
 from agentfw.core.trajectory.escalate import Judge
 from agentfw.core.trajectory.flags import Flag, derive_flags
+from agentfw.core.trajectory.rule_block import broken_rule, rule_reason
 from agentfw.core.trajectory.session import SessionBook, SessionRecord, ladder
 
 __all__ = ["ALL_DETECTORS", "DETECTOR_ORDER", "KNOWN_DETECTORS", "VITAL", "Engine"]
@@ -339,6 +343,13 @@ class Engine:
             provisional.check_config(cfg)
         if cfg.gate and not 0.0 <= cfg.gate_flow_rate <= 1.0:
             raise ValueError(f"gate_flow_rate must be in [0, 1], got {cfg.gate_flow_rate}")
+        if cfg.rule_block:
+            if cfg.learn_flagged != "hold":  # hold refuses every stage it was not designed with
+                raise ValueError("rule_block needs learn_flagged='hold'")
+            if not 0.0 < cfg.gate_flow_rate <= 1.0:  # NaN fails too; 0 needs no history at all
+                raise ValueError(
+                    f"gate_flow_rate must be in (0, 1] with rule_block, got {cfg.gate_flow_rate}"
+                )
         if cfg.escalate and not 0.0 <= cfg.judge_allow < cfg.judge_block <= 1.0:
             raise ValueError(
                 "need 0 <= judge_allow < judge_block <= 1, got "
@@ -527,7 +538,8 @@ class Engine:
         # decision: ``br_mode="score"`` leaves θ_eff = θ, an escalation without a judge returns
         # the band of the same fused score, and a session verdict in shadow blocks nothing. So
         # ``decision`` is still the §6.8 band on the agent's own threshold
-        # (``Calibrator.decide``); a NaN fused decides ALLOW and is never flagged.
+        # (``Calibrator.decide``), or a block in place of an approval (``rule_block``): flagged
+        # either way; a NaN fused decides ALLOW and is never flagged.
         if self._hold is not None and decision in _FLAGGED:
             key = pattern_key(e, per, self.cfg)
             count_path = self._nov_count_path(per, view)
@@ -681,7 +693,11 @@ class Engine:
             rescore=lambda: fr.fused,  # T-60: the same computation on the same state
             judge=judge,
             reasons=reasons,
+            rule=broken_rule(per, self.cfg) if self.cfg.rule_block else None,
         )
+        if traj.rule_block is not None:  # say which path broke the rule, before anything else
+            rest = (r for r in fr.reasons if r.detector != "sequence")
+            fr = FusionResult(fr.fused, (rule_reason(per, traj.rule_block), *rest))
         hint = self.hints.get(e.tool_id)
         # flags from the decision before the authority ceiling (T-46): the call's own evidence
         pre_cap = decision if traj.capped_from is None else traj.capped_from

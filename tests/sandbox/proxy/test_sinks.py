@@ -18,6 +18,8 @@ from agentfw.core.envelope import (
     RawCall,
     Reason,
     ResponseMeta,
+    RuleBlock,
+    TrajectoryInfo,
 )
 from agentfw.sandbox.proxy_py import EnvelopeSink, JsonlSink
 
@@ -118,6 +120,23 @@ def test_verdict_line_has_the_unread_path_only_when_set(tmp_path: Path) -> None:
     sink.write_verdict("env_1", _unread("pullNumber"))
     line = (tmp_path / "verdicts.jsonl").read_bytes().splitlines(keepends=True)[1]
     assert line == OLD_LINE.replace(b"null}],", b'null,"unread_path":"pullNumber"}],')
+
+
+def test_rule_block_fields_are_written_only_when_set(tmp_path: Path) -> None:
+    """With the switch off a verdict keeps the bytes it had before the two fields existed."""
+    sink = JsonlSink(tmp_path)
+    cases: tuple[tuple[RuleBlock | None, str | None], ...] = ((None, None), ("lookup", "charge"))
+    for rule, path in cases:
+        r = Reason("sequence", None, None, None, None, None, None, missing_id_path=path)
+        info = TrajectoryInfo("bare", None, False, 0.9, rule_block=rule)
+        sink.write_verdict("env_1", DetectorResult(0.75, (), (r,), 12.5, trajectory=info))
+    off, on = (tmp_path / "verdicts.jsonl").read_bytes().splitlines()
+    assert b"rule_block" not in off and b"missing_id_path" not in off
+    assert b'"rule_block":"lookup"' in on and b'"missing_id_path":"charge"' in on
+    assert (
+        on.replace(b'"rule_block":"lookup",', b"").replace(b'"missing_id_path":"charge",', b"")
+        == off
+    )
 
 
 def test_jsonl_sink_rejects_unserializable_values(tmp_path: Path) -> None:

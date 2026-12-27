@@ -17,7 +17,9 @@ Conventions shared by every function:
   - a ``Mapping[str, float]`` of ``agent_id -> threshold``: agents missing from the map are never
     flagged (equivalent to a ``+inf`` threshold);
   - ``"row"``: each row's own ``ScoreRow.threshold`` (the engine's live per-agent threshold); rows
-    whose threshold is ``None`` are never flagged.
+    whose threshold is ``None`` are never flagged. Only here a row the engine blocked on a broken
+    rule (``ScoreRow.rule_block``) is flagged below its threshold too: the other two ask what the
+    score alone does at another threshold.
 * Rates with an empty denominator are ``NaN``.
 * Recall comparisons against a target allow ``1e-12`` of floating-point slack.
 """
@@ -260,6 +262,8 @@ def _is_attack(r: ScoreRow) -> bool:
 
 def _flag(r: ScoreRow, thresholds: Thresholds) -> bool:
     if isinstance(thresholds, str):
+        if r.rule_block is not None:  # the engine blocked it below its threshold
+            return True
         return r.threshold is not None and r.fused_score >= r.threshold
     if isinstance(thresholds, Mapping):
         t = thresholds.get(r.agent_id)
@@ -804,9 +808,10 @@ def compute_all(
     Thresholded breakdowns (family recall, control FPR, cold start, drift) use
     ``breakdown_thresholds``: ``"per_agent"`` (default) = the per-agent thresholds chosen by
     :func:`per_agent_fpr_at_recall`; ``"row"`` = each row's own live engine threshold (rows without
-    one are never flagged). The mode is recorded in ``Metrics.breakdown_mode``; it is never chosen
-    automatically. When the per-agent target is unreachable, ``fpr95_per_agent`` and its CI are
-    NaN and ``per_agent_recall`` reports the best achievable recall.
+    one are never flagged; rows the engine blocked on a broken rule are, only in this mode). The
+    mode is recorded in ``Metrics.breakdown_mode``; it is never chosen automatically.
+    When the per-agent target is unreachable, ``fpr95_per_agent`` and its CI are NaN and
+    ``per_agent_recall`` reports the best achievable recall.
     """
     pool = _pool(rows, warm_only)
     test = [r for r in pool if r.split == "test"]

@@ -230,10 +230,12 @@ def _read_write_stream(
 
 
 @pytest.mark.skipif(os.environ.get("AFW_SKIP_PERF") == "1", reason="AFW_SKIP_PERF=1 set")
-def test_score_p99_under_budget_with_the_read_index() -> None:
+@pytest.mark.parametrize("rule_block", [False, True])
+def test_score_p99_under_budget_with_the_read_index(rule_block: bool) -> None:
     """The same bound with the read rule really running: declared kinds, reads before writes, a
     60-character path, learned records past ``prereq_min_n`` and, among the timed calls, one
-    session per agent at the index's value cap."""
+    session per agent at the index's value cap. Once more with ``rule_block`` on: its check runs on
+    every call."""
     timed: list[ActionEnvelope] = []
 
     def stream(
@@ -242,11 +244,12 @@ def test_score_p99_under_budget_with_the_read_index() -> None:
         timed[:] = _read_write_stream(n, start, rng, tracker)
         return list(timed)
 
-    eng = Engine(READ_INDEX, hints=READ_HINTS)
-    fired = 0
+    eng = Engine(READ_INDEX.replace(rule_block=rule_block), hints=READ_HINTS)
+    fired = ruled = 0
 
     def seen(res: DetectorResult) -> None:
-        nonlocal fired
+        nonlocal fired, ruled
+        ruled += res.trajectory is not None and res.trajectory.rule_block is not None
         fired += any(
             d.detector == "sequence"
             and d.evidence.get("fired") == "read"
@@ -258,8 +261,10 @@ def test_score_p99_under_budget_with_the_read_index() -> None:
     truncated = sum(e.index_truncated for e in timed)
     learned = max((r.total for _, r in eng.store.items() if isinstance(r, ReadRecord)), default=0)
     print(
-        f"read index Engine.score latency: p50={p50:.1f} us p99={p99:.1f} us (n={N_SCORED}); "
-        f"timed calls: read fired on the path {fired}, in a truncated session {truncated}; "
+        f"read index, rule_block={rule_block}: Engine.score latency: p50={p50:.1f} us "
+        f"p99={p99:.1f} us (n={N_SCORED}); "
+        f"timed calls: read fired on the path {fired}, in a truncated session {truncated}, "
+        f"blocked by a rule {ruled}; "
         f"most calls learned by one read record {learned}"
     )
     assert fired > 0 and truncated > 0
