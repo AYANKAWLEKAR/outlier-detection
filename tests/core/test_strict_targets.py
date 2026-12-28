@@ -77,6 +77,23 @@ def test_vital_signs_change_no_decision_in_a_partly_known_session() -> None:
 # -- what the session remembers --------------------------------------------------------------------
 
 
+def test_a_call_that_is_let_through_is_not_said_to_break_a_rule() -> None:
+    """Where a session's record has lost ids, that nobody looked this one up is a guess. Without
+    room for a question it stops nothing."""
+    cfg = STRICT.replace(cal_fixed=0.95, gate_flow_rate=0.95, prereq_rate=0.95)
+    for room, decision, name in (
+        (0.1, Decision.REQUIRE_APPROVAL, "charge"),
+        (0.0, Decision.ALLOW, None),
+    ):
+        eng = ready(cfg.replace(cal_delta=room))
+        s = Session()
+        s.observe(READ, {"charge": charge(5)})
+        s.truncate()
+        res = eng.score(s.env(WRITE, TARGET))
+        assert res.decision is decision
+        assert [r.missing_id_path for r in res.reasons if r.detector == "sequence"] == [name]
+
+
 def returned(s: Session) -> set[str]:
     e = s.env(WRITE, {})
     assert e.executed is not None

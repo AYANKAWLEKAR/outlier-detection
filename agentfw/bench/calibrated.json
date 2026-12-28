@@ -24,7 +24,8 @@
     "2026-12-27 2026-12-27 strict rules: normalize.py records what the calls that ran left behind (ActionEnvelope.executed: tools, previous response, ids returned) and SessionTracker.observe takes the outcome; prior_tools, prev_response and session_ids_seen are unchanged; no calibrated constant depends on it",
     "2026-12-28 the read index takes no values from refused calls, and the session tracker keeps the ids of the calls that ran beside those of all calls; no constant was read from either",
     "2026-12-28 a failed call makes no id known to the calls after it, and a returned id counts as looked up only if the call had not been given it in any form; prior_tools, prev_response and session_ids_seen are unchanged; no constant was read from either",
-    "2026-12-28 normalize.py and ledger.py: a full id filter grows instead of saying yes to every id, a session remembers which tools ran, a held first use counts once per call. None of it changes a score, a type or a threshold a calibrated constant was measured on; the default engine's rows are identical."
+    "2026-12-28 normalize.py and ledger.py: a full id filter grows instead of saying yes to every id, a session remembers which tools ran, a held first use counts once per call. None of it changes a score, a type or a threshold a calibrated constant was measured on; the default engine's rows are identical.",
+    "2026-12-28 text patterns: a text that is nothing but mail addresses gives the domain of each, with a name, a comment, blanks or quotes around them too (whatever read as one address before still has its domain); blanks around a URL no longer hide its host; the address and number patterns take a time that grows with the text and not with its square; a long host name is not converted. A name that is no Unicode text seeds its record. No derived value of the recorded data changes."
   ],
-  "normalizer_hash": "093afa9de329120a6acd4ca448f67fc6e2036853b6ddd7671203a50a13187ecc"
+  "normalizer_hash": "e00e628a02e84bcd373a8e236e7b2020b9169da0049078d99e1397fae2d1e83e"
 }

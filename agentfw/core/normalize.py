@@ -46,9 +46,10 @@ from agentfw.core.envelope import (
 )
 from agentfw.core.fingerprint import arg_tokens, call_fingerprint
 from agentfw.core.ledger import ArtifactLedger
-from agentfw.core.patterns import MAX_DEPTH, email_domain, id_prefix, is_id_like, url_host
+from agentfw.core.patterns import MAX_DEPTH, address_domains, id_prefix, is_id_like, url_host
 from agentfw.core.read_index import ReadIndex, value_hashes
 from agentfw.core.sketch.bloom import BloomFilter
+from agentfw.core.state import json_line
 
 __all__ = ["MAX_DEPTH", "RECENT_MAX", "SessionTracker", "flatten", "normalize"]
 
@@ -71,8 +72,8 @@ def _emit_scalar(path: str, v: object, flat: _Out, derived: _Out) -> None:
         derived.setdefault(f"{path}.__strlen__", []).append(len(s))
     else:
         flat.setdefault(path, []).append(s)
-    if (dom := email_domain(s)) is not None:
-        derived.setdefault(f"{path}.__domain__", []).append(dom)
+    if doms := address_domains(s):
+        derived.setdefault(f"{path}.__domain__", []).extend(doms)
     if (host := url_host(s)) is not None:
         derived.setdefault(f"{path}.__host__", []).append(host)
     if len(s) < FREETEXT_MIN_LEN and (pre := id_prefix(s)) is not None:
@@ -366,7 +367,7 @@ class SessionTracker:
             }
             if s.ran is not None:
                 rec["executed"] = s.ran.to_dict()
-            lines.append(orjson.dumps(rec, option=orjson.OPT_SORT_KEYS))
+            lines.append(json_line(rec))
         Path(path).write_bytes(b"\n".join(lines) + (b"\n" if lines else b""))
 
     @classmethod

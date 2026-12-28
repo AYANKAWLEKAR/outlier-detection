@@ -1,8 +1,20 @@
 from __future__ import annotations
 
+import itertools
+import re
+import time
+from collections.abc import Iterator
+
 import pytest
 
-from agentfw.core.patterns import email_domain, id_prefix, is_id_like, try_number, url_host
+from agentfw.core.patterns import (
+    address_domains,
+    email_domain,
+    id_prefix,
+    is_id_like,
+    try_number,
+    url_host,
+)
 
 
 @pytest.mark.parametrize(
@@ -37,11 +49,13 @@ def test_id_prefix() -> None:
 
 def test_email_domain_and_url_host() -> None:
     assert email_domain("Bob@ACME.example") == "acme.example"
+    assert email_domain("bob@acme.example\n") == "acme.example"
     assert email_domain("not an email") is None
     assert email_domain("a@BÜCHER.example") == "xn--bcher-kva.example"
     assert url_host("https://Files.Example.com:8080/x?y=1") == "files.example.com"
     assert url_host("ftp://x.example") is None
     assert url_host("a@..example") is None
+    assert url_host(" \thttps://files.example.com/x\n") == "files.example.com"
 
 
 def test_try_number() -> None:
@@ -61,3 +75,113 @@ def test_try_number_huge_int_does_not_overflow() -> None:
     assert try_number(-(10**400)) == float("-inf")
     assert try_number("1" + "0" * 400) == float("inf")
     assert try_number("1e999") == float("inf")
+
+
+# -- addresses as a mail header has them -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "domains"),
+    [
+        ("Bob@ACME.example", ["acme.example"]),
+        (" bob@acme.example\n", ["acme.example"]),
+        ("<bob@acme.example>", ["acme.example"]),
+        ("Bob < bob@b\u00fccher.example >", ["xn--bcher-kva.example"]),
+        ('"Smith, Bob" <bob@acme.example>', ["acme.example"]),
+        ('"Bob \\"B\\" Smith"<bob@acme.example>', ["acme.example"]),
+        ("bob@acme.example (Bob, at work)", ["acme.example"]),
+        ("ann@known.example <bob@acme.example>", ["acme.example"]),  # the first is only a name
+        ("ann@known.example,bob@acme.example", ["known.example", "acme.example"]),
+        ("ann@known.example bob@acme.example", ["known.example", "acme.example"]),
+        ("Ann <ann@known.example>; bob@acme.example;", ["known.example", "acme.example"]),
+        ("<ann@known.example> <bob@acme.example>", ["known.example", "acme.example"]),
+        ('"bob@acme.example"', ["acme.example"]),  # many a parser takes it for the address
+        ('"bob@acme.example", ann@known.example', ["acme.example", "known.example"]),
+        ('"bob, at work"@acme.example', ["acme.example"]),  # a mailbox in quotes
+        ('Bob <"ann@known.example"@acme.example>', ["acme.example"]),
+    ],
+)
+def test_an_address_counts_however_it_is_written(text: str, domains: list[str]) -> None:
+    assert address_domains(text) == domains
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        " , ",
+        "Bob",
+        "Bob <bob>",
+        "Bob <bob>, ann@known.example",
+        "<bob, at work>, ann@known.example",
+        '"Bob" said, ann@known.example',
+        "@",
+        "write to bob@acme.example",
+        "bob@acme.example said so",
+        "Dear Ann, Bob <bob@acme.example>",
+        "Bob <bob@acme.example> wrote: yes",
+        "id,mail\n1,bob@acme.example",
+        '"Bob <bob@acme.example>',
+        "Bob (bob@acme.example",
+        "Bob <bob@acme.example",
+    ],
+)
+def test_a_text_that_says_more_than_addresses_has_none(text: str) -> None:
+    assert address_domains(text) == []
+
+
+def test_what_reads_as_one_address_has_its_domain() -> None:
+    """Also with something around it that no mail header has: a tool may well send to it."""
+    pieces = ("x", "@", "b.co", ",", ";", '"', "(", ")", "<", ">", "\\")
+    said = [
+        (s, address_domains(s))
+        for n in range(3, 6)
+        for s in map("".join, itertools.product(pieces, repeat=n))
+        if ADDRESS.match(s)
+    ]
+    assert len(said) > 5000
+    assert [s for s, got in said if len(got) != 1 or not s.split("@")[1].startswith(got[0])] == []
+
+
+# -- time ------------------------------------------------------------------------------------------
+
+# An address and a number, plain to read. A long text that is nearly one takes these a time that
+# grows with the square of its length.
+ADDRESS = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+NUMBER = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
+
+
+def texts(alphabet: str, longest: int) -> Iterator[str]:
+    for n in range(longest + 1):
+        yield from map("".join, itertools.product(alphabet, repeat=n))
+
+
+def test_the_quick_patterns_say_what_the_plain_ones_do() -> None:
+    assert [s for s in texts("a@. \n", 7) if is_id_like(s) != bool(ADDRESS.match(s))] == []
+    assert [
+        s for s in texts("1.e+-", 6) if (try_number(s) is None) != (NUMBER.match(s) is None)
+    ] == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a@" + "." * 40_000 + " ",
+        "a@" + "b." * 20_000 + " ",
+        "1" * 40_000 + "x",
+        "a@" + "\u00e9" * 400_000 + ".example",
+        "https://" + "\u00e9" * 400_000 + ".example",
+        '"' + '\\"' * 20_000 + "@",
+        '<"' + '\\"' * 20_000 + "@>",
+        '"a"@' * 10_000,
+        "(" * 40_000 + "@",
+        "<a@b.co" * 6_000,
+        "\u00e9 " * 200_000 + "@",
+    ],
+)
+def test_no_text_takes_longer_than_its_length(text: str) -> None:
+    """Every call of every agent waits while one is scored, and anybody can send such a text."""
+    began = time.perf_counter()
+    for read in (address_domains, email_domain, id_prefix, is_id_like, try_number, url_host):
+        read(text)
+    assert time.perf_counter() - began < 0.5

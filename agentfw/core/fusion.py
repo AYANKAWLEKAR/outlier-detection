@@ -3,7 +3,8 @@
 A NaN detector score is treated as 0 so the fused score is always finite. Every score above
 ``reason_min`` becomes a :class:`Reason`, ordered by descending score (stable on ties).
 A score that only asks (evidence ``asks``) takes no part in the sum: the fused score is at least
-that score and never more because of it.
+that score and never more because of it. Where the others score as much without it, its reason
+comes after those that take part in the sum: it is not what stopped the call.
 ``annotate`` adds the call-level facts the engine attaches to every reason it emits: the blast
 radius (only while ``br_mode`` computes one), the evidence maturity and the regime (F8, T-44).
 """
@@ -102,10 +103,13 @@ def fuse(scores: Sequence[DetectorScore], cfg: EngineConfig) -> FusionResult:
                 top1, top2 = v, top1
             else:
                 top2 = v
-    fused = top1 + (cfg.fusion_bonus if top2 > cfg.fusion_bonus_gate else 0.0)
-    fused = min(1.0, max(0.0, fused, ask))
-    hits = sorted((c for c in cleaned if c[0] > cfg.reason_min), key=lambda c: -c[0])
-    return FusionResult(fused, tuple(reason_from(s) for _, s in hits))
+    real = top1 + (cfg.fusion_bonus if top2 > cfg.fusion_bonus_gate else 0.0)
+    asked = cfg.fusion_bonus_gate if real >= ask else 1.0  # the most a question's place counts
+    hits = sorted(
+        (c for c in cleaned if c[0] > cfg.reason_min),
+        key=lambda c: -min(c[0], asked) if "asks" in c[1].evidence else -c[0],
+    )
+    return FusionResult(min(1.0, max(0.0, real, ask)), tuple(reason_from(s) for _, s in hits))
 
 
 def annotate(

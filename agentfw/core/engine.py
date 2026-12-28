@@ -1018,13 +1018,20 @@ class Engine:
         self, e: ActionEnvelope, per: tuple[DetectorScore, ...], theta: float, view: _CallTypes
     ) -> tuple[_Pattern, ...]:
         """What a flagged call is held for: the pattern of its top hit and, with
-        ``hold_each_reason``, of every other hit that alone would get it flagged."""
-        hits: list[DetectorScore | None] = [top_hit(per)]
+        ``hold_each_reason``, of every other hit that alone would get it flagged. A question is
+        the top hit only where the others together would not get it flagged."""
+        top = top_hit(per)
+        if top is not None and "asks" in top.evidence:
+            real = [d for d in per if d.detector in ALL_DETECTORS and "asks" not in d.evidence]
+            fused = fuse(real, self.cfg).fused
+            if self.calibrator.decide(e.agent_id, fused, theta) in _FLAGGED:
+                top = top_hit(real)
+        hits: list[DetectorScore | None] = [top]
         if self.cfg.hold_each_reason:
             hits += [
                 d
                 for d in per
-                if d is not hits[0]
+                if d is not top
                 and d.detector in ALL_DETECTORS
                 and self.calibrator.decide(e.agent_id, d.score, theta) in _FLAGGED
             ]

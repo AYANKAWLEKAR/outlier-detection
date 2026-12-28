@@ -10,6 +10,7 @@ from typing import Any, Final
 import pytest
 
 from agentfw.core.config import EngineConfig
+from agentfw.core.detectors import first_time
 from agentfw.core.detectors.first_time import (
     ASKED_MAX,
     NAMES_MAX,
@@ -29,6 +30,7 @@ from tests.core.test_strict_rules import on_day
 
 FIND: Final = "crm.find"
 PAY: Final = "pay.send"
+MAIL: Final = "mail.send"
 HINTS: Final = {FIND: ToolHint(kind="read"), PAY: ToolHint(kind="write")}
 OFF: Final = EngineConfig(learn_flagged="hold", cal_fixed=0.95, hold_from_start=True)
 ON: Final = OFF.replace(ask_first_time=True)
@@ -160,9 +162,13 @@ def test_the_usual_call_is_not() -> None:
 
 def test_argument_names() -> None:
     e = Session().env(
-        PAY, {"a": 1, "b": [], "c": [{"d": "x" * 50}], "e": {"f": None}, "g": "a@b.co"}
+        PAY,
+        {"a": 1, "b": [], "c": [{"d": "x" * 50}], "e": {"f": None}, "g": "a@b.co", "h": [None]},
     )
-    assert sorted(argument_names(e)) == ["a", "b[]", "c[]", "c[].d", "g"]  # ``e.f`` says nothing
+    # ``e.f`` and ``h`` say nothing
+    assert sorted(argument_names(e)) == ["a", "b[]", "c[]", "c[].d", "g"]
+    e = Session().env(PAY, {"i": [None, 7], "j": [None, "x" * 50]})
+    assert sorted(argument_names(e)) == ["i[]", "j[]"]
 
 
 def test_an_argument_that_was_always_null_was_never_used() -> None:
@@ -202,6 +208,66 @@ def test_a_text_among_numbers_is_asked_about() -> None:
     for i in range(60):
         send(eng, payment(i, parts=[10 + i, 20 + i]), Outcome.APPROVED)
     assert asked(send(eng, payment(parts=[10, "90_000"]))) == [("text", "parts[]")]
+
+
+def mailer(cfg: EngineConfig = ON, n: int = 60, **more: Any) -> Engine:
+    """An agent that writes to another customer every time, at one of three firms; ``more`` goes
+    with its first mails, each value counted on."""
+    eng = known(cfg)
+    for i in range(n):
+        extra = {k: v[i] for k, v in more.items() if i < len(v)}
+        send(eng, {"to": f"u{i}@firm{i % 3}.example", **extra}, Outcome.APPROVED, tool=MAIL)
+    return eng
+
+
+@pytest.mark.parametrize(
+    "to",
+    ["AP ap@evil.example", "team: ap@evil.example, b@evil.example;", "ap at evil.example", "me"],
+)
+def test_a_text_among_addresses_is_asked_about(to: str) -> None:
+    """A mail is judged by the domain it goes to, and these name none that the engine can read. Some
+    mail programs can."""
+    assert send(mailer(OFF), {"to": to}, tool=MAIL).decision is Decision.ALLOW
+    res = send(mailer(), {"to": to}, tool=MAIL)
+    assert (res.decision, res.fused_score, asked(res)) == (ASK, LINE, [("plain", "to")])
+    assert res.trajectory is not None
+    said = render_reason(res.reasons[0], res.trajectory)
+    assert "the first text in to that is no id, address or link" in said
+
+
+@pytest.mark.parametrize("to", ["u@firm1.example", " u@firm1.example ", "U <u@firm1.example>"])
+def test_an_address_in_any_usual_form_is_not(to: str) -> None:
+    eng = mailer()
+    send(eng, {"to": "N <n@firm2.example>"}, Outcome.APPROVED, tool=MAIL)
+    assert asked(send(eng, {"to": to}, tool=MAIL)) == []
+
+
+def test_a_text_among_links_or_ids_is_asked_about() -> None:
+    links = [f"https://firm.example/{i}" for i in range(30)]
+    ids = [f"cus_{i:03d}Aa1Bb2Cc3" for i in range(30)]
+    eng = mailer(link=links, customer=ids)
+    more = {"link": "evil.example/pay", "customer": "the usual one"}
+    res = send(eng, {"to": "u@firm1.example", **more}, tool=MAIL)
+    assert asked(res) == [("plain", "customer"), ("plain", "link")]
+    more = {"link": "HTTPS://firm.example/x", "customer": "cus_999Aa1Bb2Cc3"}
+    assert asked(send(eng, {"to": "u@firm1.example", **more}, tool=MAIL)) == []
+
+
+def test_texts_where_they_are_usual_are_not_asked_about() -> None:
+    """A subject is new every time and a state never is. Both were texts from the start; an empty
+    one says nothing."""
+    eng = mailer(subject=[f"order {i} is on its way" for i in range(60)], state=["open"] * 60)
+    usual: Args = {"to": "u@firm1.example", "subject": "good news", "state": "open"}
+    assert asked(send(eng, usual, tool=MAIL)) == []
+    assert asked(send(eng, {**usual, "to": ""}, tool=MAIL)) == []
+
+
+def test_where_little_is_known_a_text_is_not_asked_about() -> None:
+    """Fewer than ten short values say nothing about what is usual (spec 6.2)."""
+    for n, asks in ((9, []), (10, [("plain", "cc")])):
+        eng = mailer(cc=[f"boss{i}@firm0.example" for i in range(n)])
+        res = send(eng, {"to": "u@firm1.example", "cc": "AP ap@evil.example"}, tool=MAIL)
+        assert asked(res) == asks
 
 
 def test_an_accepted_argument_does_not_take_another_along() -> None:
@@ -283,13 +349,15 @@ def test_one_call_with_many_new_names_does_not_end_the_question(n: int) -> None:
 
 
 def test_a_held_call_counts_once_for_what_it_is_the_first_of() -> None:
-    """The tool's names after a new argument, a text for a number, and both in one call; an amount
-    that is held for its size counts for the argument beside it all the same."""
+    """The tool's names after a new argument, each new kind of text, and two of them in one call;
+    an amount that is held for its size counts for the argument beside it all the same."""
     eng, n = known(EACH), 60
     for i, args in enumerate(
         (
             payment(payee=STRANGER),
             payment(amount="90_000"),
+            payment(amount="90000" + " " * 35),
+            payment(to="my sister"),
             payment(amount="80_000 or so", memo="x", note="y"),
             payment(amount=900_000, bank="z"),
         ),
@@ -298,7 +366,7 @@ def test_a_held_call_counts_once_for_what_it_is_the_first_of() -> None:
         send(eng, args)
         assert counts(eng) == (n + i, i)
     send(eng, payment(payee=STRANGER))  # the same again is not new
-    assert counts(eng) == (n + 4, 4)
+    assert counts(eng) == (n + 6, 6)
     assert counts(eng, "") == (2 * n, 0)
 
 
@@ -321,6 +389,16 @@ def test_the_first_use_of_a_tool() -> None:
         res = send(eng, args, outcome, tool="pay.payout")
         assert (res.decision, res.fused_score, asked(res)) == (ASK, LINE, [("tool", None)])
     assert asked(send(eng, args, tool="pay.payout")) == []
+
+
+def test_a_tool_is_learned_once_and_for_all(monkeypatch: pytest.MonkeyPatch) -> None:
+    """However many others the agent uses more often: the list of its tools has room for so many."""
+    monkeypatch.setattr(first_time, "NAMES_MAX", 5)
+    eng = handyman()
+    for tool in ("pay.payout", "pay.recall", "pay.freeze"):
+        assert asked(send(eng, {}, Outcome.APPROVED, tool=tool)) == [("tool", None)]
+        assert asked(send(eng, {}, tool=tool)) == []
+    assert asked(send(eng, {}, tool="pay.payout")) == []
 
 
 def test_a_held_first_use_of_a_tool_counts_among_the_agents_tools() -> None:
@@ -356,15 +434,18 @@ def test_it_never_makes_a_block() -> None:
 
 
 def test_vital_signs_are_no_reason_to_hold_a_call_for() -> None:
-    """They are reported next to the question: the same payment sent over and over."""
+    """They are reported next to the question: the same payment sent over and over. Nor do they
+    make its amount a reason, which by itself would stop nothing."""
     held = []
     for enabled in (ALL_DETECTORS, KNOWN_DETECTORS):
         eng, s = known(EACH, enabled=enabled), Session()
-        res = [send(eng, payment(memo="x"), s=s) for _ in range(12)][-1]
-        loud = any(p.detector == "vital" and p.score >= 0.95 for p in res.per_detector)
-        assert loud is ("vital" in enabled)
+        s.observe(FIND, {"query": "open bills"})
+        res = [send(eng, payment(amount=120, memo="x"), s=s) for _ in range(4)][-1]
+        score = {p.detector: p.score for p in res.per_detector if p.field in ("amount", "__loop__")}
+        assert 0.0 < score["magnitude"] < LINE and score.get("vital", 1.0) >= 0.95
+        assert ("vital" in score) is ("vital" in enabled)
         held.append(hold_keys(eng))
-    assert held[0] == held[1] != []
+    assert held == [[f"{PAY}|novelty|memo|asks:argument"]] * 2
 
 
 def test_the_maturity_is_that_of_what_decided() -> None:
@@ -389,6 +470,17 @@ def test_an_unusual_amount_is_not_taught_by_an_accepted_argument() -> None:
     for day in range(1, 5):
         send(eng, payment(payee=STRANGER), day=day)
     assert send(eng, payment(amount=900_000, payee=STRANGER), day=5).decision is Decision.BLOCK
+
+
+def test_a_question_takes_the_place_of_no_other_reason() -> None:
+    """A payment stopped for its amount and its account together, neither enough by itself, with a
+    new argument in it. If only the argument had to recur, three such payments on three days would
+    teach the amount and the account."""
+    eng = known(EACH, 47)
+    res = send(eng, payment(amount=120, to=STRANGER, note="x"))
+    assert res.decision is Decision.BLOCK
+    assert [r.asks for r in res.reasons] == [None, None, "argument"]
+    assert hold_keys(eng) == [f"{PAY}|magnitude|amount|6", f"{PAY}|novelty|note|asks:argument"]
 
 
 # -- while the agent is new, and across a restart --------------------------------------------------
@@ -421,6 +513,19 @@ def test_off_it_leaves_no_record() -> None:
 
 
 # -- the record ------------------------------------------------------------------------------------
+
+
+def test_a_call_counts_for_the_best_it_brings() -> None:
+    """In whatever order its names come: a new one makes it a call that brought one, the second
+    use of one takes an earlier such call back."""
+    for names in (["new", "often"], ["often", "new"]):
+        rec = NameCounts(5, 1, {"often": 4})
+        rec.push(names)
+        assert (rec.n, rec.once) == (6, 2)
+    for names in (["once", "often"], ["often", "once"]):
+        rec = NameCounts(5, 1, {"once": 1, "often": 4})
+        rec.push(names)
+        assert (rec.n, rec.once) == (6, 0)
 
 
 def test_the_names_kept_are_bounded() -> None:

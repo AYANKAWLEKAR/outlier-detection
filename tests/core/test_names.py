@@ -19,6 +19,9 @@ PLAIN = (
     "address_line1",
     "$top",
     "sha256",
+    "file_contents",  # words, though a short one, "_" and eight letters is how an id looks
+    "range.start_timestamp",
+    "stripe.create_customer",
 )
 
 
@@ -31,6 +34,7 @@ def test_a_name_that_reads_like_one_stays(name: str) -> None:
     ("name", "text"),
     [
         ("split.acct_9Zz8Yy7Xx6Ww5Vv4", "split.*"),  # an id
+        ("split.cus_NffrFeUfNVaHib", "split.*"),  # one without a digit
         ("metadata.order 4711", "metadata.*"),
         ("metadata.4917612345678", "metadata.*"),  # a phone number
         ("metadata.INV-20261228[].sum", "metadata.*.sum"),

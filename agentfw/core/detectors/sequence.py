@@ -21,7 +21,8 @@ found before the other, and both rules would stop the first call of every new se
 plain which comes first: X stays one when it had run before the session's first Y in at least
 ``prereq_rate`` of ``_FIRST_MIN`` or more sessions (``ActionEnvelope.executed.used``; the record's
 ``first``). An agent that does many tasks in one session shows nowhere else that it approves before
-it pays.
+it pays. And where those sessions show that Y's first call comes without X, X is not asked of a
+session's first Y, only of later ones.
 With ``lenient_reads`` a tool declared a read may be called in any order: (a) and (b) then score
 at most just above ``fusion_bonus_gate``, the evidence says ``supports: "velocity"``, the engine
 counts the score only together with a burst of calls (``rule_block.backed_up``), and
@@ -434,10 +435,25 @@ class SequenceDetector:
         no |= done
         return False
 
-    def _comes_first(self, rec: PrereqRecord, step: str) -> bool:
-        """Had ``step`` nearly always run before a session's first call of ``rec``'s tool?"""
+    def _comes_first(self, rec: PrereqRecord, step: str) -> bool | None:
+        """Had ``step`` nearly always run before a session's first call of ``rec``'s tool? ``None``:
+        too few sessions to tell."""
         n = rec.first_n
-        return n >= _FIRST_MIN and rec.first.get(step, 0) / n >= self._cfg.prereq_rate
+        return None if n < _FIRST_MIN else rec.first.get(step, 0) / n >= self._cfg.prereq_rate
+
+    def _required(self, e: ActionEnvelope, rec: PrereqRecord, missing: list[str]) -> list[str]:
+        """Those of the missing steps that really come before the call (``seq_prereq_acyclic``)."""
+        used = None if e.executed is None else e.executed.used
+        begins = used is not None and e.tool_id not in used  # the session's first call of the tool
+        no = set[str]()
+        out = []
+        for x in missing:
+            first = self._comes_first(rec, x)
+            if first is False and begins:
+                continue
+            if first or not self._needs(e.agent_id, x, e.tool_id, no):
+                out.append(x)
+        return out
 
     def _s_prereq(self, e: ActionEnvelope, off: Off = _NONE_OFF) -> tuple[float, dict[str, object]]:
         rec = self._store.get(key_prereq(e.agent_id, e.tool_id))
@@ -445,12 +461,7 @@ class SequenceDetector:
             return 0.0, {"prereq_missing": None, "n_prereq": 0}
         missing = sorted(self._mined(rec) - set(e.prior_tools))
         if missing and self._cfg.seq_prereq_acyclic:
-            no = set[str]()
-            missing = [
-                x
-                for x in missing
-                if self._comes_first(rec, x) or not self._needs(e.agent_id, x, e.tool_id, no)
-            ]
+            missing = self._required(e, rec, missing)
         if off:
             missing = [x for x in missing if (e.tool_id, "prereq", x) not in off]
         if not missing:

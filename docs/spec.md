@@ -991,7 +991,7 @@ Status: **optional. The default engine's scores, thresholds and decisions are un
 
 **`strict_rules`.** An `ALLOWED` call that breaks a rule of A4.1, or that is asked about because it names nothing looked up (A5.5), is held, however often its pattern has recurred, also while the agent warms up (step 3) and when the call has no score of its own (step 2). Step 5 applies with two differences: `hold_nov_count` does nothing; and without `hold_from_start` the calibrator takes the call's score during the warm-up, at most `cal_warm_ceiling`, and the recurrence table nothing. The table gets the top pattern only. An approved call is learned as before (A2.5). The switch needs `learn_flagged = "hold"`, a `gate_flow_rate` in (0, 1], and `gate_flow_rate` and `prereq_rate` of at least θ − δ (θ: `cal_fixed`, or 1 without it): a break scores how often its rule is kept, and below that line it would run without a question and never be learned. It does not need `rule_block`.
 
-**Names in a pattern key.** The name of an argument can be data (`metadata.<order number>`, an address). Of a name longer than 80 characters, and of a part of a name that is an id, has more than three digits or more than 40 characters, or has others than letters, digits, `_`, `$` and `-`, the key and the printed reason show `*` (or a cut), and the key a hash of the whole name. This holds for every configuration with `learn_flagged = "hold"`; a name as tools usually have them stays as it is.
+**Names in a pattern key.** The name of an argument can be data (`metadata.<order number>`, an address). Of a name longer than 80 characters, and of a part of a name that is an id, has more than three digits or more than 40 characters, or has others than letters, digits, `_`, `$` and `-`, the key and the printed reason show `*` (or a cut), and the key a hash of the whole name. Lower-case words joined by `_` (`file_contents`) are no id, though they can have the form of one. This holds for every configuration with `learn_flagged = "hold"`; a name as tools usually have them stays as it is.
 
 What a switch needs is checked at start-up; anything else is refused. A switch that works through a detector is refused without it (`strict_rules` and `ask_while_learning`: sequence; `ask_first_time`: novelty), and one that asks a person without an approval band (`ask_first_time`, `ask_while_learning` and `lenient_reads` need δ > 0). When a switch goes by the declared kinds (A5.6) and no tool declares one, the engine says so in its log.
 
@@ -1027,15 +1027,16 @@ In a session whose read index has dropped or refused a value, or was loaded from
 | `tool` | uses a tool it never used | `(1 − once / n) · min(1, n / novelty_full_n)`; `n`: the agent's learned calls, `once`: those that brought a new tool, less those that used one for the second time |
 | `argument` | gives the tool an argument it never gave it | the same over the tool's learned calls and argument names |
 | `text` | sends a text that is no number where numbers come (a NUMERIC path), for the first time | as `argument` |
+| `plain` | sends a text of fewer than 40 characters that is no id, address or link, for the first time in an argument that is not NUMERIC, once it learned `type_min_obs` values (its type is known) | as `argument` |
 | `long` | sends a text of 40 characters or more in an argument that only had shorter ones | as `argument` |
 | `more` | gives more than 16 new arguments, or texts of a new kind, in one call: how many beyond the 16 | as `argument` |
 | `lookup`, with `strict_rules` only | makes a write that names no id that was looked up (A5.2), in any argument, although at least `gate_flow_rate` of the tool's learned calls (at least `flow_min_obs`) did | that share |
 
-- The score is at most θ − δ, so it asks and never blocks. It takes no part in the sum of §6.7: the fused score is at least this score, and never more because of it.
-- Each new argument is a question, so a reason and a pattern, of its own. An argument that is null was not given. A call with many new names counts once in `once`.
+- The score is at most θ − δ, so it asks and never blocks. It takes no part in the sum of §6.7: the fused score is at least this score, and never more because of it. Where the others alone would get the call flagged, its reason comes after theirs, and it is the top hit (A2.2, `hold_each_reason`) only where they would not: an accepted argument would else teach the amount and the account that stopped the call with it.
+- Each new argument is a question, so a reason and a pattern, of its own. An argument that is null, or a list of nothing but nulls, was not given. A call with many new names counts once in `once`.
 - `answer` (A5.2) and `records` (A5.6) are questions too, but not about a first time: their pattern is established as any other.
-- "First" is literal: what was learned once is not asked about again. A held first time is established (A2.1 step 4) after `hold_min_sessions` sessions on `hold_min_days` days, whatever its share of a day's sessions. The value part of its pattern key is `asks:<kind>`.
-- At most 256 names are kept per record. Then the least used one goes.
+- "First" is literal: a tool or an argument that was learned once is not asked about again. A held first time is established (A2.1 step 4) after `hold_min_sessions` sessions on `hold_min_days` days, whatever its share of a day's sessions. The value part of its pattern key is `asks:<kind>`.
+- At most 256 names are kept per record. Then the least used one goes; an argument that went is new again, a tool is known by its own record.
 
 The switch needs `hold_from_start`.
 
@@ -1055,7 +1056,7 @@ The switch needs `hold_from_start`.
 
 The switch needs `cal_fixed`. Every other new value (a category, a folder, a host, an id of a new kind), the size of the read and its rate are judged as before. `accept_order` has nothing to end on such a tool.
 
-**`seq_prereq_acyclic`.** A mined prerequisite X of Y that itself needs Y first, directly or through other mined prerequisites, is no prerequisite of Y. In a long session two alternating tools each precede the other, and both rules would stop the first call of every new session. X stays one when it is plain which of the two comes first: it had run before the first Y of the session in at least `prereq_rate` of the sessions with a Y, of which there are at least 10. An agent that does many tasks in one session shows nowhere else that it approves before it pays. A declared read under `lenient_reads` needs nothing first, so it stays a prerequisite.
+**`seq_prereq_acyclic`.** A mined prerequisite X of Y that itself needs Y first, directly or through other mined prerequisites, is no prerequisite of Y. In a long session two alternating tools each precede the other, and both rules would stop the first call of every new session. X stays one when it is plain which of the two comes first: it had run before the first Y of the session in at least `prereq_rate` of the sessions with a Y, of which there are at least 10. An agent that does many tasks in one session shows nowhere else that it approves before it pays. Where as many sessions show the opposite, X is not asked of a session's first Y, only of later ones: a declared read needs nothing first under `lenient_reads`, so it stays a prerequisite of what follows it in a round, and a session can begin with what follows.
 
 ### A5.7 Amends §7 State store design
 
@@ -1081,3 +1082,13 @@ The sizes are estimates for a packed store, not measurements.
 | `strict` | the same, and `seq_read_index`, `rule_block` and `strict_rules` on |
 
 Both read the kinds the tools declare. A server that declares a write a read weakens both.
+
+### A5.9 Amends §6.1 Normalize: addresses, and texts of any length
+
+In every configuration, the default engine included:
+
+- **Addresses.** A text that is nothing but mail addresses gives the domain of each, also when they are written as in the header of a mail: with a name (`AP <ap@acme.example>`), a comment, blanks or quotes around them (`"ap"@acme.example`), or several in one text. Before, most of what stood beside an address took its domain away, and a stranger's address passed. A text that says anything else still gives none, also when it mentions an address, unless it reads as one address on the whole, as before (`x,ap@acme.example`); where only addresses are usual such a text is asked about with `ask_first_time` on (A5.5, `plain`). Blanks around a URL no longer hide its host.
+- **Length.** No text pattern may take a time that grows faster than the text. Two did, with the square of it: 8,000 characters took 0.2 s, and every call and every answer goes through them.
+- **Broken characters.** A text with half a surrogate pair, which JSON cannot carry but a caller of the library can pass, is learned like any other; a dump spells it out (`\ud800`). Before, one such text made every later dump fail.
+
+No derived value, score or decision of the recorded data changes.

@@ -150,6 +150,17 @@ def test_any_other_new_value_stops_a_read(new: Args) -> None:
     assert reader(FREE).score(Session().env(READ, known | new)).decision is Decision.BLOCK
 
 
+def test_a_new_way_of_reading_stops_a_read_however_many_it_knows() -> None:
+    """Twelve views are no twelve records."""
+    eng = Engine(FREE, hints=KINDS)
+    for i in range(300):
+        args: Args = {"charge": charge(i % 30), "view": f"view {i % 12}"}
+        step(eng, Session(), READ, args, None, YES)
+    for view, decision in (("view 7", Decision.ALLOW), ("raw", Decision.BLOCK)):
+        res = eng.score(Session().env(READ, {"charge": charge(1), "view": view}))
+        assert res.decision is decision
+
+
 @pytest.mark.parametrize(("record", "fused"), [(1, 0.8), (500, 0.95)])
 def test_a_new_record_is_a_second_reason(
     record: int, fused: float, monkeypatch: pytest.MonkeyPatch
@@ -257,6 +268,12 @@ def test_three_times_the_most_of_a_recent_day_is_enough(base: EngineConfig) -> N
     assert asked(read_on(eng, 10, [*range(20), 1000, 1005])) == [False] * 22
 
 
+def test_one_day_before_says_nothing_about_what_is_usual() -> None:
+    eng = reader(BRISK, of=10)
+    assert asked(read_on(eng, 1, range(1000, 1040), YES)) == [False] * 40
+    assert asked(read_on(eng, 2, range(2000, 2121), YES)) == [False] * 120 + [True]
+
+
 def test_the_first_days_know_no_usual_number() -> None:
     eng = reader(BRISK)
     for day in (1, 2):  # with the thirty of day 0 there are two days to compare with from here on
@@ -268,6 +285,7 @@ def test_the_limit_follows_what_was_learned() -> None:
     """A person who lets the agent go on raises it, and so does a day with three times as many."""
     eng = regular(days=10)
     assert asked(read_on(eng, 10, range(1000, 1012), YES)) == [False] * 6 + [True] * 6
+    assert asked(read_on(eng, 10, [*range(20), 1011])) == [False] * 21  # not new, not counted
     assert asked(read_on(eng, 11, range(1100, 1137), RAN)) == [False] * 36 + [True]
     assert asked(read_on(eng, 11, range(1200, 1210), RAN)) == [True] * 10  # let through, held
     assert asked(read_on(eng, 12, range(1300, 1409), RAN)) == [False] * 108 + [True]

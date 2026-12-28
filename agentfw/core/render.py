@@ -35,6 +35,7 @@ _ASKS: dict[Ask, str] = {
     "argument": "argument {field} is not yet known for this tool",
     "more": "{n} further arguments are not yet known",
     "text": "text in {field}, where numbers are usual",
+    "plain": "the first text in {field} that is no id, address or link",
     "long": "a long text in {field}, so far always short",
     "lookup": "names nothing that was looked up earlier in this session",
     "records": "{n} new values of {field} today, far more than on any recent day",

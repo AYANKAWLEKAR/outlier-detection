@@ -272,7 +272,7 @@ class TypeInference:
                 continue
             if rec is None:
                 rec = TypeRecord(
-                    seed=xxhash.xxh64_intdigest(key.encode()),
+                    seed=xxhash.xxh64_intdigest(key.encode("utf-8", "surrogatepass")),
                     window=deque(maxlen=self._cfg.type_sticky_window),
                     reservoir_size=self._cfg.reservoir_size,
                 )

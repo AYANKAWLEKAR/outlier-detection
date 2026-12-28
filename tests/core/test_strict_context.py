@@ -31,7 +31,7 @@ from agentfw.core.render import render_reason
 from agentfw.core.state import key_prereq
 from tests.core.test_rule_block import HINTS, charge, warm
 from tests.core.test_sequence_read import AGENT, READ, WRITE, Args, Session
-from tests.core.test_strict_rules import HOLD, ON, cfg_of
+from tests.core.test_strict_rules import HOLD, ON, cfg_of, on_day
 
 LIST: Final = "gh.list_pull_requests"
 FAILED: Final = ResponseMeta(error=True)
@@ -162,6 +162,7 @@ def test_the_write_after_a_bulk_read_is_stopped_every_time(cfg: EngineConfig, ag
     first, *more = (step(eng, s, WRITE, write, None, Outcome.BLOCKED) for _ in range(4))
     assert first.decision is Decision.BLOCK
     assert [r.decision in FLAGGED for r in more] == [again] * 3
+    assert not any(map(asked, more))  # without a fixed threshold there is no line to ask at
 
 
 def test_an_approved_call_moves_on() -> None:
@@ -267,6 +268,32 @@ def test_a_refused_call_does_not_hide_the_answer_before_it() -> None:
         if refused:
             s.tr.observe(s.env(ROWS, {"page": 1}, None), Outcome.BLOCKED)
         assert eng.score(s.env(ROWS, {"page": 1}, None)).decision is expected
+
+
+def test_an_answer_that_came_after_a_refused_call_is_judged_in_full() -> None:
+    """What was refused before it has not been stopped by it."""
+    eng, s = pager(profile_config("strict")), after_answers(22, 22, 22)
+    s.tr.observe(s.env("crm.other", {}, None), Outcome.BLOCKED)
+    s.tr.observe(s.env(ROWS, {"page": 1}, ResponseMeta(item_count=90_000)))
+    res = eng.score(s.env(ROWS, {"page": 1}, None))
+    assert (res.decision, asked(res)) == (Decision.BLOCK, [])
+
+
+def test_large_answers_become_ordinary_in_a_share_of_the_days_sessions() -> None:
+    """Three sessions on three days would be all that an attacker needs."""
+    learned = []
+    for large in (1, 12):
+        eng = pager(profile_config("strict"))
+        for day in range(1, 5):
+            for i in range(20 + large):
+                s = after_answers(22, 22, 22, 22 if i < 20 else 90_000)
+                if i >= 20:
+                    s.tr.observe(s.env(ROWS, {"page": 1}, None), Outcome.BLOCKED)
+                e = on_day(s.env(ROWS, {"page": 1}, ResponseMeta(item_count=22)), day)
+                assert asked(eng.score(e)) == (["answer"] if i >= 20 else [])
+                eng.update(e, Outcome.ALLOWED)
+        learned.append(eng.hold_stats()["learned_established"])
+    assert learned[0] == 0 < learned[1]
 
 
 def test_the_question_says_how_large_the_answer_was() -> None:

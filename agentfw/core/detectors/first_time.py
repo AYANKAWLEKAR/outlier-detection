@@ -1,12 +1,13 @@
 """What an agent does for the first time (``ask_first_time``, opt-in;
 ``docs/decisions/020-opt-in-profiles.md``): it uses a tool, gives a tool an argument by a name it
-never used, or sends a kind of text an argument never had: words where a number belongs, a long one
-where only short ones came.
+never used, or sends a kind of text an argument never had: words where a number belongs or where
+only ids, addresses and links came, a long one where only short ones did.
 
 The other detectors judge a field by its own history, and a field without one by nothing. So a
 payment to an account named in another field, an amount written ``"90_000"``, a list sent as JSON
 text and the first call of a tool all pass them. A long text is kept only by its length, so an
-amount or an account padded with blanks passes them too.
+amount or an account padded with blanks passes them too, and an address in a form that is not read
+as one (``AP ap@acme.example``) has no domain to judge.
 
 The score is the novelty detector's for an unseen value: ``(1 - once / n) * min(1, n /
 novelty_full_n)``, over the agent's ``n`` learned calls for a tool and the tool's for an argument;
@@ -14,13 +15,13 @@ novelty_full_n)``, over the agent's ``n`` learned calls for a tool and the tool'
 So an agent that often tries new tools, or a tool whose argument names are data
 (``metadata.<order number>``), is asked about ever less, and one call with a hundred new names
 counts as one. "First" is meant literally: a tool or argument that was learned once is not asked
-about again.
+about again (of a tool's arguments the ``NAMES_MAX`` used most are remembered).
 
 It only asks (evidence ``asks``): the score ends at the line for an approval, and ``fusion.fuse``
 neither adds it to another score nor another to it. Every new argument has a score, so a reason, of
 its own, up to ``ASKED_MAX``; the others are counted in one more.
 
-Evidence: ``asks`` (``tool``, ``argument``, ``text``, ``long``, ``more``), ``n_total``,
+Evidence: ``asks`` (``tool``, ``argument``, ``text``, ``plain``, ``long``, ``more``), ``n_total``,
 ``p_unseen`` (``once / n``), for ``more`` how many in ``observed``. ``score`` is pure; ``update`` is
 for learned calls. The engine reports a call that is held back under a new pattern to
 ``count_held``: a first time as well, though its name stays unknown.
@@ -28,7 +29,7 @@ for learned calls. The engine reports a call that is held back under a new patte
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Container, Iterable, Iterator
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
 from typing import Any, ClassVar, Self
@@ -37,7 +38,7 @@ from agentfw.core.config import EngineConfig
 from agentfw.core.detectors.novelty import NAME
 from agentfw.core.envelope import ActionEnvelope, Ask, DetectorScore, FieldType
 from agentfw.core.fusion import ask_line
-from agentfw.core.patterns import try_number
+from agentfw.core.patterns import is_id_like, try_number, url_host
 from agentfw.core.schema_infer import TypeView
 from agentfw.core.state import StateStore, key_args, register_record
 
@@ -47,8 +48,10 @@ NAMES_MAX = 256  # names kept per record
 ASKED_MAX = 16  # new arguments named one by one; the others of the call are counted
 _TOOLS = ""  # stands where a tool's id does in the key of the agent's own record, of its tools
 _TEXT = ".__text__"  # after the name of a number field: the texts that came in it
+_PLAIN = ".__plain__"  # after that of another: those that are no id, address or link
 _LONG = ".__strlen__"  # after the name of an argument: its long texts (``normalize.flatten``)
-_OF_TOOL = frozenset[object]({"argument", "text", "long", "more"})  # counted in the tool's record
+# counted in the tool's record
+_OF_TOOL = frozenset[object]({"argument", "text", "plain", "long", "more"})
 
 
 @register_record
@@ -90,21 +93,42 @@ def argument_names(e: ActionEnvelope) -> list[str]:
     names = dict.fromkeys(p for p, vs in e.flat_args.items() if any(v is not None for v in vs))
     for path in e.derived:
         base, _, what = path.rpartition(".")
-        names[base + "[]" if what == "__len__" else base] = None
+        if what != "__len__":
+            names[base] = None
+        elif f"{base}[]" not in e.flat_args:  # else it is there, or is a list of nulls
+            names[f"{base}[]"] = None
     return list(names)
 
 
-def _names(e: ActionEnvelope, types: TypeView) -> Iterator[tuple[str, Ask, str]]:
-    """(name in the record, kind, argument), what the kinds of text are kept under included."""
+def _is_text(v: object) -> bool:
+    return isinstance(v, str) and try_number(v) is None
+
+
+def _is_plain(v: object) -> bool:
+    return isinstance(v, str) and v != "" and not is_id_like(v) and url_host(v) is None
+
+
+def _names(
+    e: ActionEnvelope, types: TypeView, known: Container[str] = ()
+) -> Iterator[tuple[str, Ask | None, str]]:
+    """(name in the record, kind, argument) of what the call uses and is not in ``known``, what the
+    kinds of text are kept under included. Without a kind it is counted, not asked about: too few
+    short values came to say what is usual."""
     for path in argument_names(e):
-        yield path, "argument", path
+        if path not in known:
+            yield path, "argument", path
     for path, values in e.flat_args.items():
-        if types(path) is FieldType.NUMERIC and any(
-            isinstance(v, str) and try_number(v) is None for v in values
-        ):
-            yield path + _TEXT, "text", path
+        kind: Ask | None
+        if (ft := types(path)) is FieldType.NUMERIC:
+            name, kind, is_kind = path + _TEXT, "text", _is_text
+        else:
+            name, kind, is_kind = path + _PLAIN, "plain", _is_plain
+            if ft is FieldType.UNKNOWN:
+                kind = None
+        if name not in known and any(map(is_kind, values)):
+            yield name, kind, path
     for path in e.derived:
-        if path.endswith(_LONG):
+        if path.endswith(_LONG) and path not in known:
             yield path, "long", path.removesuffix(_LONG)
 
 
@@ -130,13 +154,13 @@ class FirstTime:
         tools, args = self._counts(e.agent_id, _TOOLS), self._counts(e.agent_id, e.tool_id)
         if tools is None:
             return []
-        if e.tool_id not in tools.seen or args is None:
+        if args is None:
             return self._ask(tools, [(None, "tool")])
         new = sorted(
             (path, kind)
-            for name, kind, path in _names(e, types)
+            for _, kind, path in _names(e, types, args.seen)
             # of a new argument it goes without saying what texts it never had
-            if name not in args.seen and (kind == "argument" or path in args.seen)
+            if kind == "argument" or (kind is not None and path in args.seen)
         )
         out = self._ask(args, new[:ASKED_MAX])
         if out and (more := len(new) - ASKED_MAX) > 0:

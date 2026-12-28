@@ -37,6 +37,14 @@ def test_id_prefix_and_url_host() -> None:
     assert d["u.__host__"] == ("files.example.com",)
 
 
+def test_every_address_of_a_text_has_its_domain() -> None:
+    _, d = flatten({"to": ["Bob <bob@acme.example>", "ann@b.example, eve@c.example "]})
+    assert d["to[].__domain__"] == ("acme.example", "b.example", "c.example")
+    long = "Accounts Payable Department <ap@acme.example>"
+    flat, d = flatten({"to": long})
+    assert flat == {} and d == {"to.__strlen__": (len(long),), "to.__domain__": ("acme.example",)}
+
+
 def test_domain_case_and_idn_normalized() -> None:
     _, d = flatten({"to": "Bob@ACME.example", "cc": "a@BÜCHER.example"})
     assert d["to.__domain__"] == ("acme.example",)
@@ -65,13 +73,17 @@ def test_messy_args_do_not_crash() -> None:
     assert flat["none"] == (None,) and flat["flag"] == (True,)
 
 
-def test_values_json_cannot_carry_normalize_and_observe() -> None:
-    """Huge ints and lone surrogates reach the call fingerprint and the ring without raising."""
+def test_values_json_cannot_carry_normalize_and_observe(tmp_path: Path) -> None:
+    """Huge ints and lone surrogates reach the call fingerprint and the ring without raising, and
+    the session can still be saved."""
     t = SessionTracker()
-    for i, args in enumerate([{"n": 10**5000}, {"s": "x\ud800y"}, {"k\udc00": -(2**70)}]):
+    odd = [{"n": 10**5000}, {"s": "x\ud800y"}, {"k\udc00": -(2**70)}, {"to": "\ud800@acme.example"}]
+    for i, args in enumerate(odd):
         e = make_env(make_raw(seq_no=i, args=args), t)
         t.observe(e)
         assert e.call_fp != 0 and t.recent("s1")[-1].call_fp == e.call_fp
+    t.dump(tmp_path / "t.jsonl")
+    assert SessionTracker.load(tmp_path / "t.jsonl").recent("s1") == t.recent("s1")
 
 
 def test_tracker_is_causal_and_bounded() -> None:

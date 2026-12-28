@@ -27,6 +27,7 @@ __all__ = [
     "DictStore",
     "Record",
     "StateStore",
+    "json_line",
     "key_args",
     "key_cal",
     "key_flow",
@@ -51,6 +52,25 @@ __all__ = [
 ]
 
 _OPTS = orjson.OPT_SORT_KEYS
+
+
+def _spelled(v: object) -> object:
+    if isinstance(v, str):
+        return v.encode("utf-8", "backslashreplace").decode()
+    if isinstance(v, dict):
+        return {_spelled(k): _spelled(x) for k, x in v.items()}
+    if isinstance(v, list | tuple):
+        return [_spelled(x) for x in v]
+    return v
+
+
+def json_line(row: object) -> bytes:
+    """One line of a dump. Half a surrogate pair, which JSON cannot carry but a caller of the
+    library can pass, is spelled out (``\\ud800``): it keeps nothing else from being saved."""
+    try:
+        return orjson.dumps(row, option=_OPTS)
+    except orjson.JSONEncodeError:
+        return orjson.dumps(_spelled(row), option=_OPTS)
 
 
 class Record(Protocol):
@@ -106,11 +126,11 @@ class DictStore:
         return iter(list(self._d.items()))
 
     def nbytes(self) -> int:
-        return sum(len(orjson.dumps(r.to_dict(), option=_OPTS)) for r in self._d.values())
+        return sum(len(json_line(r.to_dict())) for r in self._d.values())
 
     def dump(self, path: Path) -> None:
         lines = [
-            orjson.dumps({"key": k, "kind": r.KIND, "data": r.to_dict()}, option=_OPTS)
+            json_line({"key": k, "kind": r.KIND, "data": r.to_dict()})
             for k, r in sorted(self._d.items())
         ]
         Path(path).write_bytes(b"".join(line + b"\n" for line in lines))

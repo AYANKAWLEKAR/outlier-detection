@@ -18,6 +18,7 @@ __all__ = ["MAX_SHOWN", "record_name", "shown"]
 
 MAX_SHOWN = 80
 _WORD = re.compile(r"([A-Za-z0-9_$-]{1,40})(\[\])*")
+_WORDS = re.compile(r"[a-z]+(_[a-z]+)*")  # ``file_contents``: the form of an id, and no id
 _DIGITS = 3  # ``sha256`` and ``line1`` are names; more digits are a number that belongs to someone
 
 
@@ -26,6 +27,8 @@ def _plain(part: str) -> bool:
     if m is None:
         return False
     word: str = m[1]
+    if _WORDS.fullmatch(word):
+        return True
     return not is_id_like(word) and sum(c.isdigit() for c in word) <= _DIGITS
 
 

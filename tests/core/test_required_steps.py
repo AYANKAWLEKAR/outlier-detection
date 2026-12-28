@@ -103,6 +103,44 @@ def test_many_tasks_in_a_session_do_not_hide_what_comes_first(tasks: int) -> Non
     assert missing_first(eng, LOOK) is None
 
 
+@pytest.mark.parametrize("tasks", [2, 10, 20, 40])
+def test_a_session_can_begin_a_round_that_has_a_read_in_it(tasks: int) -> None:
+    """From the second task on an approval has the last task's look and payment behind it. The look
+    itself needs nothing first (``lenient_reads``), so it is not the round that shows it: that no
+    session's first approval has them does."""
+    kinds = {LOOK: ToolHint("read"), APPROVE: ToolHint("write"), PAY: ToolHint("write")}
+    eng = taught(ON.replace(lenient_reads=True), *[(APPROVE, LOOK, PAY) * tasks] * 40, hints=kinds)
+    assert missing_first(eng, APPROVE) is None
+    s = Session()
+    step(eng, s, LOOK, {}, ResponseMeta(), Outcome.APPROVED)
+    assert part(eng.score(s.env(PAY, {})), "prereq_missing") == APPROVE  # not to be left out
+
+
+def test_only_the_first_use_in_a_session_goes_by_the_first_uses() -> None:
+    """Most sessions begin with a merge that nothing was read for. Later merges have a read behind
+    them, and one without it is stopped as before."""
+    eng = taught(ON.replace(lenient_reads=True), *[(WRITE, *(READ, WRITE) * 20)] * 12, hints=KINDS)
+    s = Session()
+    assert part(eng.score(s.env(WRITE, {})), "prereq_missing") is None
+    for tool in (WRITE, *("x.a", "x.b", "x.c", "x.d")):
+        step(eng, s, tool, {}, ResponseMeta(), Outcome.DENIED)
+    assert part(eng.score(s.env(WRITE, {})), "prereq_missing") is None  # none has run yet
+    for tool in (WRITE, *("x.a", "x.b", "x.c", "x.d")):
+        step(eng, s, tool, {}, ResponseMeta(), Outcome.APPROVED)
+    assert part(eng.score(s.env(WRITE, {})), "prereq_missing") == READ
+
+
+def test_a_call_that_may_not_be_the_first_is_stopped_as_before() -> None:
+    """What the session ran before is not known: it was continued from an older dump, or somebody
+    built the call by hand."""
+    eng = taught(ON.replace(lenient_reads=True), *[(WRITE, *(READ, WRITE) * 20)] * 12, hints=KINDS)
+    e = Session().env(WRITE, {})
+    assert e.executed is not None
+    for executed in (dataclasses.replace(e.executed, used=None), None):
+        res = eng.score(dataclasses.replace(e, executed=executed))
+        assert part(res, "prereq_missing") == READ
+
+
 def test_it_takes_ten_sessions_to_show() -> None:
     """Fewer can begin the same way by chance."""
     for n, first in ((9, None), (10, APPROVE)):

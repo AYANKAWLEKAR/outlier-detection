@@ -70,7 +70,7 @@ RuleBlock = Literal["read", "lookup"]
 #: long text where only short ones came, a write that names nothing that was looked up.
 #: ``EngineConfig.lenient_reads``: more new records in a day than on any recent one.
 #: ``EngineConfig.strict_rules``: an unusually large answer that stopped a call before this one.
-Ask = Literal["tool", "argument", "more", "text", "long", "lookup", "records", "answer"]
+Ask = Literal["tool", "argument", "more", "text", "plain", "long", "lookup", "records", "answer"]
 
 
 class FieldType(StrEnum):

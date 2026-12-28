@@ -1,5 +1,8 @@
 """String pattern helpers: id-likeness, prefixes, email domains, URL hosts, numeric parsing.
 
+They see texts of any length from agents and tools, and every call waits for them: none may take a
+time that grows faster than the text.
+
 Also ``MAX_DEPTH``, shared by ``normalize`` and ``read_index``: this file is covered by the
 recalibration guard (``bench.calibrated``), so changing the limit fails that test.
 """
@@ -9,16 +12,34 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 
-__all__ = ["MAX_DEPTH", "email_domain", "id_prefix", "is_id_like", "try_number", "url_host"]
+__all__ = [
+    "MAX_DEPTH",
+    "address_domains",
+    "email_domain",
+    "id_prefix",
+    "is_id_like",
+    "try_number",
+    "url_host",
+]
 
 MAX_DEPTH = 16  # container nesting that ``flatten`` and ``value_hashes`` walk
 
 _PREFIXED = re.compile(r"^[A-Za-z]{1,6}_[A-Za-z0-9]{8,}$")
 _UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
-_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+# one @, no blank, a dot inside what follows; the first such dot, so that there is one way to match
+_EMAIL = re.compile(r"^[^@\s]+@[^@\s][^@\s.]*\.[^@\s]+$")
 _SFID = re.compile(r"^[0-9a-zA-Z]{15}([0-9a-zA-Z]{3})?$")
 _TICKET = re.compile(r"^([A-Z]{1,4}-)\d{6,}$")
-_NUMERIC = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
+_NUMERIC = re.compile(r"^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$")
+# what a list of addresses is made of: a quoted name or mailbox, a comment, <address>, separators,
+# other text; last, a quote or bracket that does not close
+_PARTS = re.compile(
+    r'"(?:[^"\\]++|\\.)*+"(?:@[^\s"(<,;]++)?|\([^()]*+\)|<[^<>]*+>|[,;]+|[^"(<,;]+|["(<]', re.DOTALL
+)
+_BOX = re.compile(r'"(?:[^"\\]++|\\.)*+"(?=@)', re.DOTALL)  # a mailbox in quotes
+_MARKS = re.compile(r'["(<,;]')  # of all but plain text
+_OPEN = frozenset('"(<')
+_MAX_HOST = 253  # characters of a host name
 
 
 def _is_sfid(s: str) -> bool:
@@ -47,6 +68,8 @@ def id_prefix(s: str) -> str | None:
 
 def _idna(host: str) -> str:
     host = host.lower()
+    if host.isascii() or len(host) > _MAX_HOST:
+        return host
     try:
         return host.encode("idna").decode("ascii")
     except UnicodeError:
@@ -56,10 +79,63 @@ def _idna(host: str) -> str:
 def email_domain(s: str) -> str | None:
     if not _EMAIL.match(s):
         return None
-    return _idna(s.rsplit("@", 1)[1])
+    return _idna(s.rsplit("@", 1)[1].rstrip())
+
+
+def _domain(s: str) -> str | None:
+    """That of one address, whose mailbox may be in quotes and then say anything."""
+    if (m := _BOX.match(s)) is not None:
+        s = "x" + s[m.end() :]
+    return email_domain(s)
+
+
+def _listed(s: str) -> list[str]:
+    out: list[str] = []
+    named: list[str] = []  # in the present entry: the domains of the addresses in <>,
+    bare: list[str] = []  # of those without,
+    words = False  # anything else
+    for m in _PARTS.finditer(s + ","):
+        part = m[0]
+        if part[0] in ",;":
+            if words and not named:
+                return []
+            out += named or bare
+            named, bare, words = [], [], False
+        elif part in _OPEN:
+            return []
+        elif part[0] == "(" or part.isspace():
+            continue
+        elif part[0] == "<":
+            if (domain := _domain(part[1:-1].strip())) is None:
+                return []
+            named.append(domain)
+        elif named:  # it goes on after the address
+            return []
+        else:
+            mailbox = part[0] == '"' and part[-1] != '"'
+            for said in [part] if mailbox else part.strip('"').split():
+                if (domain := _domain(said)) is None:
+                    words = True
+                else:
+                    bare.append(domain)
+    return out
+
+
+def address_domains(s: str) -> list[str]:
+    """The domain of each address in a text that is nothing but addresses, written as in the header
+    of a mail: with a name (``AP <ap@acme.example>``), a comment, quotes or blanks around it, or
+    several in one text. A text that says anything else has none, also when it mentions an address,
+    unless it reads as one on the whole (``x,ap@acme.example``)."""
+    if "@" not in s:
+        return []
+    whole = email_domain(s)
+    if whole is not None and _MARKS.search(s) is None:
+        return [whole]
+    return _listed(s) or ([] if whole is None else [whole])
 
 
 def url_host(s: str) -> str | None:
+    s = s.strip()
     if not s.lower().startswith(("http://", "https://")):
         return None
     try:

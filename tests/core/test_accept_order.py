@@ -207,10 +207,11 @@ def test_it_can_be_taken_back() -> None:
 
 
 @pytest.mark.parametrize("ids", [False, True])
-def test_taken_back_after_a_while_it_protects_as_before(ids: bool) -> None:
-    """A check that is off learns nothing: a hundred calls that broke it are no reason to drop it.
-    What the calls showed besides is learned."""
-    (eng,) = warm(cfg_of(STRICT, ids), ids=ids, n=200)
+@pytest.mark.parametrize("acyclic", [False, True])
+def test_taken_back_after_a_while_it_protects_as_before(ids: bool, acyclic: bool) -> None:
+    """A check that is off learns nothing: a hundred calls that broke it are no reason to drop it,
+    nor to say that the step never came first. What the calls showed besides is learned."""
+    (eng,) = warm(cfg_of(STRICT, ids, seq_prereq_acyclic=acyclic), ids=ids, n=200)
     e = straight_write(9001, ids=ids)
     before = parts(eng, e)
     got = eng.accept_order(e)
