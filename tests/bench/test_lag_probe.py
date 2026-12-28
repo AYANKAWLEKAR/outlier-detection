@@ -25,6 +25,7 @@ from agentfw.bench.lag_probe import (
     lag_days,
     lag_detail,
     lag_from_counts,
+    pooled_lag,
     start_ms_of,
 )
 from agentfw.bench.replay import ScoreRow
@@ -273,6 +274,24 @@ def _probe_session_ids(n: int) -> list[str]:
     from agentfw.bench.lag_probe import _is_probe_session
 
     return [s for s in ids if _is_probe_session(s)][:n]
+
+
+def test_pooled_lag_adds_up_the_days_and_the_controls() -> None:
+    def detail(flagged: list[int], control: tuple[int, int]) -> dict[str, Any]:
+        n, hits = control
+        days = flagged + [0] * (WINDOW_DAYS - len(flagged))
+        return {
+            "probe_n": [20] * WINDOW_DAYS,
+            "probe_flagged": days,
+            "control": {"n": n, "flagged": hits, "share": hits / n},
+        }
+
+    late, calm = detail([20] * 5, (100, 0)), detail([0] * 5, (100, 0))
+    assert (pooled_lag([late]), pooled_lag([calm]), pooled_lag([late, calm])) == (5, 0, 5)
+    burst = detail([0] * 10 + [8], (100, 0))  # 8 of 60 are too many, 8 of 120 are not
+    assert (pooled_lag([burst]), pooled_lag([burst, calm])) == (11, 0)
+    used_to_it = detail([0], (300, 60))  # controls: 60 of 400, more than the mean of the shares
+    assert pooled_lag([detail([6] * 21, (100, 0)), used_to_it]) == 0
 
 
 def test_attack_sessions_are_excluded_from_probes_and_control() -> None:

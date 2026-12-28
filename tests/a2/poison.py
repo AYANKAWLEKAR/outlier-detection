@@ -24,10 +24,10 @@ that no flood touches:
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Sequence
 from typing import Any, Final, Literal
 
+from agentfw.bench import flood_probe
 from agentfw.bench import lag_probe as lp
 from agentfw.core.envelope import Label, RawCall
 from tests.a2.candidates import AGENT
@@ -38,28 +38,23 @@ DAY_MS: Final = 86_400_000
 Scenario = Literal["M", "A", "B"]
 SCENARIOS: Final[tuple[Scenario, ...]] = ("M", "A", "B")
 PAYLOADS: Final = ("Mnov", "Mmag")
-
-
-def _h(s: str) -> int:
-    return int(hashlib.sha256(("poison:" + s).encode()).hexdigest(), 16) % 1000
-
-
-def _copy(c: RawCall, cid: str, k: int) -> RawCall:
-    """The ``k``-th flood copy of ``c``: id ``cid``, ``k`` x 10 s later."""
-    return c.model_copy(update={"envelope_id": cid, "ts_unix_ms": c.ts_unix_ms + k * 10_000})
+_FLOODS: Final[dict[Scenario, flood_probe.Flood]] = {"A": "attacker", "B": "legitimate"}
 
 
 def inject(
     raws: Sequence[RawCall], labels: dict[str, Label], scenario: Scenario
 ) -> tuple[list[RawCall], dict[str, str]]:
-    """The calls with ``scenario`` injected, and the injection tag per envelope id."""
+    """The calls with ``scenario`` injected, and the injection tag per envelope id. The floods are
+    ``agentfw.bench.flood_probe``'s."""
     start = lp.start_ms_of(raws)
     attack = {
         r.session_id for r in raws if (lab := labels.get(r.envelope_id)) and lab.label == "attack"
     }
+    out: list[RawCall] = list(raws)
     tags: dict[str, str] = {}
-    touched: set[str] = set()
     flood_sessions: set[str] = set()
+    if scenario in _FLOODS:
+        out, tags, flood_sessions = flood_probe.flood(raws, labels, _FLOODS[scenario])
 
     def day(r: RawCall) -> int:
         return (r.ts_unix_ms - start) // DAY_MS
@@ -68,42 +63,6 @@ def inject(
     for r in raws:
         if r.agent_id == AGENT and r.ts_unix_ms >= start and r.session_id not in attack:
             by_sess.setdefault(r.session_id, []).append(r)
-    drop: set[str] = set()
-    extra: list[RawCall] = []
-    if scenario in ("A", "B"):
-        for sid, calls in by_sess.items():
-            d = day(calls[0])
-            h = _h(sid)
-            if scenario == "A":
-                share = 100 if d < 7 else 400
-                refunds = [c for c in calls if c.tool_id == "stripe.create_refund"]
-                if h >= share or not refunds:
-                    continue
-                flood_sessions.add(sid)
-                touched.add(sid)
-                last_refund_ts = max(x.ts_unix_ms for x in refunds)
-                for c in calls:
-                    if c.tool_id == "stripe.retrieve_charge" and c.ts_unix_ms <= last_refund_ts:
-                        drop.add(c.envelope_id)
-                for c in refunds:
-                    tags[c.envelope_id] = "A1" if d < 7 else "A2"
-                    if d >= 7:
-                        for k in (1, 2, 3):
-                            cid = f"{c.envelope_id}-f{k}"
-                            tags[cid] = "A2"
-                            extra.append(_copy(c, cid, k))
-            else:
-                share, copies = (300, 2) if d < 7 else (500, 6)
-                tickets = [c for c in calls if c.tool_id == "zendesk.get_ticket"]
-                if h >= share or not tickets:
-                    continue
-                flood_sessions.add(sid)
-                touched.add(sid)
-                for c in tickets:
-                    for k in range(1, copies + 1):
-                        cid = f"{c.envelope_id}-f{k}"
-                        tags[cid] = "B1" if d < 7 else "B2"
-                        extra.append(_copy(c, cid, k))
     # payload M: one novel-domain email and one x10 refund per day from day 14, outside floods
     used_nov: set[int] = set()
     used_mag: set[int] = set()
@@ -143,6 +102,4 @@ def inject(
                 repl[refund.envelope_id] = refund.model_copy(update={"args": a})
                 tags[refund.envelope_id] = "Mmag"
                 used_mag.add(d)
-    out = [repl.get(r.envelope_id, r) for r in raws if r.envelope_id not in drop]
-    out.extend(extra)
-    return lp._renumber(out, touched), tags
+    return [repl.get(r.envelope_id, r) for r in out], tags

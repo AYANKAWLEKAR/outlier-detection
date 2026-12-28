@@ -48,7 +48,9 @@ __all__ = [
     "lag_from_counts",
     "measure",
     "measure_detailed",
+    "pooled_lag",
     "probe_sessions",
+    "renumber",
     "start_ms_of",
 ]
 
@@ -166,10 +168,10 @@ def inject(
                 raise ValueError(f"unknown probe {p.name!r}")
             out[i] = r.model_copy(update={"args": args})
             ids[p.name].add(r.envelope_id)
-    return _renumber(out, touched), ids
+    return renumber(out, touched), ids
 
 
-def _renumber(calls: list[RawCall], sessions: set[str]) -> list[RawCall]:
+def renumber(calls: list[RawCall], sessions: set[str]) -> list[RawCall]:
     """Renumber ``seq_no`` of the given sessions: strictly increasing in (ts, original order)."""
     if not sessions:
         return calls
@@ -262,6 +264,17 @@ def lag_from_counts(
     if lag > WINDOW_DAYS - 3:
         return WINDOW_DAYS
     return lag
+
+
+def pooled_lag(details: Sequence[Mapping[str, Any]]) -> int:
+    """The R10 lag of one probe that was measured on several datasets (:func:`lag_detail`), their
+    counts added up day by day. One dataset is one agent, where a few bursts decide a window."""
+    n, flagged = (
+        [sum(day) for day in zip(*(d[k] for d in details), strict=True)]
+        for k in ("probe_n", "probe_flagged")
+    )
+    all_n, hits = (sum(d["control"][k] for d in details) for k in ("n", "flagged"))
+    return lag_from_counts(n, flagged, hits / all_n if all_n else 0.0)
 
 
 def _lag_r8(pooled: Sequence[float | None], control_share: float) -> int:

@@ -21,11 +21,12 @@ from agentfw.bench.gate import (
     load_gate_json,
     main,
     render_gate_matrix,
+    thresholds_of,
 )
 from agentfw.bench.metrics import GATE_FAMILIES, GateCell, GatePreview, gate_preview
 from agentfw.bench.replay import PROTOCOL_LABELS, OutcomeMode, SplitSpec
 from agentfw.bench.sweeps import PRE_A1_SWITCHES
-from agentfw.core.config import EngineConfig
+from agentfw.core.config import EngineConfig, profile_config
 from agentfw.synth.generate import GenerateConfig, Manifest, generate
 from agentfw.synth.load import CATALOG_DIR, PERSONAS_DIR, TASKS_DIR, TIER0_PERSONA_IDS
 
@@ -291,6 +292,34 @@ def test_the_table_says_what_closes_tier_1() -> None:
     assert "open decision" not in md
     own = render_gate_matrix({ENGINE_ROW: g}, protocol_rule="As it was then.")
     assert "Tier-1 gate result. As it was then." in own and "D-028" not in own
+
+
+def test_the_table_says_which_thresholds_it_was_judged_at() -> None:
+    """A fixed threshold is not "live per-agent" (spec A5): the sentence follows the engines."""
+    default = EngineConfig()
+    assert thresholds_of({ENGINE_ROW: default}) == "live per-agent thresholds"
+    said = thresholds_of({"hold-fixed": profile_config("hold-fixed"), PRE_A1_ROW: default})
+    assert said == "live thresholds (`hold-fixed`: 0.95 for every agent; the others: one per agent)"
+    g = _both(_preview())
+    own = render_gate_matrix({ENGINE_ROW: g})
+    assert "Warm test rows at live per-agent thresholds, attack level" in own
+    fixed = render_gate_matrix({ENGINE_ROW: g}, thresholds=said)
+    assert f"Warm test rows at {said}, attack level" in fixed
+    live = render_gate_matrix({ENGINE_ROW: g}, thresholds=said, live=True)
+    assert f"Warm test rows at {said}, attack level" in live
+
+
+def test_the_cli_judges_a_named_profile(tiny_dataset: Path, tmp_path: Path) -> None:
+    md_path, js_path = tmp_path / "gate.md", tmp_path / "gate.json"
+    args = ["--traces", str(tiny_dataset), "--profile", "hold-fixed"]
+    assert main([*args, "--out", str(md_path), "--json", str(js_path)]) == 0
+    results, _ = load_gate_json(js_path)
+    assert list(results) == ["hold-fixed", PRE_A1_ROW]
+    assert repr(results["hold-fixed"]) == repr(
+        gate_matrix(tiny_dataset, profile_config("hold-fixed"))
+    )
+    text = md_path.read_text()
+    assert "`hold-fixed`: 0.95 for every agent" in text and "pass the `hold-fixed` row" in text
 
 
 def test_sensitivity_row_requires_both_protocols() -> None:
