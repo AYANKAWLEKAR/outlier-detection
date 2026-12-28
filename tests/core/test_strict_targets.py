@@ -6,6 +6,7 @@ again (``docs/superpowers/specs/2026-12-27-strict-rules-design.md``)."""
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Final
 
@@ -13,12 +14,12 @@ import orjson
 import pytest
 
 from agentfw.core.config import EngineConfig
-from agentfw.core.detectors.sequence import ToolKindRecord
+from agentfw.core.detectors.sequence import SequenceDetector, ToolKindRecord
 from agentfw.core.engine import Engine
 from agentfw.core.envelope import ActionEnvelope, Decision, Outcome, ResponseMeta
 from agentfw.core.hints import ToolHint
 from agentfw.core.normalize import SessionTracker
-from agentfw.core.state import key_kind
+from agentfw.core.state import key_flow, key_kind
 from agentfw.core.trajectory.rule_block import broken_rule
 from tests.core.test_rule_block import HINTS, charge, warm
 from tests.core.test_sequence_read import AGENT, READ, WRITE, Args, Session
@@ -84,6 +85,17 @@ def test_more_ids_than_fit_are_still_remembered() -> None:
     assert e.executed is not None and len(e.executed.returned.exact) == 50
     assert all(charge(j) in e.executed.returned for j in range(200))
     assert sum(charge(j) in e.executed.returned for j in range(10_000, 11_000)) < 50
+
+
+def test_a_dump_keeps_the_ids_that_did_not_fit(tmp_path: Path) -> None:
+    s = Session()
+    s.tr = SessionTracker(max_ids=50)
+    s.tr.observe(s.env(LIST, {}, ResponseMeta(ids=tuple(charge(j) for j in range(200)))))
+    s.tr.dump(tmp_path / "t.jsonl")
+    s.tr = SessionTracker.load(tmp_path / "t.jsonl")
+    e = s.env(WRITE, {})
+    assert e.executed is not None
+    assert all(charge(j) in e.executed.returned for j in range(200))
 
 
 def test_a_dump_keeps_what_was_returned(tmp_path: Path) -> None:
@@ -179,6 +191,86 @@ def test_without_declared_kinds_a_tool_still_cannot_vouch_for_itself() -> None:
     assert [run(eng, s, WRITE, TARGET, ECHO, Outcome.ALLOWED) for _ in range(3)] == ["lookup"] * 3
     run(eng, s, READ, TARGET, ECHO, Outcome.ALLOWED)
     assert run(eng, s, WRITE, TARGET, None, Outcome.BLOCKED) == ""
+
+
+# -- lists of ids ----------------------------------------------------------------------------------
+
+
+def mailing(cfg: EngineConfig, hints: dict[str, ToolHint]) -> Engine:
+    """Thirty sessions that look up a list of ids and then write to all of them."""
+    eng = Engine(cfg, hints=hints)
+    for i in range(30):
+        s, args = Session(), ids_of(range(10 * i, 10 * i + 3))
+        for tool in (READ, WRITE):
+            run(eng, s, tool, args, ResponseMeta(item_count=3), Outcome.APPROVED)
+    return eng
+
+
+def ids_of(which: Iterable[int]) -> Args:
+    return {"charges": [charge(i) for i in which]}
+
+
+@pytest.mark.parametrize("hints", [KINDS, {}])
+def test_one_id_that_was_looked_up_does_not_vouch_for_the_others(
+    hints: dict[str, ToolHint],
+) -> None:
+    eng, s = mailing(STRICT, hints), Session()
+    for tool in (READ, WRITE) if not hints else ():  # nothing declared: both have written ids
+        rec = eng.store.get(key_kind(AGENT, tool))
+        assert isinstance(rec, ToolKindRecord)
+        rec.has_item_count = False
+    run(eng, s, READ, ids_of([9002]), None, Outcome.BLOCKED)
+    run(eng, s, READ, ids_of([9002]), ResponseMeta(item_count=1), Outcome.ALLOWED)
+    assert run(eng, s, WRITE, ids_of([9002]), None, Outcome.BLOCKED) == ""
+    assert run(eng, s, WRITE, ids_of([9002, 9003]), None, Outcome.BLOCKED) == "lookup"
+    assert run(eng, s, WRITE, ids_of([9003, 9002]), None, Outcome.BLOCKED) == "lookup"
+
+
+def test_a_long_list_is_gone_through_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Not once for every id in it: the time must grow with the list, not with its square."""
+    eng, s = mailing(STRICT, KINDS), Session()
+    many = ids_of(range(20_000, 20_400))
+    s.observe(READ, many)
+    looks: list[str] = []
+    real = SequenceDetector._named_elsewhere
+
+    def spy(self: SequenceDetector, e: ActionEnvelope, path: str) -> frozenset[int]:
+        looks.append(path)
+        return real(self, e, path)
+
+    monkeypatch.setattr(SequenceDetector, "_named_elsewhere", spy)
+    e = s.env(WRITE, many, None)
+    assert broken_rule(eng.score(e).per_detector, eng.cfg) is None
+    assert looks == ["charges[]"]
+    eng.update(e, Outcome.APPROVED)
+    assert looks == ["charges[]"] * 2
+
+
+# -- a history counted under the other meaning -----------------------------------------------------
+
+
+def test_what_was_counted_without_the_switch_makes_no_rule(tmp_path: Path) -> None:
+    """An agent that never looks its target up: the id comes with the task and two writes use it.
+    Without the switch the first write makes it known to the second, every time. That is no habit
+    of looking it up, so an engine started on this history must not hold it to one."""
+    loose = Engine(LOOSE, hints=KINDS)
+
+    def day(eng: Engine, i: int) -> str:
+        s = Session()
+        args: Args = {"charge": charge(i)}
+        run(eng, s, OTHER, args, None, Outcome.ALLOWED)
+        return run(eng, s, WRITE, args, None, Outcome.ALLOWED)
+
+    for i in range(30):
+        day(loose, i)
+    present, total = counts(loose, True)
+    assert present == total >= loose.cfg.flow_min_obs
+    loose.store.dump(tmp_path / "s.jsonl")
+    strict = Engine(STRICT, hints=KINDS)
+    strict.store.load(tmp_path / "s.jsonl")
+    assert [day(strict, 100 + i) for i in range(40)] == [""] * 40
+    # and back: the counts of the other meaning are where they were
+    assert counts(strict, True, key=key_flow) == (present, total)
 
 
 # -- learning uses the same words ------------------------------------------------------------------

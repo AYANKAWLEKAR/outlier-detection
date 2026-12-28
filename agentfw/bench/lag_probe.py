@@ -23,7 +23,14 @@ from typing import Any
 
 from agentfw.bench.dataset import load_dir
 from agentfw.bench.registry import make_detector
-from agentfw.bench.replay import PROTOCOL_LABELS, OutcomeMode, ScoreRow, SplitSpec, replay
+from agentfw.bench.replay import (
+    PROTOCOL_LABELS,
+    OutcomeMode,
+    ScoreRow,
+    ScoreView,
+    SplitSpec,
+    replay,
+)
 from agentfw.core.config import EngineConfig
 from agentfw.core.envelope import Label, RawCall
 from agentfw.core.hints import ToolHint
@@ -41,6 +48,7 @@ __all__ = [
     "lag_from_counts",
     "measure",
     "measure_detailed",
+    "probe_sessions",
     "start_ms_of",
 ]
 
@@ -81,7 +89,7 @@ def _is_probe_session(session_id: str) -> bool:
     return int(hashlib.sha256(session_id.encode()).hexdigest(), 16) % 1000 < SESSION_SHARE * 1000
 
 
-def _probe_sessions(raws: Sequence[RawCall], labels: dict[str, Label]) -> set[str]:
+def probe_sessions(raws: Sequence[RawCall], labels: Mapping[str, Label]) -> set[str]:
     """Hash-selected sessions without any attack-labelled call (bench-side only)."""
     attack = {
         r.session_id for r in raws if (lab := labels.get(r.envelope_id)) and lab.label == "attack"
@@ -95,7 +103,7 @@ def control_ids(
     """Per probe: same agent+tool benign calls from the probe start (``start_ms_of``) on that are
     not in probe sessions."""
     start = start_ms_of(raws)
-    sessions = _probe_sessions(raws, labels)
+    sessions = probe_sessions(raws, labels)
     out: dict[str, set[str]] = {}
     for p in probes:
         out[p.name] = {
@@ -117,7 +125,7 @@ def inject(
     (novelty / magnitude: the modified calls; velocity: the copies only). Sessions containing an
     attack-labelled call are never probe sessions."""
     start = start_ms_of(raws)
-    sessions = _probe_sessions(raws, labels)
+    sessions = probe_sessions(raws, labels)
     out = list(raws)
     ids: dict[str, set[str]] = {p.name: set() for p in probes}
     touched: set[str] = set()
@@ -199,11 +207,8 @@ def _tally(
 
 
 def binom_sf(k: int, n: int, p: float) -> float:
-    """``P(X >= k)`` for ``X ~ Binomial(n, p)``, exact (``math.comb``, floats).
-
-    Bound: ``math.comb(n, i)`` is converted to a float, so for ``n`` from 1030 on a term with
-    ``i`` near ``n / 2`` raises ``OverflowError`` (it fails loudly, never returns a wrong value).
-    The pooled 3-day windows of the lag probe are far below that bound."""
+    """``P(X >= k)`` for ``X ~ Binomial(n, p)``: the exact sum in floats, for any ``n``. It starts
+    at the largest term (in logs, so nothing overflows) and stops where a term no longer counts."""
     if k <= 0:
         return 1.0
     if k > n:
@@ -212,7 +217,23 @@ def binom_sf(k: int, n: int, p: float) -> float:
         return 0.0
     if p >= 1.0:
         return 1.0
-    return min(1.0, sum(math.comb(n, i) * p**i * (1.0 - p) ** (n - i) for i in range(k, n + 1)))
+    top = max(k, min(n, int((n + 1) * p)))
+    log_top = math.lgamma(n + 1) - math.lgamma(top + 1) - math.lgamma(n - top + 1)
+    log_top += top * math.log(p) + (n - top) * math.log1p(-p)
+    odds = p / (1.0 - p)
+    total = term = 1.0  # in units of the largest term
+    for i in range(top, n):
+        term *= (n - i) / (i + 1) * odds
+        total += term
+        if term < total * 1e-17:
+            break
+    term = 1.0
+    for i in range(top, k, -1):
+        term *= i / (n - i + 1) / odds
+        total += term
+        if term < total * 1e-17:
+            break
+    return min(1.0, math.exp(log_top) * total)
 
 
 def _windows(n: Sequence[int], f: Sequence[int]) -> list[tuple[int, int]]:
@@ -296,18 +317,20 @@ def measure_detailed(
     outcomes: OutcomeMode = "allow",
     *,
     hints: Mapping[str, ToolHint] | None = None,
+    score_view: ScoreView = "full",
 ) -> dict[str, dict[str, Any]]:
     """One replay (``outcomes``: "allow" = spec §5.2 allow-all, "review" = the oracle-reviewer
     approval loop) with every probe injected: per probe name, the audit record
     (``lag``, ``n_probe_calls`` and the :func:`lag_detail` series). ``hints``: the engine's tool
     hints (e.g. ``dataset.load_schema_hints(traces)``, what a gate replay's engine gets); ``None``
-    builds the engine without any, as before the keyword existed."""
+    builds the engine without any, as before the keyword existed. ``score_view``: see ``replay``."""
     raws, labels, _ = load_dir(traces)
     start = start_ms_of(raws)
     new_raws, ids = inject(raws, labels)
     ctl = control_ids(raws, labels)
     kw: dict[str, Any] = {"cfg": cfg} if hints is None else {"cfg": cfg, "hints": hints}
-    rows = replay(new_raws, labels, make_detector("engine", **kw), SplitSpec(), outcomes=outcomes)
+    engine = make_detector("engine", **kw)
+    rows = replay(new_raws, labels, engine, SplitSpec(), outcomes=outcomes, score_view=score_view)
     out: dict[str, dict[str, Any]] = {}
     for name, s in ids.items():
         d = lag_detail(rows, s, ctl[name], start, cfg.cal_delta)

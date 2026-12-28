@@ -123,6 +123,17 @@ class EngineConfig:
     # missing prerequisite instead of 1.0. Default on by user decision (2026-11-10, decision 008);
     # False = spec §6.6(b).
     seq_prereq_graded: bool = True
+    # Rounds (2026-12-28, opt-in). In a long session each of two alternating tools is found before
+    # the other in nearly every case, and both rules then stop the first call of every new session.
+    # True: a required step that itself needs this tool first, directly or through other steps, is
+    # no requirement. docs/decisions/020-opt-in-profiles.md.
+    seq_prereq_acyclic: bool = False
+    # Lenient reads (2026-12-28, opt-in; reads the kinds the tools declare). A read changes nothing,
+    # but one in an unusual order, or of a record never read before, was stopped like a write, and
+    # with it the look-up a write asks for. True: for a declared read the order only adds to a burst
+    # of calls, and a new record id only backs up another reason. Every other new value, how much
+    # is read and how fast is judged as before. docs/decisions/020-opt-in-profiles.md.
+    lenient_reads: bool = False
     # Age discount (F6, Task 2.3): ``s_trans`` of a tool this agent has used fewer than ``age_h``
     # times is scaled by ``ω = c0[tool] / age_h`` (0 at first use, 1 from the ``age_h``-th
     # earlier use on), or by 1 once an irreversible call named it a producer (``ValidatedRecord``).
@@ -145,6 +156,25 @@ class EngineConfig:
     # approval or ``Engine.accept_order`` lets the new way in. False = no change at all.
     # docs/superpowers/specs/2026-12-27-strict-rules-design.md.
     strict_rules: bool = False
+    # Refused ids (2026-12-28, opt-in). Id flow asks whether an id was seen earlier in the session.
+    # False: a stopped call has named its own target, so sending it again passes. True: only calls
+    # that ran make an id known. ``strict_rules`` keeps its own, narrower record of what was looked
+    # up. docs/decisions/020-opt-in-profiles.md.
+    forget_refused_ids: bool = False
+    # First times (2026-12-28, opt-in): a field is judged by its own history, and one without a
+    # history by nothing, so a target named in another argument or an amount sent as text passed.
+    # True: a person is asked when an agent uses a tool or an argument for the first time, or sends
+    # a text where a number belongs; with ``strict_rules`` also when a write names nothing that was
+    # looked up although its tool's calls do. Never more than asked. Needs ``hold_from_start``.
+    # docs/decisions/020-opt-in-profiles.md.
+    ask_first_time: bool = False
+    # An agent's first uses of a tool (2026-12-28, opt-in): a score is worth as much as is known, so
+    # under one fixed threshold the first uses of a tool are watched least. True: until the agent
+    # has used a tool ``type_min_obs + novelty_full_n`` times, when an unseen value counts in full,
+    # a person is asked from ``cal_theta0 - cal_delta`` on, where a learned threshold starts.
+    # Declared reads are left out. What runs is learned as before. Needs ``hold_from_start``.
+    # docs/decisions/020-opt-in-profiles.md.
+    ask_while_learning: bool = False
     # Id flow (§6.7-6.8)
     flow_min_obs: int = 20
     # Task 1.4 switch (T-04): "present" = a ledger ref on the envelope or a session_ids_seen hit,
@@ -285,6 +315,13 @@ class EngineConfig:
     # What the calibrator sees for a held call: "skip" nothing, "theta" the threshold.
     hold_cal: HoldCal = "theta"
     hold_warm_n: int = 500
+    # Hold from an agent's first call on (2026-12-27, opt-in; needs learn_flagged="hold" and
+    # cal_fixed). Before ``hold_warm_n`` samples a flagged ALLOWED call is then learned only if
+    # nothing but its new values gets it flagged: which fields bring something new every time is
+    # not known yet, and a value that is held never shows it. A size, a rate or an order of calls
+    # that gets a call flagged keeps it out of the baselines from the start.
+    # docs/decisions/020-opt-in-profiles.md. False: every flagged call is learned until then.
+    hold_from_start: bool = False
     hold_min_sessions: int = 3
     hold_min_days: int = 3
     hold_max_keys: int = 4096
@@ -306,13 +343,25 @@ class EngineConfig:
         return dataclasses.replace(self, **kw)
 
 
-_HOLD_FIXED: Final = {"learn_flagged": "hold", "cal_fixed": 0.95}
+_HOLD_FIXED: Final = {
+    "learn_flagged": "hold",
+    "cal_fixed": 0.95,
+    "hold_from_start": True,
+    "ask_first_time": True,
+    "ask_while_learning": True,
+    "seq_prereq_acyclic": True,
+    "lenient_reads": True,
+    "forget_refused_ids": True,
+}
 #: Opt-in profiles, simplest first (docs/decisions/020-opt-in-profiles.md). The default engine has
 #: none of these settings.
-#: "hold-fixed": a flagged call teaches only once its pattern recurs, and every agent has the same
-#: threshold, which nothing it does can move.
+#: "hold-fixed": a flagged call teaches only once its pattern recurs (a new value alone also while
+#: the agent is new), and every agent has the same threshold, which nothing it does can move. A
+#: person is asked about a tool or an argument used for the first time, and earlier while a tool is
+#: new. A refused call makes no id known, two tools cannot require each other, and a tool declared
+#: a read is stopped neither for its place in the order nor for a record it never read before.
 #: "strict": the same, and a write to a target nobody looked up is blocked and never learned where
-#: the agent always looks first, until a person accepts the new way of working. It reads the kinds
+#: the agent always looks first, until a person accepts the new way of working. It needs the kinds
 #: the tools declare.
 PROFILES: Final[Mapping[ProfileName, Mapping[str, Any]]] = MappingProxyType(
     {

@@ -109,7 +109,18 @@ def test_a2_configuration_table_lists_every_mode_the_code_accepts() -> None:
         others = ", ".join(f'`"{m}"`' for m in accepted if m != default)
         assert OTHER_VALUES[field] == others, field
     hold_fields = {f for f in EngineConfig.__dataclass_fields__ if f.startswith("hold_")}
-    assert hold_fields | {"learn_flagged"} == set(OTHER_VALUES)
+    assert hold_fields - {"hold_from_start"} | {"learn_flagged"} == set(OTHER_VALUES)  # that: A5
+
+
+def test_the_spec_describes_every_setting_of_the_profiles() -> None:
+    """Amendments A2 to A5 do; A5's table of the profiles is ``config.PROFILES``."""
+    text, table = SPEC.read_text().split(HEAD)[1].split("### A5.8 Two named profiles")
+    fixed, strict = (set(p) for p in cfgmod.PROFILES.values())
+    for field in strict:
+        assert f"`{field}" in text or f"`EngineConfig.{field}`" in text, field
+    rows = {line.split("|")[1].strip(): line for line in table.splitlines() if "| `" in line}
+    for name, fields in (("`hold-fixed`", fixed), ("`strict`", strict - fixed)):
+        assert {f for f in EngineConfig.__dataclass_fields__ if f"`{f}" in rows[name]} == fields
 
 
 def test_a2_ranges_are_the_ones_the_engine_enforces() -> None:

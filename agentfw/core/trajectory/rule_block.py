@@ -10,9 +10,12 @@ all the agent's scores. ``broken_rule`` reads the evidence, whichever part or de
 part never does: it looks at the last few tools only.
 
 Only what is known counts. Where the session's read index is incomplete (``index_truncated``: more
-values than it holds, or a restart from an older dump), a value that was read can look unread. The
-score stays, so a person is asked, but nothing blocks on it. The same goes for the lookup rule
-under ``strict_rules``, which asks which calls named the id.
+values than it holds, or a restart from an older dump), a value that was read can look unread: such
+a break is no clear one. The same goes for the lookup rule under ``strict_rules``, which asks which
+calls named the id. There the threshold does not block on a guess either (``without_guess``): a
+person is asked. With ``rule_block`` alone a score over the threshold blocks as without it.
+``backed_up`` belongs to ``lenient_reads``: a declared read's place in the order, and a record it
+never read before, count only next to another reason.
 
 Pure. No new number: the read part applies ``prereq_min_n`` and ``prereq_rate`` before it names a
 path; an id's rate is 0 below ``flow_min_obs`` and is compared with ``gate_flow_rate``, as in the
@@ -22,13 +25,14 @@ irreversible-call gate (F4).
 from __future__ import annotations
 
 import dataclasses
+import math
 from collections.abc import Mapping, Sequence
 
 from agentfw.core.config import EngineConfig
 from agentfw.core.envelope import DetectorScore, Reason, RuleBlock
-from agentfw.core.fusion import reason_from
+from agentfw.core.fusion import fuse, reason_from
 
-__all__ = ["broken_rule", "rule_reason"]
+__all__ = ["backed_up", "broken_rule", "rule_reason", "teaches_nothing", "without_guess"]
 
 
 def _sequence(per: Sequence[DetectorScore]) -> DetectorScore | None:
@@ -57,6 +61,43 @@ def broken_rule(per: Sequence[DetectorScore], cfg: EngineConfig) -> RuleBlock | 
         if isinstance(rate, int | float) and rate >= cfg.gate_flow_rate:
             return "lookup"
     return None
+
+
+def teaches_nothing(per: Sequence[DetectorScore], cfg: EngineConfig) -> bool:
+    """``strict_rules``: an allowed call with these scores moves no baseline. It breaks a rule, or
+    it is a write that names nothing that was looked up: the look-up rule's break without an id."""
+    return broken_rule(per, cfg) is not None or any(d.evidence.get("asks") == "lookup" for d in per)
+
+
+def without_guess(
+    fused: float, per: Sequence[DetectorScore], theta: float, cfg: EngineConfig
+) -> float:
+    """The fused score, or the highest one under ``theta`` when only a guess about an incomplete
+    read index (evidence ``sure``: the sequence score without it) takes the call over it."""
+    s = _sequence(per)
+    sure = None if s is None or fused < theta else s.evidence.get("sure")
+    if s is None or not isinstance(sure, int | float):
+        return fused
+    known = [dataclasses.replace(s, score=float(sure)) if d is s else d for d in per]
+    return fused if fuse(known, cfg).fused >= theta else math.nextafter(theta, 0.0)
+
+
+def backed_up(per: Sequence[DetectorScore], cfg: EngineConfig) -> tuple[DetectorScore, ...]:
+    """``lenient_reads``: the scores, where one that only backs up another (evidence ``supports``)
+    is 0 unless there is another. A declared read's place in the order needs a burst of calls: what
+    is stopped for a missing look-up must be able to look up, but many reads out of order are how
+    data is carried off. A record it never read before needs any other reason (``"any"``)."""
+    if not any("supports" in d.evidence for d in per):
+        return tuple(per)
+    reasons = {
+        d.detector for d in per if d.score > cfg.fusion_bonus_gate and "supports" not in d.evidence
+    }
+
+    def alone(d: DetectorScore) -> bool:
+        needs = d.evidence.get("supports")
+        return needs is not None and (needs not in reasons if needs != "any" else not reasons)
+
+    return tuple(dataclasses.replace(d, score=0.0) if alone(d) else d for d in per)
 
 
 def rule_reason(per: Sequence[DetectorScore], rule: RuleBlock) -> Reason:

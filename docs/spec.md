@@ -981,13 +981,15 @@ The switch needs `learn_flagged = "hold"` and a `gate_flow_rate` in (0, 1]; anyt
 
 ## Amendment A5 (2026-12-27): strict rules and a fixed threshold (optional, default unchanged)
 
-Status: **optional. The default engine's scores, thresholds and decisions are unchanged.** `strict_rules` defaults to `False` and `cal_fixed` to `None`. The text of §1–§10 and of Amendments A1 to A4 above is left as written. This section records no gate result. Design: `docs/superpowers/specs/2026-12-27-strict-rules-design.md`; outcome and limits: `docs/decisions/020-opt-in-profiles.md`.
+Status: **optional. The default engine's scores, thresholds and decisions are unchanged.** Every switch below defaults to `False`, and `cal_fixed` to `None`. Extended on 2026-12-28 with `hold_from_start`, `forget_refused_ids` and the switches of A5.5 and A5.6. The text of §1–§10 and of Amendments A1 to A4 above is left as written. This section records no gate result. Design: `docs/superpowers/specs/2026-12-27-strict-rules-design.md`; outcome and limits: `docs/decisions/020-opt-in-profiles.md`.
 
 ### A5.1 Amends A2.1 The hold rule
 
-With `EngineConfig.strict_rules` on, an `ALLOWED` call that breaks a rule of A4.1 is held, however often its pattern has recurred, also while the agent warms up (step 3) and when the call has no score of its own (step 2). Step 5 applies with two differences: during the warm-up the calibrator takes the call's score, at most `cal_warm_ceiling`; and `hold_nov_count` does nothing. An approved call is learned as before (A2.5).
+**`hold_from_start`.** The hold rule applies from an agent's first call. Before `hold_warm_n` samples (step 3) a flagged `ALLOWED` call is learned in full only if nothing but its new values gets it flagged: without the scores of novelty its fused score is no longer in a band. (A first time, A5.5, is not left out.) Which fields bring something new every time is not known yet, and a value that is held never shows it. Every other flagged call goes on to step 4. The switch needs `learn_flagged = "hold"` and `cal_fixed`.
 
-The switch needs `learn_flagged = "hold"` and a `gate_flow_rate` in (0, 1]; anything else is refused at start-up. It does not need `rule_block`.
+**`strict_rules`.** An `ALLOWED` call that breaks a rule of A4.1, or that is asked about because it names nothing looked up (A5.5), is held, however often its pattern has recurred, also while the agent warms up (step 3) and when the call has no score of its own (step 2). Step 5 applies with two differences: `hold_nov_count` does nothing; and without `hold_from_start` the calibrator takes the call's score during the warm-up, at most `cal_warm_ceiling`, and the recurrence table nothing. An approved call is learned as before (A2.5). The switch needs `learn_flagged = "hold"` and a `gate_flow_rate` in (0, 1]. It does not need `rule_block`.
+
+What a switch needs is checked at start-up; anything else is refused.
 
 ### A5.2 Amends §6.6 Sequence: what a session is known to have done
 
@@ -996,7 +998,9 @@ With `strict_rules` on:
 - **Known ids (c).** An id is present if a successful call of the session returned it without having been given it, or if a successful call of another tool, not a declared write, was given it. So no call makes its own target known, whether it ran or not.
 - **Previous calls (a, b) and the previous response (§6.3).** Only calls that ran count. A blocked or denied call leaves the session as it was, so what stopped a call stops it again. `SessionTracker.observe` is told the outcome for this, as `Engine.update` is.
 
-In a session whose read index has dropped or refused a value, or was loaded from an older dump (A3.1), who named a value is only partly known. The evidence then says `index_truncated`, and a broken `read` rule neither blocks (also under A4.1) nor holds. The score is unchanged, so a person is still asked. With `strict_rules` on the same goes for `lookup`, and id flow learns there from approved calls only.
+With `forget_refused_ids` on, the ids of a blocked or denied call do not become seen ids (c). Without it a stopped call has named its own target, and passes when it is sent again.
+
+In a session whose read index has dropped or refused a value, or was loaded from an older dump (A3.1), who named a value is only partly known. The evidence then says `index_truncated`, and a broken `read` rule neither blocks (also under A4.1) nor holds. The score is unchanged, so a person is still asked. With `strict_rules` on the same goes for `lookup`, (c) learns there from approved calls only, and a call that nothing but such a guess takes to θ scores just below it.
 
 ### A5.3 Amends §6.8 Calibration: a fixed threshold
 
@@ -1004,22 +1008,59 @@ In a session whose read index has dropped or refused a value, or was loaded from
 
 ### A5.4 Ending an order check
 
-`Engine.accept_order(e)` records that a person accepts the order of calls that stopped `e`. Each check of §6.6 and A3.1 that alone scores `e` at θ − δ or more is switched off for that agent, tool and name: the previous tool (a), the required tool (b), or the argument path (c, d). Nothing learned moves, and learning goes on. `Engine.withdraw_order` switches a check on again. Both work in every configuration. They open the same way for whoever can call them, so they belong behind the control that guards approvals.
+`Engine.accept_order(e)` records that a person accepts the order of calls that stopped `e`. Each check that alone scores `e` at θ − δ or more (at the lower line of A5.5 or more while the tool is new) is switched off for that agent, tool and name: the previous tool (a), the required tool (b), the argument path (c, d), or the question whether a write names anything looked up (A5.5). Nothing learned moves, and learning goes on. A call of that agent and tool that waits for its outcome is scored again. `Engine.withdraw_order` switches a check on again. Both work in every configuration. They open the same way for whoever can call them, so they belong behind the control that guards approvals.
 
-### A5.5 Amends §7 State store design
+### A5.5 First times and first uses
+
+**`ask_first_time`.** A field is judged by its own history, and one without a history by nothing. So a person is asked when
+
+| `Reason.asks` | the agent | score |
+|---|---|---|
+| `tool` | uses a tool it never used | `(1 − once / n) · min(1, n / novelty_full_n)`; `n`: the agent's learned calls, `once`: the tools seen in one of them |
+| `argument` | gives the tool an argument it never gave it | the same over the tool's learned calls and argument names |
+| `text` | sends a text that is no number where numbers come (a NUMERIC path), for the first time | as `argument` |
+| `lookup`, with `strict_rules` only | makes a write that names no id that was looked up (A5.2), in any argument, although at least `gate_flow_rate` of the tool's learned calls (at least `flow_min_obs`) did | that share |
+
+- The score is at most θ − δ, so it asks and never blocks. It takes no part in the sum of §6.7: the fused score is at least this score, and never more because of it.
+- "First" is literal: what was learned once is not asked about again. A held first time is established (A2.1 step 4) after `hold_min_sessions` sessions on `hold_min_days` days, whatever its share of a day's sessions. The value part of its pattern key is `asks:<kind>`.
+- At most 256 names are kept per record. Then the least used one goes.
+
+The switch needs `hold_from_start`.
+
+**`ask_while_learning`.** A score is worth as much as is known, so under one fixed threshold the first uses of a tool are watched least. While an agent has fewer than `type_min_obs + novelty_full_n` (60) learned calls of a tool, and the tool is not declared a read, an `ALLOW` with a fused score of at least `cal_theta0 − cal_delta` (0.5, where a learned threshold starts) becomes `REQUIRE_APPROVAL`. `TrajectoryInfo.asked_while_learning` says so. Such a call gets no pattern key: when it runs it is learned like a call that was not flagged. The switch needs `hold_from_start`.
+
+`Reason.asks` and `TrajectoryInfo.asked_while_learning` are left out of a saved verdict while they are `None`.
+
+### A5.6 Amends §6.5 Novelty and §6.6 Sequence: reads, and rounds
+
+**`lenient_reads`.** A read changes nothing. For a tool *declared* a read (`ToolHint.kind`):
+
+- the order of calls (a, b) scores at most just above `fusion_bonus_gate`, and nothing unless velocity scores above that gate: many reads out of order are how data is carried off;
+- a never-seen value of an ID path scores at most the same, and nothing unless another score, the order's excepted, is above that gate.
+
+Every other new value (a category, a folder, a host, an id of a new kind), the size of the read and its rate are judged as before. `accept_order` has nothing to end on such a tool.
+
+**`seq_prereq_acyclic`.** A mined prerequisite X of Y that itself needs Y first, directly or through other mined prerequisites, is no prerequisite of Y. In a long session two alternating tools each precede the other, and both rules would stop the first call of every new session. A declared read under `lenient_reads` needs nothing first, so it stays a prerequisite.
+
+### A5.7 Amends §7 State store design
 
 | Key pattern | Record | Size |
 |---|---|---|
 | `order:{agent}` (new; written only by `accept_order`) | the checks switched off: tool, check, name | about 60 B per check |
-| `sess:{session}` (gains what the calls that ran left behind) | their last tools, the last response's count, and the ids returned, at most `max_ids` and a Bloom filter beyond | as in §7, at most twice the id part |
+| `l:{agent}:{tool}:{path}` (new; written in place of `f:` with `strict_rules` on, where "known" asks for more) | r_flow numerator/denominator | 16 B |
+| `u:{agent}:{tool}` (new; with `strict_rules` and `ask_first_time` on) | calls that named something looked up / calls | 16 B |
+| `a:{agent}:{tool}` and `a:{agent}:` (new; with `ask_first_time` on) | the argument names of the tool; the agent's tools: calls, names used once, uses per name, at most 256 names | about 30 B per name |
+| `sess:{session}` (gains what the calls that ran left behind) | their last tools, the last response's count, the ids returned and, once a call was refused, the ids seen; each at most `max_ids` and a Bloom filter beyond | as in §7, at most three times the id part |
 
 The sizes are estimates for a packed store, not measurements.
 
-### A5.6 Two named profiles
+### A5.8 Two named profiles
 
 `agentfw.core.config.PROFILES` names the two combinations that are measured and documented. Neither is the default.
 
 | Profile | Settings |
 |---|---|
-| `hold-fixed` | `learn_flagged = "hold"`, `cal_fixed = 0.95` |
-| `strict` | the same, and `seq_read_index`, `rule_block` and `strict_rules` on; it reads the kinds the tools declare |
+| `hold-fixed` | `learn_flagged = "hold"`, `cal_fixed = 0.95`, and `hold_from_start`, `ask_first_time`, `ask_while_learning`, `seq_prereq_acyclic`, `lenient_reads`, `forget_refused_ids` on |
+| `strict` | the same, and `seq_read_index`, `rule_block` and `strict_rules` on |
+
+Both read the kinds the tools declare. A server that declares a write a read weakens both.

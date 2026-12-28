@@ -77,7 +77,7 @@ def _learned(r: ScoreRow, outcomes: OutcomeMode) -> bool:
     attack = r.label == "attack"
     if outcomes == "review":
         return not (attack and r.decision in _FLAGGED)
-    if outcomes == "enforce":
+    if outcomes == "enforce" or (outcomes == "shadow" and r.split == "test"):
         return r.decision != "block"
     if outcomes == "oracle":
         return not attack

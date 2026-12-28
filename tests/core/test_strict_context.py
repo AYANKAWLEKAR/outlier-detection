@@ -36,6 +36,8 @@ FAILED: Final = ResponseMeta(error=True)
 FLAGGED: Final = (Decision.BLOCK, Decision.REQUIRE_APPROVAL)
 STRICT: Final = cfg_of(ON, True)
 LOOSE: Final = cfg_of(HOLD, True)
+NO_IDS: Final = IdSnapshot(frozenset(), None)
+NOTHING_RAN: Final = Executed((), None, NO_IDS, NO_IDS)
 
 
 def executed(s: Session) -> Executed:
@@ -90,7 +92,20 @@ def test_an_answer_recorded_for_a_refused_call_is_not_used() -> None:
     """A replay of a log that has the answer of a call the replay refuses."""
     s = Session()
     s.tr.observe(s.env(LIST, {}, ResponseMeta(item_count=7, ids=(charge(1),))), Outcome.DENIED)
-    assert executed(s) == Executed((), None, IdSnapshot(frozenset(), None))
+    assert executed(s) == NOTHING_RAN
+
+
+def test_a_refused_look_up_names_nothing() -> None:
+    """A recorded stream can hold an answer for a call that was refused: nobody got it."""
+    s = Session()
+    args: Args = {"charge": charge(1)}
+    for outcome, tools in (
+        (Outcome.BLOCKED, set()),
+        (Outcome.DENIED, set()),
+        (Outcome.ALLOWED, {READ}),
+    ):
+        s.tr.observe(s.env(READ, args, ResponseMeta(item_count=1)), outcome)
+        assert s.env(WRITE, args).named_by["charge"] == (frozenset(tools),)
 
 
 def test_a_dump_keeps_it(tmp_path: Path) -> None:
@@ -192,7 +207,7 @@ def test_it_learns_from_the_same_context() -> None:
 
 def test_a_hand_built_envelope_is_judged_as_before() -> None:
     e: ActionEnvelope = Session().env(WRITE, {})
-    assert e.executed == Executed((), None, e.session_ids_seen)
+    assert e.executed == NOTHING_RAN
     eng = Engine(STRICT, hints=HINTS)
     bare = dataclasses.replace(e, executed=None)
     assert eng._judged(bare) is bare

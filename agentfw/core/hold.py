@@ -54,6 +54,8 @@ def _bucket(x: object) -> str:
 def _value_key(e: ActionEnvelope, top: DetectorScore) -> str:
     ev = top.evidence
     name = top.detector
+    if "asks" in ev:
+        return f"asks:{ev['asks']}"
     if name == "novelty":
         return _seg(str(ev.get("value_hash", "")))
     if name == "magnitude":
@@ -230,7 +232,11 @@ class HoldTable:
         if len(rec.day_sessions) < _DAY_SESSIONS:
             rec.day_sessions.add(session_id)
 
-    def touch(self, agent: str, key: str, session_id: str, ts_unix_ms: int) -> Touch:
+    def touch(
+        self, agent: str, key: str, session_id: str, ts_unix_ms: int, *, share: bool = True
+    ) -> Touch:
+        """One flagged call of this pattern. Without ``share`` any day it comes up on counts,
+        whatever ``hold_min_share`` says: what is used now and then never fills a share."""
         cfg = self.cfg
         rec = self._record(agent)
         e = rec.keys.get(key)
@@ -245,7 +251,7 @@ class HoldTable:
             e.sessions.append(session_id)
         day = ts_unix_ms // _DAY_MS
         if len(e.days) < cfg.hold_min_days:
-            if not cfg.hold_min_share:
+            if not (cfg.hold_min_share and share):
                 if day not in e.days:
                     e.days.append(day)
             else:

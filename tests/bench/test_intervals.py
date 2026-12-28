@@ -24,6 +24,19 @@ def test_known_values(k: int, n: int, lo: float, hi: float) -> None:
     assert got == pytest.approx((lo, hi), abs=2e-4)
 
 
+@pytest.mark.parametrize(
+    ("k", "n", "lo", "hi"),
+    [  # rates of ordinary calls: scipy.stats.beta gives the same bounds
+        (13, 1_394, 0.004975, 0.015894),
+        (1_394, 1_394, 0.997357, 1.0),
+        (0, 50_884, 0.0, 0.000072),
+        (612, 50_884, 0.011098, 0.013013),
+    ],
+)
+def test_counts_past_a_thousand(k: int, n: int, lo: float, hi: float) -> None:
+    assert exact_interval(k, n) == pytest.approx((lo, hi), abs=2e-6)
+
+
 def test_how_many_attacks_without_a_miss_show_ninety_percent() -> None:
     assert exact_interval(35, 35)[0] < 0.90 <= exact_interval(36, 36)[0]
 

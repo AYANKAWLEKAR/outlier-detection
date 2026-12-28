@@ -18,7 +18,7 @@ from agentfw.core.engine import Engine
 from agentfw.core.envelope import ActionEnvelope, Decision, Outcome
 from agentfw.core.trajectory.rule_block import broken_rule
 from tests.core.test_rule_block import HINTS, charge, unread_write, warm
-from tests.core.test_sequence_read import AGENT, READ, WRITE, Session, target
+from tests.core.test_sequence_read import AGENT, READ, WRITE, Args, Session, target
 from tests.core.test_strict_rules import FLAGGED, ON, cfg_of, rule_of
 
 STRICT: Final = ON
@@ -149,6 +149,81 @@ def test_a_stopped_call_is_no_longer_held_once_accepted() -> None:
     eng.accept_order(e)
     eng.update(e, Outcome.ALLOWED)
     assert eng.rule_held == 0 and eng.hold_stats()["held"] == 0
+
+
+def refund(i: int, amount: int) -> ActionEnvelope:
+    """A write without its look-up, for this amount."""
+    return Session().env(WRITE, {"charge": charge(i), "amount": amount})
+
+
+def used_to_amounts() -> Engine:
+    """Knows that the agent looks first and writes amounts of 40 to 99."""
+    eng = Engine(cfg_of(STRICT, True), hints=HINTS)
+    for i in range(200):
+        s = Session()
+        args: Args = {"charge": charge(i), "amount": 40 + i % 60}
+        for tool in (READ, WRITE):
+            e = s.env(tool, args if tool == WRITE else {"charge": charge(i)})
+            eng.score(e)
+            eng.update(e, Outcome.APPROVED)
+            s.tr.observe(e)
+    return eng
+
+
+def amounts(eng: Engine) -> dict[str, object]:
+    return {k: v for k, v in state(eng).items() if k.startswith("m:")}
+
+
+def test_an_accepted_order_is_no_word_on_the_amount() -> None:
+    """The same call is also far too large. The person said that the order is fine: the amount is
+    held back like any other flagged one."""
+    eng = used_to_amounts()
+    e = refund(9001, 50_000)
+    assert eng.score(e).decision is Decision.BLOCK
+    before = amounts(eng)
+    assert {c.check for c in eng.accept_order(e)} >= {"flow", "prereq"}
+    eng.update(e, Outcome.ALLOWED)
+    assert amounts(eng) == before
+    assert eng.hold_stats()["held"] == 1 and eng.hold_stats()["learned_unscored"] == 0
+
+
+def test_a_waiting_call_of_somebody_else_keeps_its_own_judgement() -> None:
+    """One agent's large refund waits for its outcome while another agent's order is accepted."""
+    eng = used_to_amounts()
+    s = Session()
+    s.observe(READ, {"charge": charge(9001)})
+    large = s.env(WRITE, {"charge": charge(9001), "amount": 50_000})
+    for agent, tool in (("a2", WRITE), (AGENT, "gh.other")):
+        other = dataclasses.replace(refund(9002, 50), agent_id=agent, tool_id=tool)
+        assert eng.score(large).decision in FLAGGED
+        before, held = amounts(eng), eng.hold_stats()["held"]
+        eng.accept_order(other)
+        eng.withdraw_order(OrderCheck(agent, tool, "trans", READ, 1.0, 1))
+        eng.update(large, Outcome.ALLOWED)
+        assert amounts(eng) == before and eng.hold_stats()["held"] == held + 1
+
+
+def test_a_call_allowed_before_a_check_came_back_is_judged_again() -> None:
+    (eng,) = warm(cfg_of(STRICT, True), ids=True, n=200)
+    got = eng.accept_order(straight_write(9001, ids=True))
+    e = straight_write(9100, ids=True)
+    assert eng.score(e).decision is Decision.ALLOW
+    assert all(eng.withdraw_order(c) for c in got)
+    eng.update(e, Outcome.ALLOWED)
+    assert eng.rule_held == 1
+
+
+def test_it_uses_the_threshold_the_decision_used() -> None:
+    """With ``br_mode="modulate"`` the band starts lower for a call that can do more harm."""
+    cfg = EngineConfig(br_mode="modulate", cal_fixed=1.0)
+    (eng,) = warm(cfg, ids=True, n=200, broken=30)  # the look-up is a habit of 0.84
+    e = unread_write(ids=True)
+    res = eng.score(e)
+    plain = res.threshold
+    assert plain is not None and res.fused_score < plain - cfg.cal_delta
+    assert res.decision in FLAGGED
+    assert eng.accept_order(e) != ()
+    assert eng.score(e).decision is Decision.ALLOW
 
 
 def test_a_first_step_and_a_tool_name_with_separators_are_kept_apart(tmp_path: Path) -> None:

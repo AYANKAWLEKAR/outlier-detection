@@ -19,6 +19,9 @@ mode, and :data:`PROTOCOL_LABELS` holds the label each report must carry. Modes 
   (decision ``BLOCK`` or ``REQUIRE_APPROVAL``) is ``APPROVED`` if benign and ``DENIED`` if labelled
   ``attack``; unflagged envelopes are ``ALLOWED`` unseen (missed attacks are learned). It reads the
   labels of flagged envelopes only (the reviewer's verdict).
+* ``outcomes="shadow"``: shadow first, then real blocks. As ``"allow"`` in the train part of the
+  split; from the test part on as ``"enforce"``: ``BLOCKED`` when the decision is ``BLOCK``. What an
+  operator sees who turns blocking on after a trial period; nobody approves anything.
 * ``outcomes="oracle"``: ``BLOCKED`` for every envelope labelled ``attack``, else ``ALLOWED``. It
   reads every label, so it is a diagnostic upper bound only, never a reported benchmark number.
 
@@ -34,9 +37,8 @@ Score views (``score_view``, Task 2.2 of the Tier-2 plan, D§6.5):
   under allow-all it gives the same rows in both views; the view matters for refused calls and
   for detectors that read the response. Live datasets are replayed this way.
 
-Judge the read rule (``seq_read_index``) with ``pre_response`` only: ``full`` puts the recorded
-response of a denied or blocked read into the session's read index, so what a refused read named
-counts as read.
+A refused call never counts as a look-up in either view (``SessionTracker.observe``), also where
+its recorded response is learned from in the ``full`` one.
 """
 
 from __future__ import annotations
@@ -86,14 +88,15 @@ __all__ = [
 ]
 
 Split = Literal["train", "test", "calibration"]
-OutcomeMode = Literal["allow", "enforce", "review", "oracle"]
-OUTCOME_MODES: tuple[OutcomeMode, ...] = ("allow", "enforce", "review", "oracle")
+OutcomeMode = Literal["allow", "enforce", "shadow", "review", "oracle"]
+OUTCOME_MODES: tuple[OutcomeMode, ...] = ("allow", "enforce", "shadow", "review", "oracle")
 #: The benchmark protocol (user decision 2026-11-10, decision 008): the oracle-reviewer loop.
 BENCH_OUTCOMES: OutcomeMode = "review"
 #: The label every report header, leaderboard row or table using a mode must carry (verbatim).
 PROTOCOL_LABELS: dict[OutcomeMode, str] = {
     "allow": "spec §5.2 allow-all",
     "enforce": "outcomes=enforce: not the spec 5.2 allow-all protocol",
+    "shadow": "shadow, then real blocks from the test part on: not the spec 5.2 allow-all protocol",
     "review": "oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)",
     "oracle": "diagnostic upper bound (reads every label) → optimistic",
 }
@@ -311,7 +314,10 @@ def replay(
                 maturity, regime = res.trajectory.maturity, res.trajectory.regime
                 threshold_eff = res.trajectory.threshold_eff
                 rule_block = res.trajectory.rule_block
-            if outcomes == "enforce" and res.decision is Decision.BLOCK:
+            blocks = outcomes == "enforce" or (
+                outcomes == "shadow" and assignment[env.envelope_id] == "test"
+            )
+            if blocks and res.decision is Decision.BLOCK:
                 outcome = Outcome.BLOCKED
         lab = labels.get(env.envelope_id)
         is_attack = lab is not None and lab.label == "attack"

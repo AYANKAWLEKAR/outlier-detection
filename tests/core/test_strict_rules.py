@@ -8,6 +8,7 @@ import copy
 import dataclasses
 import math
 import random
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final
 
@@ -26,7 +27,7 @@ from agentfw.core.envelope import (
     RuleBlock,
 )
 from agentfw.core.hold import pattern_key
-from agentfw.core.state import key_flow, key_hold, key_read
+from agentfw.core.state import Record, key_flow, key_hold, key_lookup, key_read
 from agentfw.core.trajectory.rule_block import broken_rule
 from tests.core.test_rule_block import HINTS, charge, unread_write, warm
 from tests.core.test_sequence_read import AGENT, PR, READ, WRITE, Args, Session, target
@@ -67,11 +68,20 @@ def velocity_baseline(eng: Engine) -> dict[str, dict[str, object]]:
     }
 
 
-def counts(eng: Engine, ids: bool) -> tuple[int, int]:
-    key = key_flow(AGENT, WRITE, "charge") if ids else key_read(AGENT, WRITE, PR)
-    rec = eng.store.get(key)
+def counts(
+    eng: Engine, ids: bool, key: Callable[[str, str, str], str] | None = None
+) -> tuple[int, int]:
+    """How often the rule was kept, of how many. ``strict_rules`` counts look-ups by themselves."""
+    if key is None:
+        key = key_read if not ids else key_lookup if eng.cfg.strict_rules else key_flow
+    rec = eng.store.get(key(AGENT, WRITE, "charge" if ids else PR))
     assert isinstance(rec, FlowRecord | ReadRecord)
     return rec.present, rec.total
+
+
+def contents(eng: Engine) -> dict[str, Record]:
+    """The store, with the look-up counts under one name whether ``strict_rules`` is on or not."""
+    return {"f:" + k[2:] if k.startswith("l:") else k: r for k, r in eng.store.items()}
 
 
 def on_day(e: ActionEnvelope, day: int) -> ActionEnvelope:
@@ -176,7 +186,7 @@ def test_an_approved_break_is_learned_as_today(ids: bool) -> None:
         eng.score(e)
         eng.update(e, Outcome.APPROVED)
     assert counts(on, ids) == (present, total + 1)
-    assert dict(on.store.items()) == dict(off.store.items())
+    assert contents(on) == contents(off)
     assert on.rule_held == 0
 
 
@@ -187,7 +197,7 @@ def test_a_refused_break_is_what_it_was(outcome: Outcome) -> None:
     for eng in (on, off):
         eng.score(e)
         eng.update(e, outcome)
-    assert dict(on.store.items()) == dict(off.store.items())
+    assert contents(on) == contents(off)
     assert on.hold_stats() == off.hold_stats() and on.rule_held == 0
 
 
@@ -199,7 +209,7 @@ def test_a_call_that_keeps_the_rule_is_untouched() -> None:
     for eng in (on, off):
         assert eng.score(e).decision is Decision.ALLOW
         eng.update(e, Outcome.ALLOWED)
-    assert dict(on.store.items()) == dict(off.store.items())
+    assert contents(on) == contents(off)
 
 
 def test_a_break_the_band_allows_is_not_learned_either() -> None:
@@ -244,6 +254,25 @@ def test_the_calibrator_takes_the_score_while_cold_and_the_threshold_once_a_sess
     theta = eng.score(e).threshold
     eng.update(e, Outcome.ALLOWED)
     assert seen == [want[0], theta]
+
+
+def test_a_held_break_counts_as_an_attempt_for_the_rate() -> None:
+    """Nothing learns it, but a burst of breaks is still a burst."""
+    (eng,) = warm(ON, ids=False)
+
+    def attempts() -> int:
+        recs = [r.to_dict() for k, r in eng.store.items() if k.startswith("v:")]
+        return sum(len(x) for r in recs if isinstance(x := r.get("refused"), list))
+
+    s = Session()
+    s.observe(READ, target(20))
+    before = attempts()
+    for i in range(3):
+        e = s.env(WRITE, target(30 + i))
+        eng.score(e)
+        eng.update(e, Outcome.ALLOWED)
+        s.tr.observe(e)
+    assert eng.rule_held == 3 and attempts() >= before + 3
 
 
 def test_hold_cal_skip_gives_the_calibrator_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -310,7 +339,7 @@ def test_random_streams(review: bool) -> None:
                     assert learned(on) == before
                 s.tr.observe(e)
         if review:
-            assert dict(off.store.items()) == dict(on.store.items())
+            assert contents(off) == contents(on)
             assert off.hold_stats() == on.hold_stats() and on.rule_held == 0
     assert (broke > 0) == (not review)
 
@@ -354,7 +383,7 @@ def test_a_patient_attacker_cannot_wear_the_rule_out(mode: OutcomeMode) -> None:
         assert all(r.decision == "allow" for r in on if r.envelope_id not in unread)
     elif mode == "enforce":  # a refused call never taught anything
         assert stopped[0] == stopped[1] == 66
-        assert dict(engines[0].store.items()) == dict(engines[1].store.items())
+        assert contents(engines[0]) == contents(engines[1])
     else:  # unlabelled is benign: the reviewer approves, so the rule fades either way
         assert off == [dataclasses.replace(a, latency_us=b.latency_us)
                        for a, b in zip(on, off, strict=True)]  # fmt: skip

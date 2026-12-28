@@ -44,6 +44,9 @@ from agentfw.core.envelope import (
     ResponseMeta,
 )
 
+NO_IDS = IdSnapshot(frozenset(), None)
+NOTHING_RAN = Executed((), None, NO_IDS, NO_IDS)
+
 FAKE60 = Path(__file__).resolve().parents[1] / "tier2" / "data" / "fake60"
 
 #: ``digest`` of the default-argument replays below, computed at the tree before Task 2.2.
@@ -302,7 +305,7 @@ def test_denied_and_blocked_rows_leave_no_response_in_the_tracker(
     assert "s1-id-0" not in second.session_ids_seen and "s1-id-1" not in third.session_ids_seen
     assert second.prior_tools == ("svc.read_item",)
     # what the calls that ran left behind: nothing, for none of them ran
-    assert third.executed == Executed((), None, IdSnapshot(frozenset(), None))
+    assert third.executed == NOTHING_RAN
 
 
 def test_an_approved_row_is_learned_with_its_response() -> None:
@@ -322,7 +325,7 @@ def test_full_view_is_unchanged_for_refused_calls() -> None:
     assert [o for _, o in det.updated] == [Outcome.DENIED] * 3
     assert all(e.response_meta is not None for e, _ in det.updated)
     assert det.scored[1].prev_response == PrevResponse("svc.read_item", 1)
-    assert det.scored[2].executed == Executed((), None, IdSnapshot(frozenset(), None))
+    assert det.scored[2].executed == NOTHING_RAN
 
 
 def test_batchfit_fit_and_score_use_the_same_view() -> None:

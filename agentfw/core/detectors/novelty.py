@@ -52,6 +52,11 @@ Cold keys (``n_total < mag_cold_n``, ruling NV1) may consult the pooled prior (Â
 scored with the prior's counts times ``prior_novelty_discount`` (D-012). With no prior the
 behaviour is exactly the formula above.
 
+Lenient reads (``lenient_reads``): an unseen value of an ID path on a tool declared a read scores
+at most ``fusion.support_line``, with evidence ``supports: "any"``: an agent that looks up records
+looks up new ones, so a new one only backs up another reason (``rule_block.backed_up``). The
+derived paths are judged in full: an id of a new kind is still new.
+
 Amendment A2 revision 2 (``hold_nov_count``): the engine calls ``count_unseen(agent, tool,
 path)`` for a held first sighting. It adds one to ``n_total``, ``n_singletons`` and
 ``n_distinct`` (creating the record if needed) without adding the value to the LRU or the
@@ -65,8 +70,9 @@ the estimate was 1).
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
+from types import MappingProxyType
 from typing import Any, ClassVar, Self
 
 import xxhash
@@ -74,6 +80,8 @@ import xxhash
 from agentfw.core.config import EngineConfig
 from agentfw.core.detectors.base import PriorSource, iter_fields, value_key
 from agentfw.core.envelope import ActionEnvelope, DetectorScore, FieldType, Scalar
+from agentfw.core.fusion import support_line
+from agentfw.core.hints import ToolHint, declared
 from agentfw.core.schema_infer import TypeView, contradicts_bool
 from agentfw.core.sketch.cms import CountMinSketch
 from agentfw.core.state import StateStore, key_nov, register_record
@@ -171,6 +179,7 @@ class NoveltyDetector:
         cfg: EngineConfig,
         priors: PriorSource | None = None,
         numeric_ref: Callable[[str, str, str], bool] | None = None,
+        hints: Mapping[str, ToolHint] = MappingProxyType({}),
     ) -> None:
         self._store = store
         self._cfg = cfg
@@ -178,6 +187,7 @@ class NoveltyDetector:
         # spec A1.3: ``numeric_ref(agent, tool, path)`` is True when magnitude can score a
         # BOOL-contradicting number of that field by its size; novelty then stays silent.
         self._numeric_ref = numeric_ref
+        self._hints = hints
 
     def _record(self, key: str) -> NoveltyRecord | None:
         rec = self._store.get(key)
@@ -238,6 +248,7 @@ class NoveltyDetector:
     def score(self, e: ActionEnvelope, types: TypeView) -> list[DetectorScore]:
         out: list[DetectorScore] = []
         numeric_ref = self._numeric_ref
+        lenient = self._cfg.lenient_reads and declared(self._hints, e.tool_id, "read")
         for path, values in iter_fields(e):
             ft = types(path)
             if ft is FieldType.BOOL:
@@ -256,6 +267,9 @@ class NoveltyDetector:
             prior = self._prior(rec, e.tool_id, path)
             ds = self._score_path(rec, prior, values, path, ft is FieldType.ID)
             if ds is not None:
+                if lenient and ft is FieldType.ID and ds.score > 0.0:
+                    top = min(ds.score, support_line(self._cfg))
+                    ds = replace(ds, score=top, evidence={**ds.evidence, "supports": "any"})
                 out.append(ds)
         return out
 

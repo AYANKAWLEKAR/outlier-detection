@@ -34,8 +34,8 @@ class EnvelopeSink(Protocol):
 
 #: Fields added after verdicts were first saved: a row without a value keeps its earlier bytes.
 _OMIT_NONE: dict[type, tuple[str, ...]] = {
-    Reason: ("unread_path", "missing_id_path"),
-    TrajectoryInfo: ("rule_block",),
+    Reason: ("unread_path", "missing_id_path", "asks"),
+    TrajectoryInfo: ("rule_block", "asked_while_learning"),
 }
 
 

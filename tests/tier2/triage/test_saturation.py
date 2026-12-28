@@ -10,7 +10,7 @@ import pytest
 
 from agentfw.bench.ablation import replay_detector
 from agentfw.bench.dataset import live_hints
-from agentfw.bench.replay import OutcomeMode, ScoreRow, SplitSpec
+from agentfw.bench.replay import OUTCOME_MODES, OutcomeMode, ScoreRow, SplitSpec
 from agentfw.core.config import EngineConfig
 from agentfw.core.engine import Engine
 from agentfw.tier2.triage import saturation as smod
@@ -175,7 +175,7 @@ def test_an_agent_warm_only_at_its_end_is_marked() -> None:
     assert "| 510 | 400 | warm at end, first test row pre-warm |" in md
 
 
-@pytest.mark.parametrize("mode", ["allow", "review", "oracle"])
+@pytest.mark.parametrize("mode", OUTCOME_MODES)
 def test_learned_counts_equal_the_real_calibrators_count(mode: OutcomeMode) -> None:
     fake60 = Path(__file__).resolve().parents[2] / "tier2" / "data" / "fake60"
     rows, det = replay_detector(

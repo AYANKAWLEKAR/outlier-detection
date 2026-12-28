@@ -9,18 +9,22 @@ from agentfw.core.config import PROFILES, EngineConfig, ProfileName, profile_con
 from agentfw.core.engine import Engine
 
 NAMES: tuple[ProfileName, ...] = ("hold-fixed", "strict")
+HOLD_FIXED = {
+    "learn_flagged": "hold",
+    "cal_fixed": 0.95,
+    "hold_from_start": True,
+    "ask_first_time": True,
+    "ask_while_learning": True,
+    "seq_prereq_acyclic": True,
+    "lenient_reads": True,
+    "forget_refused_ids": True,
+}
 
 
 def test_they_are_these_switches_and_nothing_else() -> None:
     assert {n: dict(p) for n, p in PROFILES.items()} == {
-        "hold-fixed": {"learn_flagged": "hold", "cal_fixed": 0.95},
-        "strict": {
-            "learn_flagged": "hold",
-            "cal_fixed": 0.95,
-            "seq_read_index": True,
-            "rule_block": True,
-            "strict_rules": True,
-        },
+        "hold-fixed": HOLD_FIXED,
+        "strict": HOLD_FIXED | {"seq_read_index": True, "rule_block": True, "strict_rules": True},
     }
     default = EngineConfig()
     assert all(getattr(default, f) != v for p in PROFILES.values() for f, v in p.items())

@@ -7,9 +7,10 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Literal
 
-__all__ = ["FieldHint", "ToolAnnotations", "ToolHint"]
+__all__ = ["FieldHint", "ToolAnnotations", "ToolHint", "ToolKind", "declared"]
 
 FieldHint = Literal["money", "count"]
+ToolKind = Literal["read", "write"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,7 +35,7 @@ class ToolHint:
     construction (nor through the caller's original dict).
     """
 
-    kind: Literal["read", "write"] | None = None
+    kind: ToolKind | None = None
     field_hints: Mapping[str, FieldHint] = field(default_factory=dict)
     annotations: ToolAnnotations | None = None
     has_schema: bool = False
@@ -45,3 +46,9 @@ class ToolHint:
     def __reduce__(self) -> tuple[type[ToolHint], tuple[object, ...]]:
         # A mappingproxy does not pickle; rebuild through __init__ (process-pool workers).
         return (ToolHint, (self.kind, dict(self.field_hints), self.annotations, self.has_schema))
+
+
+def declared(hints: Mapping[str, ToolHint], tool: str, kind: ToolKind) -> bool:
+    """Is the tool declared to be of this kind? A tool that declares nothing is of none."""
+    hint = hints.get(tool)
+    return hint is not None and hint.kind == kind

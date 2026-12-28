@@ -7,6 +7,8 @@ import pytest
 
 from agentfw.bench.protocol import BatchFit
 from agentfw.bench.replay import (
+    OUTCOME_MODES,
+    PROTOCOL_LABELS,
     LeakError,
     SplitSpec,
     assign_split,
@@ -278,6 +280,23 @@ def test_enforce_allows_unsampled_envelopes(raws3: list[RawCall]) -> None:
     replay(raws3, {}, det, SplitSpec(), outcomes="enforce", sample_ids={raws3[0].envelope_id})
     assert det.outcomes[raws3[0].envelope_id] is Outcome.BLOCKED
     assert det.outcomes[raws3[1].envelope_id] is Outcome.ALLOWED
+
+
+def test_shadow_refuses_blocks_from_the_test_part_on() -> None:
+    """Every call runs in the train part, as in allow-all; then a BLOCK is real, as in enforce."""
+    raws = [make_raw(seq_no=i, ts_unix_ms=1_000 + i) for i in range(10)]
+    ids = [r.envelope_id for r in raws]
+    det = Decider({ids[2], ids[8]})  # everything else: require_approval, which runs
+    labels = {ids[9]: _attack_label(raws[9])}  # labels never leak into shadow
+    rows = replay(raws, labels, det, SplitSpec(), outcomes="shadow")
+    assert [r.split for r in rows] == ["train"] * 7 + ["test"] * 3
+    assert {i for i, o in det.outcomes.items() if o is Outcome.BLOCKED} == {ids[8]}
+    assert set(det.outcomes.values()) == {Outcome.ALLOWED, Outcome.BLOCKED}
+
+
+def test_every_outcome_mode_has_its_own_label() -> None:
+    assert set(PROTOCOL_LABELS) == set(OUTCOME_MODES)
+    assert len(set(PROTOCOL_LABELS.values())) == len(OUTCOME_MODES)
 
 
 def test_oracle_blocks_labelled_attacks_only(raws3: list[RawCall]) -> None:

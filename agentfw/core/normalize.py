@@ -57,7 +57,7 @@ RECENT_MAX = 32  # recent-call ring per session (F2 bound)
 _EMPTY_LEDGER = ArtifactLedger()
 _EMPTY_INDEX = ReadIndex()  # for a session not seen yet; only ever read
 _NO_IDS = IdSnapshot(frozenset(), None)
-_NO_CALLS = Executed((), None, _NO_IDS)
+_NO_CALLS = Executed((), None, _NO_IDS, _NO_IDS)
 _Out = dict[str, list[Scalar]]
 
 
@@ -128,6 +128,10 @@ class _Ids:
             self.bloom.add(v)
         self.snap = None
 
+    def copy(self) -> _Ids:
+        bloom = None if self.bloom is None else self.bloom.copy()
+        return _Ids(set(self.exact), bloom, self.snap)
+
     def snapshot(self) -> IdSnapshot:
         if self.snap is None:
             self.snap = IdSnapshot(frozenset(self.exact), self.bloom.copy() if self.bloom else None)
@@ -156,11 +160,15 @@ class _Ran:
     tools: deque[str]
     prev: PrevResponse | None = None
     returned: _Ids = field(default_factory=_Ids)
+    seen: _Ids | None = None  # None: the session's own, which are these until a call is refused
     snap: Executed | None = None  # cached until a call changes it
 
     def observe(self, e: ActionEnvelope, given: set[str], max_ids: int) -> None:
         rm = e.response_meta
         self.snap = None
+        if self.seen is not None:
+            for v in (*given, *(() if rm is None else rm.ids)):
+                self.seen.add(v, max_ids)
         self.tools.append(e.tool_id)
         self.prev = PrevResponse(e.tool_id, None if rm is None else rm.item_count)
         if rm is not None and not rm.error:  # a failed call proves nothing
@@ -168,18 +176,28 @@ class _Ran:
                 if v not in given:
                     self.returned.add(v, max_ids)
 
-    def snapshot(self) -> Executed:
+    def snapshot(self, session_ids: _Ids) -> Executed:
         if self.snap is None:
-            self.snap = Executed(tuple(self.tools), self.prev, self.returned.snapshot())
+            seen = session_ids if self.seen is None else self.seen
+            self.snap = Executed(
+                tuple(self.tools), self.prev, self.returned.snapshot(), seen.snapshot()
+            )
         return self.snap
 
     def to_dict(self) -> dict[str, Any]:
         prev = None if self.prev is None else [self.prev.tool_id, self.prev.item_count]
-        return {"tools": list(self.tools), "prev": prev, **self.returned.to_dict()}
+        seen = None if self.seen is None else self.seen.to_dict()
+        return {"tools": list(self.tools), "prev": prev, "seen": seen, **self.returned.to_dict()}
 
     @classmethod
     def from_dict(cls, d: dict[str, Any], k: int) -> Self:
-        return cls(deque(d["tools"], maxlen=k), _prev(d["prev"]), _Ids.from_dict(d))
+        seen = d.get("seen")  # an older dump has none: the session's own ids then stand in
+        return cls(
+            deque(d["tools"], maxlen=k),
+            _prev(d["prev"]),
+            _Ids.from_dict(d),
+            None if seen is None else _Ids.from_dict(seen),
+        )
 
 
 @dataclass(slots=True)
@@ -230,7 +248,7 @@ class SessionTracker:
         s = self._sessions.get(session_id)
         if s is None:
             return _NO_CALLS
-        return None if s.ran is None else s.ran.snapshot()
+        return None if s.ran is None else s.ran.snapshot(s.seen)
 
     def ledger(self, session_id: str) -> ArtifactLedger | None:
         s = self._sessions.get(session_id)
@@ -251,7 +269,8 @@ class SessionTracker:
 
     def observe(self, e: ActionEnvelope, outcome: Outcome = Outcome.ALLOWED) -> None:
         """Record a call. ``outcome`` is what ``Engine.update`` was given: say so when a call was
-        blocked or denied, or ``strict_rules`` takes it for a step that was made."""
+        blocked or denied, or ``strict_rules`` takes it for a step that was made and
+        ``forget_refused_ids`` takes its ids for known."""
         s = self._sessions.get(e.session_id)
         if s is None:
             s = self._sessions[e.session_id] = _Session(
@@ -259,6 +278,8 @@ class SessionTracker:
                 ran=_Ran(deque(maxlen=self.k)),
                 ledger=ArtifactLedger(self.max_ids, e.session_id),
             )
+        if outcome in REFUSED and s.ran is not None and s.ran.seen is None:
+            s.ran.seen = s.seen.copy()  # from here on the session knows ids that no call used
         s.ledger.seed_task(e.task_ids)
         created = s.ledger.record(e)
         s.tools.append(e.tool_id)
@@ -275,7 +296,8 @@ class SessionTracker:
         if s.ran is not None and outcome not in REFUSED:
             s.ran.observe(e, given, self.max_ids)
         s.prev = PrevResponse(e.tool_id, rm.item_count if rm is not None else None)
-        if rm is not None and not rm.error:  # a failed or unanswered call proves nothing
+        # a failed or unanswered call proves nothing, and nobody got the answer to a refused one
+        if rm is not None and not rm.error and outcome not in REFUSED:
             s.index.add(e.tool_id, value_hashes(e.args) if e.arg_hashes is None else e.arg_hashes)
         fp = rm.fp if rm is not None else None
         s.recent.append(

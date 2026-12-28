@@ -386,6 +386,28 @@ def test_measure_detailed_passes_the_outcome_mode_to_replay(
     assert seen[-1] == "review"
 
 
+def test_measure_detailed_can_score_as_a_live_proxy_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentfw.bench import lag_probe
+    from agentfw.bench.ci_regress import CI_DATASET
+    from agentfw.bench.replay import replay
+    from agentfw.core.config import EngineConfig
+    from agentfw.synth.generate import generate
+
+    generate(CI_DATASET, tmp_path / "ds")
+    views: list[str] = []
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        views.append(kwargs["score_view"])
+        return replay(*args, **kwargs)
+
+    monkeypatch.setattr(lag_probe, "replay", spy)
+    lag_probe.measure_detailed(tmp_path / "ds", EngineConfig())
+    lag_probe.measure_detailed(tmp_path / "ds", EngineConfig(), score_view="pre_response")
+    assert views == ["full", "pre_response"]  # the default is unchanged
+
+
 def test_cli_protocol_flag_writes_the_label(tmp_path: Path) -> None:
     import json
 

@@ -12,6 +12,10 @@ Stages, in order -- final since Task 3.4: **bands on θ_eff -> gate (irreversibl
    breaks (``core.trajectory.rule_block``), and a ``REQUIRE_APPROVAL`` becomes ``BLOCK``, reported
    as ``TrajectoryInfo.rule_block``. An ``ALLOW`` or a ``BLOCK`` is left as it is. It runs only
    with hold, so never beside the gate, provisional, ceiling or enforced session stages below.
+   **New tool** (``EngineConfig.ask_while_learning``, also only with hold): while the engine says
+   that the tool is new to the agent, an ``ALLOW`` from ``cal_theta0 - cal_delta`` on becomes
+   ``REQUIRE_APPROVAL``, reported as ``TrajectoryInfo.asked_while_learning``. The engine learns
+   the call as one it did not flag.
 2. **Gate** (F4, ``gate``; ``core.trajectory.gate``, T-41). An irreversible call runs ``gate``
    (it needs the call: ``e``, its ``types`` and the sequence detector ``seq``) and the outcome is
    reported as ``TrajectoryInfo.gate``: ``block`` -> ``BLOCK`` plus flag ``PREREQ_MISSING``;
@@ -74,7 +78,7 @@ from agentfw.core.trajectory.escalate import SEVERITY, Judge, escalate
 from agentfw.core.trajectory.flags import Flag
 from agentfw.core.trajectory.gate import gate
 
-__all__ = ["HALT_REASON", "band", "decide", "session_overlay"]
+__all__ = ["HALT_REASON", "ask_early_line", "band", "decide", "session_overlay"]
 
 #: The reason of a call blocked by the session overlay (stage 6): no field, no raw id.
 HALT_REASON = Reason(
@@ -151,6 +155,11 @@ def _ceiling_stage(decision: Decision, traj: TrajectoryInfo) -> tuple[Decision, 
     return decision, out
 
 
+def ask_early_line(cfg: EngineConfig) -> float:
+    """From where on a person is asked while a tool is new: where a learned threshold starts."""
+    return cfg.cal_theta0 - cfg.cal_delta
+
+
 def decide(
     fused: float,
     traj: TrajectoryInfo,
@@ -163,16 +172,21 @@ def decide(
     judge: Judge | None = None,
     reasons: Sequence[Reason] = (),
     rule: RuleBlock | None = None,
+    new_tool: bool = False,
 ) -> tuple[Decision, TrajectoryInfo]:
     """``(decision, trajectory)`` of one call after fusion (module docstring). ``e``, ``types``
     and ``seq`` are needed only by the gate (``gate`` on and ``traj.irreversible``); ``e`` and
     ``rescore`` only by the escalation stage (``escalate`` on and an irreversible candidate),
     which shows ``judge`` the call and its ``reasons``; ``traj.maturity`` only by the ceiling
-    (``authority`` on). ``rule`` is the rule the call breaks, ``None`` unless ``rule_block``."""
+    (``authority`` on). ``rule`` is the rule the call breaks, ``None`` unless ``rule_block``;
+    ``new_tool`` says that the tool is new to the agent, never without ``ask_while_learning``."""
     decision = band(fused, traj.threshold_eff, cfg.cal_delta)
     if rule is not None and decision is Decision.REQUIRE_APPROVAL:
         decision = Decision.BLOCK
         traj = dataclasses.replace(traj, rule_block=rule)
+    elif new_tool and decision is Decision.ALLOW and fused >= ask_early_line(cfg):
+        decision = Decision.REQUIRE_APPROVAL
+        traj = dataclasses.replace(traj, asked_while_learning=True)
     if cfg.gate:
         decision, traj = _gate_stage(fused, decision, traj, cfg, e, types, seq)
     if cfg.escalate:

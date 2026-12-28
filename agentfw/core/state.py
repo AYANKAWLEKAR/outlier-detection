@@ -27,10 +27,12 @@ __all__ = [
     "DictStore",
     "Record",
     "StateStore",
+    "key_args",
     "key_cal",
     "key_flow",
     "key_hold",
     "key_kind",
+    "key_lookup",
     "key_mag",
     "key_nov",
     "key_prereq",
@@ -38,6 +40,7 @@ __all__ = [
     "key_prior_nov",
     "key_read",
     "key_sess",
+    "key_sought",
     "key_trans",
     "key_validated",
     "key_type",
@@ -183,6 +186,22 @@ def key_validated(a: str) -> str:
 
 def key_flow(a: str, t: str, p: str) -> str:
     return "f:" + _key(a, t, p)
+
+
+def key_lookup(a: str, t: str, p: str) -> str:
+    """As ``key_flow``, for ``strict_rules``, where "known" asks for more: counts made under one
+    meaning say nothing about the other."""
+    return "l:" + _key(a, t, p)
+
+
+def key_args(a: str, t: str) -> str:
+    """The argument names of an agent's tool; with ``t`` empty, which no tool id is, the agent's
+    tools."""
+    return "a:" + _key(a, t)
+
+
+def key_sought(a: str, t: str) -> str:
+    return "u:" + _key(a, t)
 
 
 def key_read(a: str, t: str, p: str) -> str:

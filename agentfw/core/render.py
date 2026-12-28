@@ -3,8 +3,8 @@
 ``render_reason(r, info, decision=...)`` reads, in order: the decision and the authority it rests
 on (maturity and the evidence count that set it, pooled prior, the decision before a cap -- or,
 when the session overlay blocked a call the ceiling had capped, that the halt overrode the cap
-(T-62) -- F4's prerequisite block when it was kept above a ceiling that would have capped it),
-what the reason
+(T-62) -- F4's prerequisite block when it was kept above a ceiling that would have capped it, and
+that a person is asked only because the tool is new to the agent), what the reason
 says, the gate's missing producer when the gate blocked, and the regime::
 
     blocked (mature: 1,140 observations); amount at 99.97th percentile (history+schemas,
@@ -17,7 +17,7 @@ and the gate contributes its path and producer tool, never a value.
 
 from __future__ import annotations
 
-from agentfw.core.envelope import Decision, Reason, TrajectoryInfo
+from agentfw.core.envelope import Ask, Decision, Reason, TrajectoryInfo
 
 __all__ = ["render_reason"]
 
@@ -27,6 +27,12 @@ _VERB = {
     Decision.ALLOW: "allowed",
 }
 _NOTICE_VERB = {"warn": "allowed with a warning", "inform": "allowed, audit only"}
+_ASKS: dict[Ask, str] = {
+    "tool": "first use of this tool",
+    "argument": "first use of argument {}",
+    "text": "text in {}, so far always a number",
+    "lookup": "names nothing that was looked up earlier in this session",
+}
 _VITAL = {
     "__loop__": "repeated identical calls",
     "__spin__": "no new information",
@@ -54,6 +60,8 @@ def _ordinal(p: float) -> str:
 
 def _what(r: Reason) -> str:
     field = r.field
+    if r.asks is not None:
+        return _ASKS[r.asks].format(field)
     observed = _count(r.observed)
     if r.detector == "magnitude":
         if r.percentile is not None:
@@ -87,6 +95,8 @@ def _authority(r: Reason, info: TrajectoryInfo, decision: Decision | None) -> st
         parts.append(maturity if n is None else f"{maturity}: {n:,} observations")
     if r.prior_used:
         parts.append("pooled prior")
+    if info.asked_while_learning:
+        parts.append("tool still new to this agent")
     if info.capped_from is not None:
         if decision is Decision.BLOCK:  # only the session overlay blocks over a cap (T-47)
             parts.append(f"session halt over a cap from {info.capped_from.value}")

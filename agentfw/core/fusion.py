@@ -2,6 +2,8 @@
 
 A NaN detector score is treated as 0 so the fused score is always finite. Every score above
 ``reason_min`` becomes a :class:`Reason`, ordered by descending score (stable on ties).
+A score that only asks (evidence ``asks``) takes no part in the sum: the fused score is at least
+that score and never more because of it.
 ``annotate`` adds the call-level facts the engine attaches to every reason it emits: the blast
 radius (only while ``br_mode`` computes one), the evidence maturity and the regime (F8, T-44).
 """
@@ -15,6 +17,7 @@ from dataclasses import dataclass
 
 from agentfw.core.config import EngineConfig
 from agentfw.core.envelope import (
+    Ask,
     BaselineSummary,
     DetectorScore,
     Maturity,
@@ -23,7 +26,7 @@ from agentfw.core.envelope import (
     Scalar,
 )
 
-__all__ = ["FusionResult", "annotate", "fuse", "reason_from"]
+__all__ = ["FusionResult", "annotate", "ask_line", "fuse", "reason_from", "support_line"]
 
 
 @dataclass(slots=True, frozen=True)
@@ -59,6 +62,7 @@ def reason_from(s: DetectorScore) -> Reason:
         else None
     )
     pm = ev.get("prereq_missing")
+    asks: Ask | None = ev.get("asks")  # type: ignore[assignment]
     unread = ev.get("unread_path") if ev.get("fired") == "read" else None
     return Reason(
         detector=s.detector,
@@ -70,21 +74,36 @@ def reason_from(s: DetectorScore) -> Reason:
         prereq_missing=pm if isinstance(pm, str) else None,
         prior_used=ev.get("prior_used") is True,
         unread_path=unread if isinstance(unread, str) else None,
+        asks=asks,
     )
 
 
+def ask_line(cfg: EngineConfig) -> float:
+    """The most a score that only asks can be: where an approval starts. 1 without a fixed
+    threshold (the engine then refuses such scores at start-up)."""
+    return 1.0 if cfg.cal_fixed is None else cfg.cal_fixed - cfg.cal_delta
+
+
+def support_line(cfg: EngineConfig) -> float:
+    """The most a score that only backs up another can be: just enough to add the bonus to it."""
+    return math.nextafter(cfg.fusion_bonus_gate, 1.0)
+
+
 def fuse(scores: Sequence[DetectorScore], cfg: EngineConfig) -> FusionResult:
-    top1 = top2 = 0.0
+    top1 = top2 = ask = 0.0
     cleaned: list[tuple[float, DetectorScore]] = []
     for s in scores:
         v = 0.0 if math.isnan(s.score) else s.score
         cleaned.append((v, s))
-        if v > top1:
-            top1, top2 = v, top1
-        elif v > top2:
-            top2 = v
+        if v > top2:
+            if "asks" in s.evidence:
+                ask = max(ask, v)
+            elif v > top1:
+                top1, top2 = v, top1
+            else:
+                top2 = v
     fused = top1 + (cfg.fusion_bonus if top2 > cfg.fusion_bonus_gate else 0.0)
-    fused = min(1.0, max(0.0, fused))
+    fused = min(1.0, max(0.0, fused, ask))
     hits = sorted((c for c in cleaned if c[0] > cfg.reason_min), key=lambda c: -c[0])
     return FusionResult(fused, tuple(reason_from(s) for _, s in hits))
 

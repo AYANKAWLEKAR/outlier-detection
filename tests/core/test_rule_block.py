@@ -13,7 +13,7 @@ from typing import Any, Final
 import pytest
 
 from agentfw.bench.replay import OutcomeMode, SplitSpec, replay
-from agentfw.core.config import EngineConfig
+from agentfw.core.config import EngineConfig, profile_config
 from agentfw.core.engine import Engine
 from agentfw.core.envelope import (
     ActionEnvelope,
@@ -445,6 +445,37 @@ def test_a_partly_known_session_asks_with_the_same_score(monkeypatch: pytest.Mon
     assert (known.decision, partly.decision) == (Decision.BLOCK, Decision.REQUIRE_APPROVAL)
     assert known.fused_score == partly.fused_score
     assert partly.reasons[0].unread_path == PR  # the person still sees what was missing
+
+
+@pytest.mark.parametrize("ids", [False, True])
+def test_what_is_only_guessed_never_blocks_under_the_real_threshold(ids: bool) -> None:
+    """``strict``'s threshold is 0.95 and a rule kept by all of 200 writes scores 1.0. In a session
+    whose early calls are forgotten, "nobody looked it up" is a guess: a person is asked."""
+    cfg = profile_config("strict").replace(seq_read_index=not ids)
+    (eng,) = warm(cfg, ids=ids, n=200, broken=0)
+    out = []
+    for lost in (False, True):
+        s = Session()
+        s.observe(READ, {"charge": charge(9001)} if ids else target(20))
+        if lost:
+            s.truncate()
+        out.append(eng.score(s.env(WRITE, {"charge": charge(9002)} if ids else target(30))))
+    known, partly = out
+    assert (known.decision, partly.decision) == (Decision.BLOCK, Decision.REQUIRE_APPROVAL)
+    assert known.fused_score == 1.0 and 0.9499 < partly.fused_score < 0.95  # as high as asking goes
+    assert partly.reasons == known.reasons  # the person sees what was missing
+
+
+def test_a_partly_known_session_still_blocks_what_is_known() -> None:
+    """The required step is missing too: the last tools are known, so this is no guess."""
+    (eng,) = warm(profile_config("strict"), ids=False, n=200, broken=0)
+    s = Session()
+    s.observe("x.other", {})
+    s.truncate()
+    res = eng.score(s.env(WRITE, target(30)))
+    (hit,) = [x for x in res.per_detector if x.detector == "sequence"]
+    assert hit.evidence["index_truncated"] is True and hit.evidence["prereq_missing"] == READ
+    assert res.decision is Decision.BLOCK
 
 
 def test_a_partly_known_session_is_marked_only_where_the_index_is_used() -> None:

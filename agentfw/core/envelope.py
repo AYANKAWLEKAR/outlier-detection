@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 __all__ = [
     "REFUSED",
     "ActionEnvelope",
+    "Ask",
     "BaselineSummary",
     "Decision",
     "DetectorResult",
@@ -64,6 +65,10 @@ Maturity = Literal["mature", "warm", "cold", "bare"]
 Notice = Literal["warn", "inform"]
 #: The rule whose clear break blocks a call (``core.trajectory.rule_block``).
 RuleBlock = Literal["read", "lookup"]
+#: What a person is asked about, and nothing is blocked for (``EngineConfig.ask_first_time``): the
+#: first use of a tool or an argument, a text in a number field, a write that names nothing that
+#: was looked up.
+Ask = Literal["tool", "argument", "text", "lookup"]
 
 
 class FieldType(StrEnum):
@@ -197,6 +202,7 @@ class Executed:
     tools: tuple[str, ...]  # the last ones, as many as ``prior_tools`` holds
     prev: PrevResponse | None
     returned: IdSnapshot  # ids that a call returned without an error and had not been given
+    seen: IdSnapshot  # every id a call was given or returned: ``session_ids_seen`` of these calls
 
 
 @dataclass(slots=True, frozen=True)
@@ -299,6 +305,8 @@ class Reason:
     #: The argument path whose id was not seen earlier in the session, set only when that made
     #: the engine block (``EngineConfig.rule_block``). Left out as ``unread_path`` is.
     missing_id_path: str | None = dataclasses.field(default=None, repr=False)
+    #: What a person is asked about (``EngineConfig.ask_first_time``). Left out as the two above.
+    asks: Ask | None = dataclasses.field(default=None, repr=False)
 
 
 @dataclass(slots=True, frozen=True)
@@ -345,6 +353,9 @@ class TrajectoryInfo:
     #: when no rule did, a call the threshold blocks included. Left out of ``repr`` always and of
     #: the verdict sink's output while ``None``.
     rule_block: RuleBlock | None = dataclasses.field(default=None, repr=False)
+    #: ``True`` when a person is asked only because the tool is still new to the agent
+    #: (``EngineConfig.ask_while_learning``); else ``None``, left out as ``rule_block``.
+    asked_while_learning: bool | None = dataclasses.field(default=None, repr=False)
 
 
 @dataclass(slots=True, frozen=True)
