@@ -11,7 +11,7 @@ from typing import Final
 
 import pytest
 
-from agentfw.core.config import EngineConfig
+from agentfw.core.config import EngineConfig, profile_config
 from agentfw.core.detectors.first_time import NameCounts
 from agentfw.core.detectors.sequence import OrderCheck
 from agentfw.core.engine import Engine
@@ -205,6 +205,53 @@ def test_a_person_can_say_so_once() -> None:
     assert check == OrderCheck(AGENT, REFUND, "sought", "*", 1.0, 60)
     assert eng.score(e).decision is Decision.ALLOW and eng.accept_order(e) == ()
     assert eng.withdraw_order(check) and eng.score(e).decision is ASK
+
+
+def refund_after(
+    eng: Engine, i: int, look: Args, args: Args, o: Outcome, *,
+    ids: tuple[str, ...] = (), partly: bool = False,
+) -> DetectorResult:  # fmt: skip
+    """A look-up that names more than the customer, or returns other ids; then the refund."""
+    s = Session()
+    answer = ResponseMeta(item_count=1, ids=ids) if ids else found(i)
+    s.tr.observe(s.env(FIND, {"customer": f"case {i % 7}", **look}, answer))
+    if partly:
+        s.truncate()
+    return step(eng, s, REFUND, {"amount": 40 + i % 9, **args}, ResponseMeta(), o)
+
+
+def test_a_usual_word_is_no_target() -> None:
+    """The look-up named the currency too; that is nothing that was looked up."""
+    eng = Engine(ON, hints=HINTS)
+    usd: Args = {"currency": "usd"}
+    for i in range(60):
+        by: Args = {"payment_intent": intent(i)} if i < 6 else {"charge": charge(i)}
+        refund_after(eng, i, usd, by | usd, Outcome.APPROVED)
+    foreign: Args = {"payment_intent": intent(9000), **usd}
+    assert asked(refund_after(eng, 7000, usd, foreign, Outcome.BLOCKED)) == ["lookup"]
+
+
+def test_an_id_of_an_old_kind_is_a_target_where_ids_come() -> None:
+    eng = Engine(ON, hints=HINTS)
+    for i in range(301):
+        name = f"legacy-{i}" if i % 20 == 0 and i else charge(i)
+        res = refund_after(eng, i, {}, {"charge": name}, Outcome.APPROVED, ids=(name,))
+    assert asked(res) == []  # the last one: legacy-300
+
+
+def test_a_partly_known_session_teaches_no_habit() -> None:
+    eng = Engine(ON, hints=HINTS)
+    for i in range(20):  # let through: nobody can say whether these were looked up
+        other: Args = {"charge": charge(5000 + i)}
+        refund_after(eng, i, {}, other, Outcome.ALLOWED, partly=True)
+    for i in range(20, 80):
+        refund_after(eng, i, {}, {"charge": charge(i)}, Outcome.APPROVED)
+    assert asked(refund_after(eng, 7000, {}, {}, Outcome.BLOCKED)) == ["lookup"]
+
+
+def test_of_two_questions_both_are_put() -> None:
+    res = refund(refunder(profile_config("strict"), 20, others=0), {"memo": "x"})
+    assert (res.decision, asked(res)) == (ASK, ["lookup", "argument"])
 
 
 def test_teaches_nothing() -> None:

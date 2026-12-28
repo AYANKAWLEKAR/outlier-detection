@@ -152,6 +152,19 @@ def change(i: int, **new: Any) -> list[dict[str, Any]]:
     return [r | new if k == i else r for k, r in enumerate(doc()["rows"])]
 
 
+def ablation(over: dict[str, Any]) -> dict[str, Any]:
+    """The profile without a detector, and without the setting that works through it."""
+    named = {"name": "hold-fixed", "settings": HOLD | over, "outcomes": BOTH}
+    return named | {"detector": "engine-no-novelty"}
+
+
+def test_a_configuration_no_engine_starts_with_is_found_before_any_data_is_read() -> None:
+    probe = {"kind": "flood", "name": "x", "settings": {"strict_rules": True}, "modes": ["allow"]}
+    with pytest.raises(ValueError, match="x: strict_rules needs"):
+        Protocol.model_validate(doc(probes=[*doc()["probes"], probe]))
+    Protocol.model_validate(doc(rows=[*doc()["rows"], ablation({"ask_first_time": False})]))
+
+
 @pytest.mark.parametrize(
     ("rows", "message"),
     [
@@ -166,6 +179,7 @@ def change(i: int, **new: Any) -> list[dict[str, Any]]:
         (change(1, settings={"learn_flagged": "hold", "cal_fixed": 0.9}), "its profile"),
         (change(2, settings={}), "PRE_A1_SWITCHES"),
         (change(0, settings={"cal_fixd": 0.95}), "cal_fixd"),
+        ([*doc()["rows"], ablation({})], "hold-fixed: ask_first_time needs the novelty detector"),
         ([*doc()["rows"], doc()["rows"][0]], "twice"),
     ],
 )
@@ -405,7 +419,7 @@ def every_kind() -> dict[str, Any]:
         default | {"data": "no-attacks"},
         default | {"data": "new-agents"},
         {"name": "hold-fixed", "settings": HOLD, "outcomes": BOTH, "data": "new-agents"},
-        {"name": "hold-fixed", "settings": HOLD, "outcomes": BOTH, "detector": "engine-no-novelty"},
+        ablation({"ask_first_time": False}),
     ]
     flood = {"kind": "flood", "name": "hold-fixed", "settings": HOLD, "modes": ["allow"]}
     return doc(
@@ -575,7 +589,7 @@ def test_every_main_row_has_the_ablation_numbers(
         data / f"seed{SEED}-main",
         "engine-no-novelty",
         SplitSpec(),
-        profile_config("hold-fixed"),
+        profile_config("hold-fixed").replace(ask_first_time=False),
         "allow",
         hints=live_hints(data / f"seed{SEED}-main"),
         score_view="pre_response",

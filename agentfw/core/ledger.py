@@ -74,8 +74,7 @@ class ArtifactLedger:
                 self.session_id,
                 self.max_entries,
             )
-        self._bloom.add(v)
-        return True
+        return self._bloom.add(v)
 
     def seed_task(self, ids: Iterable[str]) -> None:
         for v in ids:

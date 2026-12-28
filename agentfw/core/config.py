@@ -128,11 +128,13 @@ class EngineConfig:
     # True: a required step that itself needs this tool first, directly or through other steps, is
     # no requirement. docs/decisions/020-opt-in-profiles.md.
     seq_prereq_acyclic: bool = False
-    # Lenient reads (2026-12-28, opt-in; reads the kinds the tools declare). A read changes nothing,
-    # but one in an unusual order, or of a record never read before, was stopped like a write, and
-    # with it the look-up a write asks for. True: for a declared read the order only adds to a burst
-    # of calls, and a new record id only backs up another reason. Every other new value, how much
-    # is read and how fast is judged as before. docs/decisions/020-opt-in-profiles.md.
+    # Lenient reads (2026-12-28, opt-in; needs cal_fixed and the kinds the tools declare). A read
+    # changes nothing, but one in an unusual order, or of a record never read before, was stopped
+    # like a write, and with it the look-up a write asks for. True: for a declared read the order
+    # only adds to a burst of calls, and a new record id only backs up another reason, once the
+    # argument has brought ``type_min_obs`` different ones; far more new ones in a day than on any
+    # recent day are a question of their own. Every other new value, how much is read and how fast
+    # is judged as before. docs/decisions/020-opt-in-profiles.md.
     lenient_reads: bool = False
     # Age discount (F6, Task 2.3): ``s_trans`` of a tool this agent has used fewer than ``age_h``
     # times is scaled by ``ω = c0[tool] / age_h`` (0 at first use, 1 from the ``age_h``-th
@@ -292,7 +294,8 @@ class EngineConfig:
     # docs/superpowers/specs/2026-12-24-warm-up-ceiling-design.md. None: off.
     cal_warm_ceiling: float | None = None
     # Fixed threshold (2026-12-27, opt-in). A value is the threshold of every agent from the first
-    # call on, so nothing an agent does moves it; ``cal_theta0`` and ``cal_blend_n`` play no part.
+    # call on, so nothing an agent does moves it; ``cal_blend_n`` plays no part, and ``cal_theta0``
+    # only where ``ask_while_learning`` sets its lower line (``cal_theta0 - cal_delta``).
     # The calibrator still counts, for ``hold_warm_n``. More than ``cal_delta``, at most 1.
     # docs/decisions/020-opt-in-profiles.md. None: each agent's own quantile, as above.
     cal_fixed: float | None = None

@@ -15,7 +15,7 @@ import pytest
 
 from agentfw.core.config import EngineConfig
 from agentfw.core.detectors.sequence import SequenceDetector, ToolKindRecord
-from agentfw.core.engine import Engine
+from agentfw.core.engine import ALL_DETECTORS, KNOWN_DETECTORS, Engine
 from agentfw.core.envelope import ActionEnvelope, Decision, Outcome, ResponseMeta
 from agentfw.core.hints import ToolHint
 from agentfw.core.normalize import SessionTracker
@@ -49,6 +49,29 @@ def ready(cfg: EngineConfig, hints: dict[str, ToolHint] = KINDS) -> Engine:
     (eng,) = warm(cfg, ids=True)
     eng.hints = eng._sequence._hints = hints  # the same history, more tools declared
     return eng
+
+
+def test_vital_signs_change_no_decision_in_a_partly_known_session() -> None:
+    """They are reported and never fused, here neither: the same call sent again and again."""
+    got = []
+    for enabled in (ALL_DETECTORS, KNOWN_DETECTORS):
+        eng = Engine(cfg_of(ON, True, cal_fixed=0.95), hints=KINDS, enabled=enabled)
+        for i in range(200):
+            s = Session()
+            for tool in (READ, WRITE):
+                run(eng, s, tool, {"charge": charge(i)}, ResponseMeta(), Outcome.APPROVED)
+        s = Session()
+        s.observe(READ, {"charge": charge(5)})
+        s.truncate()
+        row = []
+        for _ in range(5):
+            e = s.env(WRITE, TARGET)
+            res = eng.score(e)
+            row.append((res.decision, res.fused_score))
+            eng.update(e, Outcome.BLOCKED)
+            s.tr.observe(e, Outcome.BLOCKED)
+        got.append(row)
+    assert got[0] == got[1] and got[0][0][0] is Decision.REQUIRE_APPROVAL
 
 
 # -- what the session remembers --------------------------------------------------------------------

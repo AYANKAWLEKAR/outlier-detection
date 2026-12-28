@@ -109,6 +109,31 @@ def test_ids_overflow_to_bloom_and_sessions_isolated() -> None:
     assert "ch_0000000001" not in normalize(make_raw(session_id="s2"), tr).session_ids_seen
 
 
+def test_far_more_ids_than_a_session_holds_stay_apart_from_unknown_ones() -> None:
+    """The set of what was seen, what was looked up and what has a producer: none may come to say
+    yes to everything, or a session that pages through a long list knows every id."""
+    tr = SessionTracker(max_ids=10)
+    for page in range(100):
+        ids = tuple(f"ch_{page:03d}{i:07d}" for i in range(100))
+        tr.observe(make_env(make_raw(seq_no=page, response_meta=ResponseMeta(ids=ids)), tr))
+    e, ledger = normalize(make_raw(seq_no=100), tr), tr.ledger("s1")
+    assert e.executed is not None and ledger is not None
+    for known in (e.session_ids_seen, e.executed.returned, ledger):
+        assert all(f"ch_{page:03d}{i:07d}" in known for page in range(100) for i in range(100))
+        assert sum(f"ch_zz{i:08d}" in known for i in range(10_000)) < 100
+
+
+def test_the_exact_ids_are_frozen_once_there_are_no_more() -> None:
+    tr = SessionTracker(max_ids=10)
+    seen = []
+    for page in range(3):
+        ids = tuple(f"ch_{page:03d}{i:07d}" for i in range(10))
+        tr.observe(make_env(make_raw(seq_no=page, response_meta=ResponseMeta(ids=ids)), tr))
+        seen.append(normalize(make_raw(seq_no=page + 1), tr).session_ids_seen)
+    assert seen[1].exact is seen[2].exact and seen[1].bloom is not seen[2].bloom
+    assert "ch_0020000001" in seen[2] and "ch_0020000001" not in seen[1]
+
+
 def test_normalize_does_not_observe_and_snapshot_is_immutable() -> None:
     tr = SessionTracker()
     before = normalize(make_raw(args={"id": "ch_AAAAAAAAAA"}), tr)

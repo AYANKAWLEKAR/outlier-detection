@@ -3,16 +3,21 @@
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Final
 
 import pytest
 
 from agentfw.core.config import EngineConfig
+from agentfw.core.detectors.sequence import PrereqRecord
 from agentfw.core.engine import Engine
 from agentfw.core.envelope import Outcome, ResponseMeta
 from agentfw.core.hints import ToolHint
-from tests.core.test_sequence_read import READ, WRITE, Session
+from agentfw.core.normalize import SessionTracker
+from agentfw.core.state import key_prereq
+from tests.core.test_sequence_read import AGENT, READ, WRITE, Session
 from tests.core.test_strict_context import LIST, part, step
 
 OFF: Final = EngineConfig(learn_flagged="hold", cal_fixed=0.95)
@@ -61,8 +66,9 @@ def test_a_step_that_can_come_first_stays_required() -> None:
 
 
 def test_who_needs_a_round_without_being_in_it_goes_on_needing_it() -> None:
-    eng = taught(ON, *[(*RING[:2] * 10, WRITE)] * 60, hints={})
-    assert [missing_first(eng, t) for t in RING[:2]] == [None, None]
+    a, b = RING[:2]
+    eng = taught(ON, *[(*(a, b) * 10, WRITE), (*(b, a) * 10, WRITE)] * 30, hints={})
+    assert [missing_first(eng, t) for t in (a, b)] == [None, None]
     assert missing_first(eng, WRITE) == RING[1]  # by name, the first of the two
 
 
@@ -72,3 +78,90 @@ def test_a_round_through_a_declared_read(free: bool) -> None:
     nothing, a session can begin with the read, so the write goes on needing it."""
     eng = taught(ON.replace(lenient_reads=free), (READ, WRITE) * 60, hints=KINDS)
     assert missing_first(eng, WRITE) == (READ if free else None)
+
+
+def test_a_round_of_six_steps_can_begin_anywhere() -> None:
+    """A step has only the four before it behind it: the round closes through other steps."""
+    steps = tuple(f"crm.step{i}" for i in range(6))
+    eng = taught(ON, steps * 60, hints={})
+    assert [missing_first(eng, t) for t in steps] == [None] * 6
+
+
+# -- which of them really comes first --------------------------------------------------------------
+
+LOOK, APPROVE, PAY = "bank.look", "bank.approve", "bank.pay"
+TASKS: Final = (LOOK, APPROVE, PAY)
+
+
+@pytest.mark.parametrize("tasks", [1, 10, 20, 60])
+def test_many_tasks_in_a_session_do_not_hide_what_comes_first(tasks: int) -> None:
+    """From the second task on each step has the others behind it. The first use in each session
+    shows that the approval comes before the payment, and not the other way round."""
+    eng = taught(ON, *[TASKS * tasks] * max(10, 60 // tasks), hints={})
+    assert missing_first(eng, PAY) == APPROVE
+    assert missing_first(eng, APPROVE) == LOOK
+    assert missing_first(eng, LOOK) is None
+
+
+def test_it_takes_ten_sessions_to_show() -> None:
+    """Fewer can begin the same way by chance."""
+    for n, first in ((9, None), (10, APPROVE)):
+        assert missing_first(taught(ON, *[TASKS * 20] * n, hints={}), PAY) == first
+
+
+def test_rounds_that_begin_anywhere_stay_free() -> None:
+    rounds = [(RING[i % 3 :] + RING[: i % 3]) * 20 for i in range(30)]
+    eng = taught(ON, *rounds, hints={})
+    assert [missing_first(eng, t) for t in RING] == [None] * 3
+
+
+def test_only_what_ran_shows_what_comes_first() -> None:
+    """A payment that was refused is not the session's first one."""
+    eng = Engine(ON, hints={})
+    for _ in range(12):
+        s = Session()
+        step(eng, s, PAY, {}, None, Outcome.BLOCKED)
+        for tool in TASKS * 20:
+            step(eng, s, tool, {}, ResponseMeta(), Outcome.APPROVED)
+    rec = eng.store.get(key_prereq(AGENT, PAY))
+    assert isinstance(rec, PrereqRecord)
+    assert (rec.first_n, rec.first) == (12, {LOOK: 12, APPROVE: 12})
+
+
+def test_what_ran_in_a_session_survives_a_restart(tmp_path: Path) -> None:
+    s = Session()
+    for tool in ("x.a", "x.b", "x.c", "x.d", "x.e", "x.f"):  # more than the last four
+        s.observe(tool, {})
+    s.tr.observe(s.env("x.refused", {}, None), Outcome.DENIED)
+    s.tr.dump(tmp_path / "t.jsonl")
+    s.tr = SessionTracker.load(tmp_path / "t.jsonl")
+    ran = s.env(PAY, {}).executed
+    assert ran is not None and ran.used == frozenset(f"x.{c}" for c in "abcdef")
+
+
+def test_a_session_whose_beginning_is_unknown_shows_nothing() -> None:
+    """Continued from an older dump: which tools it ran before the last four was not written."""
+    eng = Engine(ON, hints={})
+    s = Session()
+    e = s.env(PAY, {})
+    assert e.executed is not None
+    eng.update(
+        dataclasses.replace(e, executed=dataclasses.replace(e.executed, used=None)),
+        Outcome.APPROVED,
+    )
+    rec = eng.store.get(key_prereq(AGENT, PAY))
+    assert isinstance(rec, PrereqRecord) and (rec.n_y, rec.first_n) == (1, 0)
+
+
+def test_the_record_says_nothing_of_it_while_the_switch_is_off(tmp_path: Path) -> None:
+    kept = {}
+    for cfg in (OFF, ON):
+        eng = taught(cfg, *[TASKS * 20] * 12, hints={})
+        eng.store.dump(tmp_path / "s")
+        again = Engine(cfg)
+        again.store.load(tmp_path / "s")
+        assert missing_first(again, PAY) == missing_first(eng, PAY) != None  # noqa: E711
+        rec = eng.store.get(key_prereq(AGENT, PAY))
+        assert isinstance(rec, PrereqRecord)
+        kept[cfg] = rec.to_dict().keys() & {"first_n", "first"}
+    assert kept == {OFF: set(), ON: {"first_n", "first"}}

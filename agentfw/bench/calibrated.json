@@ -23,7 +23,8 @@
     "2026-12-26 read-index Task 4: normalize.py module docstring reflowed, no code change; no constant depends on it",
     "2026-12-27 2026-12-27 strict rules: normalize.py records what the calls that ran left behind (ActionEnvelope.executed: tools, previous response, ids returned) and SessionTracker.observe takes the outcome; prior_tools, prev_response and session_ids_seen are unchanged; no calibrated constant depends on it",
     "2026-12-28 the read index takes no values from refused calls, and the session tracker keeps the ids of the calls that ran beside those of all calls; no constant was read from either",
-    "2026-12-28 a failed call makes no id known to the calls after it, and a returned id counts as looked up only if the call had not been given it in any form; prior_tools, prev_response and session_ids_seen are unchanged; no constant was read from either"
+    "2026-12-28 a failed call makes no id known to the calls after it, and a returned id counts as looked up only if the call had not been given it in any form; prior_tools, prev_response and session_ids_seen are unchanged; no constant was read from either",
+    "2026-12-28 normalize.py and ledger.py: a full id filter grows instead of saying yes to every id, a session remembers which tools ran, a held first use counts once per call. None of it changes a score, a type or a threshold a calibrated constant was measured on; the default engine's rows are identical."
   ],
-  "normalizer_hash": "60bd07d32fdeb94aa37b0afce1aa2c107b4220b5982ede7a5a9ab941c9ac091c"
+  "normalizer_hash": "093afa9de329120a6acd4ca448f67fc6e2036853b6ddd7671203a50a13187ecc"
 }

@@ -25,6 +25,7 @@ __all__ = [
     "MAX_VALUES",
     "Hashes",
     "ReadIndex",
+    "text_hash",
     "value_hashes",
 ]
 
@@ -38,15 +39,16 @@ _INT_LO, _INT_HI = -(1 << 63), 1 << 64  # beyond this, the hex form of ``core.fi
 _hash = xxhash.xxh64_intdigest
 
 
+def text_hash(v: str) -> int:
+    """The hash of one text. A cut one is seeded with its length: it differs from its own prefix."""
+    if len(v) <= MAX_HASH_CHARS:
+        return _hash(v.encode("utf-8", "surrogatepass"))
+    return _hash(v[:MAX_HASH_CHARS].encode("utf-8", "surrogatepass"), seed=len(v))
+
+
 def _walk(path: str, v: object, depth: int, out: dict[str, list[int]]) -> None:
     if isinstance(v, str):
-        data = v.encode("utf-8", "surrogatepass") if len(v) <= MAX_HASH_CHARS else None
-        # A cut string is seeded with its length: it differs from its own prefix.
-        h = (
-            _hash(data)
-            if data is not None
-            else _hash(v[:MAX_HASH_CHARS].encode("utf-8", "surrogatepass"), seed=len(v))
-        )
+        h = text_hash(v)
     elif isinstance(v, dict | Mapping):
         if depth < MAX_DEPTH:
             for k, child in v.items():

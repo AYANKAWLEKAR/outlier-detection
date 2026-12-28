@@ -17,7 +17,11 @@ Prerequisites (b): per (agent, tool Y) we count Y-observations in which tool X w
 ``update`` refreshes it and ``score`` never writes (it recomputes if stale).
 With ``seq_prereq_acyclic`` a mined X that itself needs Y first, directly or through other mined
 steps, is no prerequisite of Y (``_needs``): in long sessions each of two alternating tools is
-found before the other, and both rules would stop the first call of every new session.
+found before the other, and both rules would stop the first call of every new session. Unless it is
+plain which comes first: X stays one when it had run before the session's first Y in at least
+``prereq_rate`` of ``_FIRST_MIN`` or more sessions (``ActionEnvelope.executed.used``; the record's
+``first``). An agent that does many tasks in one session shows nowhere else that it approves before
+it pays.
 With ``lenient_reads`` a tool declared a read may be called in any order: (a) and (b) then score
 at most just above ``fusion_bonus_gate``, the evidence says ``supports: "velocity"``, the engine
 counts the score only together with a burst of calls (``rule_block.backed_up``), and
@@ -63,7 +67,9 @@ scoring is causal.
 
 Switched off by a person (``accept``, ``Engine.accept_order``): a check on a stopped call can be
 ended for one agent, tool and name (the previous tool, the required tool, or the argument path);
-that part then scores 0 there until ``withdraw``. Learning goes on as if it were on.
+that part then scores 0 there until ``withdraw``. Meanwhile the check learns nothing from the
+calls it would have stopped: its record stands still, and a required tool counts as used. So
+switched on again it protects as before.
 
 ``is_new``: the agent has used the tool fewer than ``type_min_obs + novelty_full_n`` times, and it
 is not a declared read (``ask_while_learning``).
@@ -91,7 +97,7 @@ from agentfw.core.envelope import ActionEnvelope, DetectorScore, FieldType, Ledg
 from agentfw.core.fusion import ask_line, support_line
 from agentfw.core.hints import ToolHint, ToolKind, declared
 from agentfw.core.patterns import is_id_like
-from agentfw.core.read_index import value_hashes
+from agentfw.core.read_index import text_hash
 from agentfw.core.schema_infer import TypeView
 from agentfw.core.state import (
     StateStore,
@@ -138,6 +144,7 @@ _NAMES = {
 }
 #: The question about a write that names nothing that was looked up: in any argument.
 _SOUGHT, _ANY = "sought", "*"
+_FIRST_MIN = 10  # sessions that show which of two tools comes first
 
 
 @register_record
@@ -186,23 +193,32 @@ class PrereqRecord:
     n_y: int
     cnt: dict[str, int]
     cached: tuple[int, frozenset[str]]  # (n_y at compute time, mined set)
+    first_n: int  # sessions whose first call of Y was learned (``seq_prereq_acyclic``)
+    first: dict[str, int]  # in how many of them each tool had run before it
 
     def __init__(
         self,
         n_y: int = 0,
         cnt: dict[str, int] | None = None,
         cached: tuple[int, frozenset[str]] | None = None,
+        first_n: int = 0,
+        first: dict[str, int] | None = None,
     ) -> None:
         self.n_y = n_y
         self.cnt = {} if cnt is None else cnt
         self.cached = (0, frozenset()) if cached is None else cached
+        self.first_n = first_n
+        self.first = {} if first is None else first
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        out: dict[str, object] = {
             "n_y": self.n_y,
             "cnt": dict(sorted(self.cnt.items())),
             "cached": [self.cached[0], sorted(self.cached[1])],
         }
+        if self.first_n:  # omitted while empty: dumped state stays as it was without the switch
+            out["first_n"], out["first"] = self.first_n, dict(sorted(self.first.items()))
+        return out
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Self:
@@ -211,6 +227,8 @@ class PrereqRecord:
             int(d["n_y"]),
             {t: int(n_) for t, n_ in d["cnt"].items()},
             (int(n), frozenset(str(t) for t in items)),
+            int(d.get("first_n", 0)),
+            {str(t): int(n_) for t, n_ in d.get("first", {}).items()},
         )
 
 
@@ -400,10 +418,11 @@ class SequenceDetector:
         rec = self._store.get(key_prereq(agent, tool))
         return self._mined(rec) if isinstance(rec, PrereqRecord) else frozenset()
 
-    def _needs(self, agent: str, step: str, tool: str) -> bool:
+    def _needs(self, agent: str, step: str, tool: str, no: set[str]) -> bool:
         """Does ``step`` need ``tool`` first, itself or through other steps? Not through a step
-        whose place in the order stops nothing (``lenient_reads``)."""
-        todo, done = [step], set[str]()
+        whose place in the order stops nothing (``lenient_reads``). ``no``: steps already found not
+        to, for the next question about the same call."""
+        todo, done = [step], set(no)
         while todo:
             x = todo.pop()
             if x == tool:
@@ -412,7 +431,13 @@ class SequenceDetector:
                 continue
             done.add(x)
             todo.extend(self.prerequisites(agent, x))
+        no |= done
         return False
+
+    def _comes_first(self, rec: PrereqRecord, step: str) -> bool:
+        """Had ``step`` nearly always run before a session's first call of ``rec``'s tool?"""
+        n = rec.first_n
+        return n >= _FIRST_MIN and rec.first.get(step, 0) / n >= self._cfg.prereq_rate
 
     def _s_prereq(self, e: ActionEnvelope, off: Off = _NONE_OFF) -> tuple[float, dict[str, object]]:
         rec = self._store.get(key_prereq(e.agent_id, e.tool_id))
@@ -420,7 +445,12 @@ class SequenceDetector:
             return 0.0, {"prereq_missing": None, "n_prereq": 0}
         missing = sorted(self._mined(rec) - set(e.prior_tools))
         if missing and self._cfg.seq_prereq_acyclic:
-            missing = [x for x in missing if not self._needs(e.agent_id, x, e.tool_id)]
+            no = set[str]()
+            missing = [
+                x
+                for x in missing
+                if self._comes_first(rec, x) or not self._needs(e.agent_id, x, e.tool_id, no)
+            ]
         if off:
             missing = [x for x in missing if (e.tool_id, "prereq", x) not in off]
         if not missing:
@@ -488,7 +518,7 @@ class SequenceDetector:
                     return True
                 if named is None:  # once per path: a call can list thousands of ids
                     named = self._named_elsewhere(e, path)
-                return bool(named) and value_hashes({path: v})[path][0] in named
+                return bool(named) and text_hash(v) in named
 
             return looked_up
         seen = e.session_ids_seen
@@ -557,9 +587,10 @@ class SequenceDetector:
 
     def _names_sought(self, e: ActionEnvelope, types: TypeView) -> bool:
         """Does any argument name an id that was looked up?"""
-        for path, values in e.flat_args.items():
-            typed = types(path) is FieldType.ID
-            ids = [v for v in values if isinstance(v, str) and (typed or is_id_like(v))]
+        flat = e.flat_args
+        typed = {p for p in flat if types(p) is FieldType.ID}
+        for path in sorted(flat, key=lambda p: p not in typed):  # those first: nearly always enough
+            ids = [v for v in flat[path] if isinstance(v, str) and (path in typed or is_id_like(v))]
             if ids and any(map(self._known_ids(e, path, None), ids)):
                 return True
         return False
@@ -582,8 +613,10 @@ class SequenceDetector:
             return 0.0, rec.total
         return share, rec.total
 
-    def _update_sought(self, e: ActionEnvelope, types: TypeView, approved: bool) -> None:
-        if not self.is_write(e.agent_id, e.tool_id) or (e.index_truncated and not approved):
+    def _update_sought(self, e: ActionEnvelope, types: TypeView, approved: bool, off: Off) -> None:
+        if not self.is_write(e.agent_id, e.tool_id) or (e.tool_id, _SOUGHT, _ANY) in off:
+            return
+        if e.index_truncated and not approved:
             return  # as for the look-up rule: which calls named the ids is only partly known
         key = key_sought(e.agent_id, e.tool_id)
         rec = self._store.get(key)
@@ -643,11 +676,13 @@ class SequenceDetector:
         n = deepest if unread is None else best_n
         return best, {"unread_path": unread, "r_read": best, "n_read": n}
 
-    def _update_read(self, e: ActionEnvelope, approved: bool) -> None:
+    def _update_read(self, e: ActionEnvelope, approved: bool, off: Off) -> None:
         if e.index_truncated and not approved:
             return  # what this session read is only partly known
         known: dict[frozenset[str], bool] = {}
         for path, hashes, named in self._named(e):
+            if (e.tool_id, "read", path) in off:
+                continue
             read = self._is_read(named, known)
             sig = hashes[0]
             if len(hashes) > 1:
@@ -766,6 +801,7 @@ class SequenceDetector:
     ) -> None:
         if irreversible and self._cfg.seq_age_discount:
             self._validate(e)
+        off = self._off(e.agent_id)
         key = key_trans(e.agent_id)
         trec = self._trans(e.agent_id)
         if trec is None:
@@ -773,11 +809,12 @@ class SequenceDetector:
             self._store.put(key, trec)
         k2, k1 = _contexts(e.prior_tools)
         t = e.tool_id
-        d2 = trec.c2.setdefault(k2, {})
-        d2[t] = d2.get(t, 0) + 1
-        d1 = trec.c1.setdefault(k1, {})
-        d1[t] = d1.get(t, 0) + 1
-        trec.c0[t] = trec.c0.get(t, 0) + 1
+        if (t, "trans", k1) not in off:
+            d2 = trec.c2.setdefault(k2, {})
+            d2[t] = d2.get(t, 0) + 1
+            d1 = trec.c1.setdefault(k1, {})
+            d1[t] = d1.get(t, 0) + 1
+        trec.c0[t] = trec.c0.get(t, 0) + 1  # how often the tool is used at all, too
         trec.tools.add(t)
 
         pkey = key_prereq(e.agent_id, t)
@@ -785,16 +822,22 @@ class SequenceDetector:
         if not isinstance(prec, PrereqRecord):
             prec = PrereqRecord()
             self._store.put(pkey, prec)
+        ended = {x for tool, check, x in off if tool == t and check == "prereq"}
         prec.n_y += 1
-        for x in set(e.prior_tools):
+        for x in {*e.prior_tools, *ended}:
             prec.cnt[x] = prec.cnt.get(x, 0) + 1
+        used = None if e.executed is None else e.executed.used
+        if self._cfg.seq_prereq_acyclic and used is not None and t not in used:
+            prec.first_n += 1
+            for x in used | ended:
+                prec.first[x] = prec.first.get(x, 0) + 1
         prec.cached = (prec.n_y, self._mine(prec))
 
-        self._update_flow(e, types, approved)
+        self._update_flow(e, types, approved, off)
         if self._cfg.strict_rules and self._cfg.ask_first_time:
-            self._update_sought(e, types, approved)
+            self._update_sought(e, types, approved, off)
         if self._cfg.seq_read_index:
-            self._update_read(e, approved)
+            self._update_read(e, approved, off)
 
     def _validate(self, e: ActionEnvelope) -> None:
         """An irreversible call consumed these producers' output: lift their age discount."""
@@ -808,7 +851,7 @@ class SequenceDetector:
             self._store.put(key, vrec)
         vrec.tools |= producers
 
-    def _update_flow(self, e: ActionEnvelope, types: TypeView, approved: bool) -> None:
+    def _update_flow(self, e: ActionEnvelope, types: TypeView, approved: bool, off: Off) -> None:
         kkey = key_kind(e.agent_id, e.tool_id)
         krec = self._store.get(kkey)
         if not isinstance(krec, ToolKindRecord):
@@ -833,6 +876,8 @@ class SequenceDetector:
             if not strs:
                 continue
             krec.has_id_arg = True
+            if (e.tool_id, "flow", path) in off:
+                continue
             if self._cfg.strict_rules and e.index_truncated and not approved:
                 continue  # which calls named the ids is only partly known
             fkey = self._flow_key(e.agent_id, e.tool_id, path)

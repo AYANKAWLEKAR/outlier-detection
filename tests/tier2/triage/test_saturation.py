@@ -140,6 +140,8 @@ def test_saturation_replays_both_protocols(monkeypatch: pytest.MonkeyPatch, tmp_
         n_cal_first_test=None,  # no test row
     )
     assert out["review"]["a1"].attack_share_of_learned_rows == 0.0
+    fixed = saturation(tmp_path, EngineConfig(cal_fixed=0.95), score_view="pre_response")
+    assert fixed["allow"]["a1"].pre_warm is False  # four samples of 500, and nothing to wait for
 
 
 def test_markdown_prints_both_protocols_and_marks_pre_warm_rows() -> None:

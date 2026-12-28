@@ -65,7 +65,7 @@ from agentfw.bench.gate import PRE_A1_ROW, dataset_census, sensitivity_refusal, 
 from agentfw.bench.live_split import gate_rows
 from agentfw.bench.metrics import GatePreview, cold_start_curve, gate_preview
 from agentfw.bench.new_agents import write_agents
-from agentfw.bench.registry import ENGINE_VARIANTS, make_bench_detector
+from agentfw.bench.registry import ENGINE_VARIANTS, make_bench_detector, make_detector
 from agentfw.bench.replay import (
     OutcomeMode,
     ScoreRow,
@@ -78,6 +78,7 @@ from agentfw.bench.replay import (
 from agentfw.bench.sweeps import PRE_A1_SWITCHES
 from agentfw.core.config import EngineConfig, ProfileName, profile_config
 from agentfw.core.envelope import Label, RawCall
+from agentfw.core.hints import ToolHint
 from agentfw.synth.generate import GenerateConfig, generate, sw1_config
 
 __all__ = [
@@ -133,6 +134,14 @@ class _Named(_Frozen):
     def config(self) -> EngineConfig:
         return EngineConfig().replace(**self.settings)
 
+    def _starts(self, detector: str = "engine") -> None:
+        """An engine refuses some settings together, or without a detector they work through. That
+        is found here: in the middle of a read it would cost the seeds."""
+        try:
+            make_detector(detector, cfg=self.config(), hints={"x.get": ToolHint(kind="read")})
+        except ValueError as err:
+            raise ValueError(f"{self.name}: {err}") from err
+
 
 class Row(_Named):
     """One line of the protocol: a configuration on one kind of data under some replay modes.
@@ -154,6 +163,7 @@ class Row(_Named):
             raise ValueError(f"{self.name}: no outcome mode, or one given twice")
         if (one := set(_BOTH) & set(self.outcomes)) and one != set(_BOTH):
             raise ValueError(f"{self.name}: both protocols or neither (spec A1.5 rule 1)")
+        self._starts(self.detector)
         return self
 
 
@@ -176,6 +186,7 @@ class Probe(_Named):
         known = _MODES[self.kind]
         if not self.modes or set(self.modes) - set(known):
             raise ValueError(f"the modes of a {self.kind} probe are {known}, not {self.modes}")
+        self._starts()
         return self
 
 

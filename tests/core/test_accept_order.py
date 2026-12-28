@@ -12,13 +12,17 @@ from typing import Any, Final
 
 import pytest
 
-from agentfw.core.config import EngineConfig
+from agentfw.core.config import EngineConfig, profile_config
 from agentfw.core.detectors.sequence import OrderCheck
 from agentfw.core.engine import Engine
-from agentfw.core.envelope import ActionEnvelope, Decision, Outcome
+from agentfw.core.envelope import ActionEnvelope, Decision, Outcome, ResponseMeta
 from agentfw.core.trajectory.rule_block import broken_rule
+from tests.core.test_names_nothing_looked_up import FIND as FIND_CHARGE
+from tests.core.test_names_nothing_looked_up import HINTS as REFUND_HINTS
+from tests.core.test_names_nothing_looked_up import REFUND, asked, found, intent, refunder
 from tests.core.test_rule_block import HINTS, charge, unread_write, warm
 from tests.core.test_sequence_read import AGENT, READ, WRITE, Args, Session, target
+from tests.core.test_strict_context import step
 from tests.core.test_strict_rules import FLAGGED, ON, cfg_of, rule_of
 
 STRICT: Final = ON
@@ -84,6 +88,16 @@ def test_what_is_only_a_guess_is_not_ended(ids: bool) -> None:
     assert "prereq" in {c.check for c in got} <= {"prereq", "trans"}
 
 
+def test_without_strict_rules_a_missing_look_up_is_no_guess() -> None:
+    """There the look-up rule goes by the ids the session saw, and those are never lost."""
+    (eng,) = warm(EngineConfig(learn_flagged="hold", rule_block=True), ids=True, n=200)
+    s = Session()
+    s.observe(READ, {"charge": charge(1)})
+    s.truncate()
+    e = s.env(WRITE, {"charge": charge(9001)})
+    assert e.index_truncated and [c.check for c in eng.accept_order(e)] == ["flow"]
+
+
 def test_nothing_else_moves() -> None:
     (eng,) = warm(cfg_of(STRICT, True), ids=True, n=200)
     e = straight_write(9001, ids=True)
@@ -136,6 +150,48 @@ def test_a_tool_after_an_unusual_one_is_accepted_for_that_pair() -> None:
     assert parts(eng, after())["trans"] > 0.0
 
 
+@pytest.mark.parametrize("n", [20, 25, 30, 35, 59])
+@pytest.mark.parametrize("name", ["hold-fixed", "strict"])
+def test_one_word_is_enough_while_the_tool_is_new(name: Any, n: int) -> None:
+    """The lower line of a new tool applies to every check the call failed, also when the usual
+    line stopped it: or the next call like it would be stopped for the check in between."""
+    eng = Engine(profile_config(name), hints=HINTS)
+    for i in range(n):
+        s = Session()
+        for tool in (READ, WRITE):
+            e = s.env(tool, {"charge": charge(i)}, ResponseMeta(item_count=1))
+            eng.score(e)
+            eng.update(e, Outcome.APPROVED)
+            s.tr.observe(e)
+    assert eng.score(straight_write(9001, ids=True)).decision in FLAGGED
+    assert eng.accept_order(straight_write(9001, ids=True)) != ()
+    assert eng.score(straight_write(9002, ids=True)).decision is Decision.ALLOW
+
+
+def test_the_word_on_a_call_stopped_for_its_amount_ends_no_check() -> None:
+    """Seven refunds in ten were looked up: under the line, once the tool is no longer new."""
+    eng = Engine(profile_config("hold-fixed"), hints=REFUND_HINTS)
+    for i in range(200):
+        s = Session()
+        step(eng, s, FIND_CHARGE, {"customer": f"case {i % 7}"}, found(i), Outcome.APPROVED)
+        args: Args = {"amount": 40 + i % 9, "charge": charge(i if i % 10 < 7 else 5000 + i)}
+        step(eng, s, REFUND, args, ResponseMeta(), Outcome.APPROVED)
+    s = Session()
+    s.tr.observe(s.env(FIND_CHARGE, {"customer": "case 1"}, found(7000)))
+    e = s.env(REFUND, {"amount": 90_000, "charge": charge(9000)})
+    assert eng.score(e).decision is Decision.BLOCK and eng.accept_order(e) == ()
+
+
+def test_the_word_covers_what_a_refused_look_up_left_open() -> None:
+    (eng,) = warm(cfg_of(STRICT, True), ids=True, n=200)
+    s = Session()
+    s.tr.observe(s.env(READ, {"charge": charge(9001)}, None), Outcome.BLOCKED)
+    e = s.env(WRITE, {"charge": charge(9001)})
+    assert eng.score(e).decision is Decision.BLOCK
+    assert {c.check for c in eng.accept_order(e)} >= {"prereq", "flow"}
+    assert eng.score(e).decision is Decision.ALLOW
+
+
 def test_it_can_be_taken_back() -> None:
     (eng,) = warm(cfg_of(STRICT, True), ids=True, n=200)
     e = straight_write(9001, ids=True)
@@ -148,6 +204,46 @@ def test_it_can_be_taken_back() -> None:
     assert (now.fused_score, now.decision) == (was.fused_score, was.decision)
     assert state(eng) == before  # nothing left behind
     assert not eng.withdraw_order(dataclasses.replace(got[0], agent_id="nobody"))
+
+
+@pytest.mark.parametrize("ids", [False, True])
+def test_taken_back_after_a_while_it_protects_as_before(ids: bool) -> None:
+    """A check that is off learns nothing: a hundred calls that broke it are no reason to drop it.
+    What the calls showed besides is learned."""
+    (eng,) = warm(cfg_of(STRICT, ids), ids=ids, n=200)
+    e = straight_write(9001, ids=ids)
+    before = parts(eng, e)
+    got = eng.accept_order(e)
+    for i in range(100):
+        later = straight_write(9200 + i, ids=ids)
+        assert eng.score(later).decision is Decision.ALLOW
+        eng.update(later, Outcome.ALLOWED)
+    assert eng._sequence.n_tool(AGENT, WRITE) == 300
+    for c in got:
+        assert eng.withdraw_order(c)
+    after = parts(eng, e)
+    assert all(after[c.check] >= before[c.check] - 0.01 for c in got)
+    assert eng.score(e).decision is Decision.BLOCK
+
+
+def test_the_question_about_a_target_comes_back_too() -> None:
+    """The one that asks about a write which names nothing that was looked up."""
+    eng = refunder(profile_config("strict"), 80)
+
+    def nameless(i: int) -> ActionEnvelope:
+        s = Session()
+        s.tr.observe(s.env(FIND_CHARGE, {"customer": "case 1"}, found(i)))
+        return s.env(REFUND, {"amount": 40, "payment_intent": intent(9000 + i)})
+
+    e = nameless(0)
+    assert asked(eng.score(e)) == ["lookup"]
+    (got,) = [c for c in eng.accept_order(e) if c.check == "sought"]
+    for i in range(1, 60):
+        later = nameless(i)
+        assert asked(eng.score(later)) == []
+        eng.update(later, Outcome.ALLOWED)
+    assert eng.withdraw_order(got)
+    assert asked(eng.score(e)) == ["lookup"]
 
 
 def test_accepted_calls_are_learned_like_any_other() -> None:

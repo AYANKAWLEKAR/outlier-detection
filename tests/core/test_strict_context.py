@@ -12,7 +12,7 @@ from typing import Final
 import orjson
 import pytest
 
-from agentfw.core.config import EngineConfig
+from agentfw.core.config import EngineConfig, profile_config
 from agentfw.core.detectors.sequence import PrereqRecord
 from agentfw.core.engine import Engine
 from agentfw.core.envelope import (
@@ -25,7 +25,9 @@ from agentfw.core.envelope import (
     PrevResponse,
     ResponseMeta,
 )
+from agentfw.core.hints import ToolHint
 from agentfw.core.normalize import SessionTracker
+from agentfw.core.render import render_reason
 from agentfw.core.state import key_prereq
 from tests.core.test_rule_block import HINTS, charge, warm
 from tests.core.test_sequence_read import AGENT, READ, WRITE, Args, Session
@@ -37,7 +39,7 @@ FLAGGED: Final = (Decision.BLOCK, Decision.REQUIRE_APPROVAL)
 STRICT: Final = cfg_of(ON, True)
 LOOSE: Final = cfg_of(HOLD, True)
 NO_IDS: Final = IdSnapshot(frozenset(), None)
-NOTHING_RAN: Final = Executed((), None, NO_IDS, NO_IDS)
+NOTHING_RAN: Final = Executed((), None, NO_IDS, NO_IDS, frozenset())
 
 
 def executed(s: Session) -> Executed:
@@ -211,3 +213,74 @@ def test_a_hand_built_envelope_is_judged_as_before() -> None:
     eng = Engine(STRICT, hints=HINTS)
     bare = dataclasses.replace(e, executed=None)
     assert eng._judged(bare) is bare
+
+
+# -- one large answer ------------------------------------------------------------------------------
+
+ROWS: Final = "crm.list"
+
+
+def pager(cfg: EngineConfig) -> Engine:
+    """Lists of 20 to 24 rows, five in a session."""
+    eng = Engine(cfg, hints={ROWS: ToolHint(kind="read")})
+    for i in range(60):
+        s = Session()
+        for _ in range(5):
+            meta = ResponseMeta(item_count=20 + i % 5)
+            step(eng, s, ROWS, {"page": 1}, meta, Outcome.APPROVED)
+    return eng
+
+
+def asked(res: DetectorResult) -> list[object]:
+    return [p.evidence["asks"] for p in res.per_detector if "asks" in p.evidence]
+
+
+def after_answers(*counts: int) -> Session:
+    s = Session()
+    for n in counts:
+        s.tr.observe(s.env(ROWS, {"page": 1}, ResponseMeta(item_count=n)))
+    return s
+
+
+def test_one_large_answer_stops_a_call_and_then_only_asks() -> None:
+    """A refused call leaves the session where it was, with the large answer the last one. It would
+    stop every call from then on, and nobody could say a word to it."""
+    eng = pager(profile_config("strict"))
+    s, got = after_answers(22, 22, 22, 90_000), []
+    for o in (Outcome.BLOCKED, Outcome.DENIED, Outcome.APPROVED, Outcome.ALLOWED):
+        meta = None if o in (Outcome.BLOCKED, Outcome.DENIED) else ResponseMeta(item_count=22)
+        res = step(eng, s, ROWS, {"page": 1}, meta, o)
+        got.append((res.decision, asked(res)))
+    ask = (Decision.REQUIRE_APPROVAL, ["answer"])
+    assert got == [(Decision.BLOCK, []), ask, ask, (Decision.ALLOW, [])]
+
+
+def test_a_refused_call_does_not_hide_the_answer_before_it() -> None:
+    """Nor does it make an ordinary answer worth a question."""
+    eng = pager(profile_config("strict"))
+    for n, refused, expected in (
+        (90_000, False, Decision.BLOCK),
+        (90_000, True, Decision.REQUIRE_APPROVAL),
+        (22, True, Decision.ALLOW),
+    ):
+        s = after_answers(22, 22, 22, n)
+        if refused:
+            s.tr.observe(s.env(ROWS, {"page": 1}, None), Outcome.BLOCKED)
+        assert eng.score(s.env(ROWS, {"page": 1}, None)).decision is expected
+
+
+def test_the_question_says_how_large_the_answer_was() -> None:
+    eng = pager(profile_config("strict"))
+    s = after_answers(22, 22, 22, 90_000)
+    s.tr.observe(s.env(ROWS, {"page": 1}, None), Outcome.BLOCKED)
+    res = eng.score(s.env(ROWS, {"page": 1}, None))
+    assert res.trajectory is not None
+    text = render_reason(res.reasons[0], res.trajectory, decision=res.decision)
+    assert "the last answer held 90000 items, far more than usual" in text
+
+
+def test_without_strict_rules_a_refused_call_is_the_last_one() -> None:
+    eng = pager(profile_config("hold-fixed"))
+    s = after_answers(22, 22, 22, 90_000)
+    s.tr.observe(s.env(ROWS, {"page": 1}, None), Outcome.BLOCKED)
+    assert asked(eng.score(s.env(ROWS, {"page": 1}, None))) == []

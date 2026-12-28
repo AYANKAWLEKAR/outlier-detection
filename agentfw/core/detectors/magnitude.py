@@ -50,6 +50,9 @@ envelope (call k+1), so a blocked k+1 never moves the response baseline ("score 
 update"). The envelope's own ``response_meta.item_count`` is never pushed directly; as a
 consequence a session's last response is never learned (accepted trade-off). With
 ``mag_resp_signal=False`` (Open Decision 5 sweep) the response signal is neither scored nor learned.
+Under ``strict_rules`` a refused call leaves the answer before it the last one, so one large answer
+would stop every later call of the session: once a call was refused after it
+(``PrevResponse.judged``) its size only asks (evidence ``asks: "answer"``, ``fusion.ask_line``).
 
 Every score's evidence carries ``n`` (0 when no record exists), ``direction`` and
 ``prior_used``, including cold and non-finite scores.
@@ -62,7 +65,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, ClassVar, Self, get_args
 
@@ -79,6 +82,7 @@ from agentfw.core.detectors.base import (
     squash,
 )
 from agentfw.core.envelope import ActionEnvelope, DetectorScore, FieldType, Scalar
+from agentfw.core.fusion import ask_line
 from agentfw.core.hints import ToolHint
 from agentfw.core.patterns import try_number
 from agentfw.core.schema_infer import TypeView, contradicts_bool
@@ -329,6 +333,9 @@ class MagnitudeDetector:
         if self._cfg.mag_resp_signal and prev is not None and prev.item_count is not None:
             ref = self._ref(agent, prev.tool_id, RESP_FIELD)
             ds = self._score_values(ref, (prev.item_count,), RESP_FIELD, {"tool": prev.tool_id})
+            if ds is not None and prev.judged:
+                ev = {**ds.evidence, "asks": "answer"}
+                ds = replace(ds, score=min(ds.score, ask_line(self._cfg)), evidence=ev)
             if ds is not None:
                 out.append(ds)
         return out

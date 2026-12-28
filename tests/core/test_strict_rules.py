@@ -137,6 +137,11 @@ def test_a_rule_whose_break_nobody_would_see_is_refused(over: dict[str, Any], li
     Engine(EngineConfig().replace(learn_flagged="hold", rule_block=True, **over))
 
 
+def test_the_rules_need_the_detector_that_knows_them() -> None:
+    with pytest.raises(ValueError, match="strict_rules needs the sequence detector"):
+        Engine(ON, enabled=frozenset({"magnitude", "novelty", "velocity"}))
+
+
 def test_off_by_default() -> None:
     assert EngineConfig().strict_rules is False
 
@@ -417,3 +422,31 @@ def test_the_counter_is_zeroed_by_reset() -> None:
     assert eng.rule_held == 1
     eng.reset()
     assert eng.rule_held == 0
+
+
+# -- what the person reads -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("ids", [False, True])
+@pytest.mark.parametrize("strict", [True, False])
+def test_every_stopped_call_names_the_argument_that_broke_the_rule(ids: bool, strict: bool) -> None:
+    """Also one that is over the threshold by its own score, where the rule adds nothing. With
+    ``rule_block`` alone the reasons stay as they are published."""
+    cfg = cfg_of(ON if strict else HOLD, ids, cal_fixed=0.95)
+    (eng,) = warm(cfg, ids=ids, n=200)
+    res = eng.score(unread_write(ids=ids))
+    assert res.trajectory is not None and res.decision is Decision.BLOCK
+    assert res.trajectory.rule_block is None  # its score alone
+    rule, path = rule_of(ids)
+    first = res.reasons[0]
+    named = first.missing_id_path if rule == "lookup" else first.unread_path
+    assert (named == path) is (strict or not ids)  # an unread path was always named
+    assert len([r for r in res.reasons if r.detector == "sequence"]) == 1
+
+
+def test_a_call_that_runs_says_nothing_of_a_rule() -> None:
+    (eng,) = warm(cfg_of(ON, True, cal_fixed=0.95), ids=True, n=200)
+    s = Session()
+    s.observe(READ, {"charge": charge(1)})
+    res = eng.score(s.env(WRITE, {"charge": charge(1)}))
+    assert res.decision is Decision.ALLOW and res.reasons == ()

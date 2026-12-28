@@ -85,6 +85,10 @@ def test_the_first_payments_to_a_stranger(n: int, off: Decision, on: Decision) -
     assert res.trajectory.asked_while_learning is (True if (off, on) == (ALLOW, ASK) else None)
 
 
+def test_a_tool_is_new_until_its_sixtieth_call() -> None:
+    assert [known(ON, n)._sequence.is_new(AGENT, PAY) for n in (59, 60)] == [True, False]
+
+
 def test_a_declared_read_is_not_asked_earlier() -> None:
     eng = known(ON, 40)
     e = Session().env(FIND, {"query": "every bill there ever was"})
@@ -118,13 +122,9 @@ def test_a_person_can_accept_the_order_that_was_asked_about() -> None:
     assert eng.score(e).decision is ALLOW
 
 
-def test_without_the_order_detector_nobody_counts_a_tool_s_calls() -> None:
-    eng = Engine(ON, enabled=frozenset({"novelty"}), hints=HINTS)
-    for i in range(40):
-        send(eng, payment(i), Outcome.APPROVED)
-    assert eng._sequence.n_tool(AGENT, PAY) == 0
-    res = send(eng, payment(to=STRANGER))
-    assert 0.5 <= res.fused_score < 0.85 and res.decision is ALLOW
+def test_the_order_detector_counts_a_tool_s_calls() -> None:
+    with pytest.raises(ValueError, match="ask_while_learning needs the sequence detector"):
+        Engine(ON, enabled=frozenset({"novelty"}), hints=HINTS)
 
 
 def test_what_the_person_reads() -> None:

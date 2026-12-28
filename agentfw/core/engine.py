@@ -90,10 +90,11 @@ agent's own threshold and "flagged" means what it means with every switch off. E
 is refused at start-up, each refused item named in the error: ``br_mode="modulate"``, ``gate``,
 ``session_enforce``, ``authority`` and ``provisional`` (each can change a call's decision, and
 what hold does with such a call is not built), ``flow_ledger`` and ``seq_age_discount`` (they
-move scores, so hold with one of them is a different scoring candidate), the ``vital`` detector
-(open decision T-30), and an injected judge, whether passed to the constructor or assigned to
-``Engine.judge`` later (``None`` is always accepted). A configuration with one lifted and one
-refused switch is refused. With ``sessions`` on, a held call is recorded in its session's flag
+move scores, so hold with one of them is a different scoring candidate), and an injected judge,
+whether passed to the constructor or assigned to ``Engine.judge`` later (``None`` is always
+accepted). A configuration with one lifted and one refused switch is refused. The ``vital`` detector
+runs with it (T-30): it is reported only, and no call is held for what it says.
+With ``sessions`` on, a held call is recorded in its session's flag
 window, call count, verdict and fused mass like every executed call: the session book records
 the call before the hold branch returns. Nothing flows the other way: no trajectory signal (a
 blast radius, an escalation, a session's density, verdict or mass) ever grants, speeds up or
@@ -209,6 +210,7 @@ switch. Off: decisions are unchanged.
 from __future__ import annotations
 
 import dataclasses
+import logging
 import math
 from collections.abc import Mapping, Sequence
 from time import perf_counter_ns
@@ -277,6 +279,7 @@ ALL_DETECTORS = frozenset(DETECTOR_ORDER)
 VITAL = "vital"
 KNOWN_DETECTORS = ALL_DETECTORS | {VITAL}
 
+_log = logging.getLogger(__name__)
 _LEARN = frozenset({Outcome.ALLOWED, Outcome.APPROVED})
 _FLAGGED = frozenset({Decision.BLOCK, Decision.REQUIRE_APPROVAL})  # as the replay's review loop
 _HOLD_STATS = (
@@ -314,6 +317,12 @@ _TRAJECTORY_SWITCHES = (
 _HOLD_LIFTED: frozenset[tuple[str, object]] = frozenset(
     {("br_mode", "score"), ("escalate", True), ("sessions", True)}
 )
+#: The detector a setting works through: without it the setting would be off and nobody told.
+_NEEDS = MappingProxyType(
+    {"strict_rules": "sequence", "ask_while_learning": "sequence", "ask_first_time": "novelty"}
+)
+#: Settings that go by what the tools declare: nothing declared, and they do little.
+_BY_KIND = ("seq_read_index", "strict_rules", "lenient_reads")
 _NO_HINTS: Mapping[str, ToolHint] = MappingProxyType({})
 #: Flags the provisional lifecycle raises on a later call (``provisional.advance``).
 _LIFECYCLE = frozenset({Flag.UNRESOLVED, Flag.OFF_TRACK})
@@ -356,6 +365,9 @@ _Scored = tuple[
     tuple[DetectorScore, ...],
     tuple[_Pattern, ...],
 ]
+#: What has to recur in a share of a day's sessions: every pattern but a first time, which recurs
+#: on days. Too many new records and a large answer are asked about, but they are no first time.
+_SHARED = frozenset[object]({None, "records", "answer"})
 #: The detectors that say more of a call than that it brings a new value.
 _BEYOND_NEW = ALL_DETECTORS - {"novelty"}
 
@@ -466,6 +478,19 @@ class Engine:
         if cfg.ask_while_learning and not cfg.hold_from_start:
             # a learned threshold starts at the same line and leaves it as the agent goes on
             raise ValueError("ask_while_learning needs hold_from_start")
+        if cfg.lenient_reads and cfg.cal_fixed is None:
+            # it asks about too many new records: a question ends at the line of a fixed threshold
+            raise ValueError("lenient_reads needs cal_fixed")
+        for name in ("ask_first_time", "ask_while_learning", "lenient_reads"):
+            if getattr(cfg, name) and not cfg.cal_delta > 0.0:
+                # no line for a question under that of a block: a first use would be blocked, and
+                # nobody could let it in
+                raise ValueError(f"{name} needs cal_delta > 0, got {cfg.cal_delta}")
+        for name, detector in _NEEDS.items():
+            if getattr(cfg, name) and detector not in enabled:
+                raise ValueError(f"{name} needs the {detector} detector")
+        if cfg.forget_refused_ids and cfg.flow_ledger:
+            raise ValueError("forget_refused_ids does nothing with flow_ledger, which keeps them")
         if cfg.hold_warm_n < 0:
             raise ValueError(f"hold_warm_n must be >= 0, got {cfg.hold_warm_n}")
         if not 0.0 <= cfg.hold_min_share <= 1.0:  # NaN fails too
@@ -502,6 +527,11 @@ class Engine:
                 refused.append("a judge")
             if refused:
                 raise ValueError(_hold_refusal(refused))
+        by_kind = [n for n in _BY_KIND if getattr(cfg, n)]
+        if by_kind and not any(h.declares for h in hints.values()):
+            _log.warning(
+                "no tool declares whether it reads or writes: %s can do little", ", ".join(by_kind)
+            )
         self.cfg = cfg
         self.store: StateStore = DictStore() if store is None else store
         self.enabled = frozenset(enabled)
@@ -553,11 +583,7 @@ class Engine:
             or self._book is not None
         )
         # Asks and never blocks, so it is not one of the fused detectors
-        self._first = (
-            FirstTime(self.store, cfg) if cfg.ask_first_time and "novelty" in self.enabled else None
-        )
-        # The order detector counts an agent's calls of a tool; without it none is ever known
-        self._asks_early = cfg.ask_while_learning and "sequence" in self.enabled
+        self._first = FirstTime(self.store, cfg) if cfg.ask_first_time else None
         nov = built["novelty"]
         self._novelty = (
             nov if isinstance(nov, NoveltyDetector) and "novelty" in self.enabled else None
@@ -646,13 +672,17 @@ class Engine:
     def _judged(self, e: ActionEnvelope) -> ActionEnvelope:
         """The call as it stands after the calls that ran. ``strict_rules``: a refused call leaves
         the session where it was: what stopped a call stops it again, and a refused call is no
-        step before the next one. ``forget_refused_ids``: it makes no id known."""
+        step before the next one. Only the size of the last answer is a question from then on.
+        ``forget_refused_ids``: a refused call makes no id known."""
         ran = e.executed
         if ran is None:
             return e
         changed: dict[str, Any] = {}
         if self.cfg.strict_rules and (ran.tools != e.prior_tools or ran.prev != e.prev_response):
-            changed = {"prior_tools": ran.tools, "prev_response": ran.prev}
+            prev = ran.prev
+            if prev is not None and prev != e.prev_response and self.cfg.cal_fixed is not None:
+                prev = dataclasses.replace(prev, judged=True)  # no line for a question without it
+            changed = {"prior_tools": ran.tools, "prev_response": prev}
         if self.cfg.forget_refused_ids and ran.seen is not e.session_ids_seen:
             changed["session_ids_seen"] = ran.seen
         return dataclasses.replace(e, **changed) if changed else e
@@ -698,9 +728,10 @@ class Engine:
             if self._learns_flagged(agent, per, theta):
                 stats["learned_cold"] += 1
             else:
-                # a first time recurs on days, not in a share of them
                 touched = [
-                    self._hold.touch(agent, p.key, e.session_id, e.ts_unix_ms, share=p.asks is None)
+                    self._hold.touch(
+                        agent, p.key, e.session_id, e.ts_unix_ms, share=p.asks in _SHARED
+                    )
                     for p in patterns
                 ]
                 first = touched[0].first_in_session
@@ -787,8 +818,9 @@ class Engine:
             return ()
         e = self._judged(e)
         view, _, _, _, traj, _ = self._evaluate(e)
-        early = traj.asked_while_learning
-        line = ask_early_line(self.cfg) if early else traj.threshold_eff - self.cfg.cal_delta
+        line = traj.threshold_eff - self.cfg.cal_delta
+        if self._is_early(e):  # also when the usual line stopped it: one word is enough
+            line = min(line, ask_early_line(self.cfg))
         got = self._sequence.accept(e, view, line)
         if got:
             self.orders_accepted += len(got)
@@ -892,11 +924,14 @@ class Engine:
             judge=judge,
             reasons=reasons,
             rule=broken_rule(per, self.cfg) if self.cfg.rule_block else None,
-            new_tool=self._asks_early and self._sequence.is_new(e.agent_id, e.tool_id),
+            new_tool=self._is_early(e),
         )
-        if traj.rule_block is not None:  # say which path broke the rule, before anything else
+        rule = traj.rule_block
+        if self.cfg.strict_rules and decision in _FLAGGED:  # also where its score alone stops it
+            rule = broken_rule(per, self.cfg, guess=True)
+        if rule is not None:  # say which path broke it, before anything else
             rest = (r for r in fr.reasons if r.detector != "sequence")
-            fr = FusionResult(fr.fused, (rule_reason(per, traj.rule_block), *rest))
+            fr = FusionResult(fr.fused, (rule_reason(per, rule), *rest))
         hint = self.hints.get(e.tool_id)
         # flags from the decision before the authority ceiling (T-46): the call's own evidence
         pre_cap = decision if traj.capped_from is None else traj.capped_from
@@ -942,6 +977,10 @@ class Engine:
         if Flag.PROVISIONAL in traj.flags and outcome in _LEARN:
             provisional.open_entry(rec, e, fused, per, self.cfg)
         return (traj.flags - _LIFECYCLE) | flags
+
+    def _is_early(self, e: ActionEnvelope) -> bool:
+        """``ask_while_learning``: is the call judged by the lower line of a new tool?"""
+        return self.cfg.ask_while_learning and self._sequence.is_new(e.agent_id, e.tool_id)
 
     def _irreversible(self, e: ActionEnvelope) -> bool:
         """Irreversibility of ``e`` from the blast radius whatever ``br_mode`` is (T-35); read

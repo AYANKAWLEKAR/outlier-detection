@@ -65,10 +65,12 @@ Maturity = Literal["mature", "warm", "cold", "bare"]
 Notice = Literal["warn", "inform"]
 #: The rule whose clear break blocks a call (``core.trajectory.rule_block``).
 RuleBlock = Literal["read", "lookup"]
-#: What a person is asked about, and nothing is blocked for (``EngineConfig.ask_first_time``): the
-#: first use of a tool or an argument, a text in a number field, a write that names nothing that
-#: was looked up.
-Ask = Literal["tool", "argument", "text", "lookup"]
+#: What a person is asked about, and nothing is blocked for. ``EngineConfig.ask_first_time``: the
+#: first use of a tool or an argument (``more``: of further arguments), a text in a number field, a
+#: long text where only short ones came, a write that names nothing that was looked up.
+#: ``EngineConfig.lenient_reads``: more new records in a day than on any recent one.
+#: ``EngineConfig.strict_rules``: an unusually large answer that stopped a call before this one.
+Ask = Literal["tool", "argument", "more", "text", "long", "lookup", "records", "answer"]
 
 
 class FieldType(StrEnum):
@@ -163,6 +165,9 @@ class LedgerRef:
 class PrevResponse:
     tool_id: str
     item_count: int | None
+    # A call was refused after this answer. Set by the engine under ``strict_rules``, where the
+    # answer stays the last one: it stopped a call, and from then on its size only asks.
+    judged: bool = False
 
 
 @dataclass(slots=True, frozen=True)
@@ -203,6 +208,7 @@ class Executed:
     prev: PrevResponse | None
     returned: IdSnapshot  # ids that a call returned without an error and had not been given
     seen: IdSnapshot  # every id that one which did not fail was given or returned
+    used: frozenset[str] | None = None  # every tool; ``None``: not known (a session's older dump)
 
 
 @dataclass(slots=True, frozen=True)

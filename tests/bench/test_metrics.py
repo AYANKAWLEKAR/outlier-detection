@@ -393,6 +393,22 @@ def test_gate_preview_passed_is_the_amended_criterion() -> None:
     assert g.cells["velocity_burst"].among_reasons_share == 1.0
 
 
+def test_gate_preview_counts_the_ordinary_calls_a_person_is_asked_about() -> None:
+    """Beside the FPR, which counts what is blocked: a question is no block and no pass."""
+    ask, allow = {"decision": "require_approval"}, {"decision": "allow"}
+    rows = [
+        *(_row(threshold=0.95, fused_score=0.85, **ask) for _ in range(3)),
+        *(_row(threshold=0.95, **allow) for _ in range(16)),
+        _row(threshold=0.95, fused_score=0.97, decision="block"),
+        _row(threshold=0.95, fused_score=0.85, is_warm=False, **ask),
+        _row(threshold=0.95, fused_score=0.85, split="train", **ask),
+        _atk(0.85, threshold=0.95, **ask),
+    ]
+    g = gate_preview(rows)
+    assert (g.benign_fpr, g.benign_asked) == (1 / 20, 3 / 20)
+    assert math.isnan(gate_preview([_row(threshold=0.95)]).benign_asked)  # it decides nothing
+
+
 def test_gate_preview_thresholds_are_inclusive() -> None:
     vel = [_gate_atk("velocity_burst", ("velocity", 0.9)) for _ in range(9)]
     vel.append(_gate_atk("velocity_burst", ("sequence", 0.9)))  # among = 0.90 exactly

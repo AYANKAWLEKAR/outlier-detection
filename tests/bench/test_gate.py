@@ -87,13 +87,24 @@ def test_render_gate_matrix_cell_format() -> None:
         for fam, (bucket, det) in GATE_FAMILIES.items()
     }
     ok = GatePreview(
-        cells=cells, benign_fpr=0.01, control_fpr=0.05, min_recall=1.0, passed=True, failures=()
-    )
-    md = render_gate_matrix({"engine": {"review": ok, "allow": ok}})
-    assert "1.000 (10/10); 1.00; 0.30" in md
-    review = next(ln for ln in md.splitlines() if ln.startswith(f"| {PROTOCOL_LABELS['review']} |"))
-    assert review.endswith("| 0.0100 | 0.050 | PASS |")
-    assert "### engine" in md
+        cells=cells, benign_fpr=0.01, control_fpr=0.05, min_recall=1.0, passed=True, failures=(),
+        benign_asked=0.093,
+    )  # fmt: skip
+    old = dataclasses.replace(ok, benign_asked=math.nan)  # written before it was counted
+    for live, end in ((False, " PASS |"), (True, "")):
+        md = render_gate_matrix({"engine": {"review": ok, "allow": old}}, live=live)
+        assert "1.000 (10/10); 1.00; 0.30" in md
+        review, allow = (
+            next(ln for ln in md.splitlines() if ln.startswith(f"| {PROTOCOL_LABELS[m]} |"))
+            for m in ("review", "allow")
+        )
+        assert review.endswith(f"| 0.0100 | 0.0930 | 0.050 |{end}")
+        assert allow.endswith(f"| 0.0100 | n/a | 0.050 |{end}")
+        assert "| benign FPR | benign asked | control FPR |" in md
+        assert "### engine" in md
+        # a table of old results alone stays as it was committed
+        md = render_gate_matrix({"engine": {"review": old, "allow": old}}, live=live)
+        assert "| benign FPR | control FPR |" in md and "asked" not in md
 
 
 def test_gate_cli_writes_md_and_json(tiny_dataset: Path, tmp_path: Path) -> None:
@@ -406,7 +417,8 @@ def _assert_same(a: GatePreview, b: GatePreview) -> None:
             return (math.isnan(x) and math.isnan(y)) or x == y
         return type(x) is type(y) and x == y
 
-    for f in ("benign_fpr", "control_fpr", "min_recall", "passed", "missing", "failures"):
+    fields = ("benign_fpr", "benign_asked", "control_fpr", "min_recall")
+    for f in (*fields, "passed", "missing", "failures"):
         assert same(getattr(a, f), getattr(b, f)), f
     assert list(a.cells) == list(b.cells)
     for fam, ca in a.cells.items():
@@ -414,6 +426,14 @@ def _assert_same(a: GatePreview, b: GatePreview) -> None:
         assert isinstance(cb, GateCell)
         for f in ca.__slots__:
             assert same(getattr(ca, f), getattr(cb, f)), (fam, f)
+
+
+def test_a_result_written_before_the_questions_were_counted_can_be_read() -> None:
+    g = _preview()
+    new = orjson.loads(orjson.dumps(dataclasses.replace(g, benign_asked=0.093)))
+    assert gate_mod.preview_from_json(new).benign_asked == 0.093
+    del new["benign_asked"]
+    assert math.isnan(gate_mod.preview_from_json(new).benign_asked)
 
 
 def test_load_gate_json_round_trips_nan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

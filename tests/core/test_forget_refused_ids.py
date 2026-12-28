@@ -37,6 +37,13 @@ def test_off_by_default() -> None:
     assert EngineConfig().forget_refused_ids is False
 
 
+def test_refused_next_to_a_ledger_that_remembers_them() -> None:
+    """The artifact ledger knows the ids of every call, refused or not."""
+    Engine(EngineConfig(forget_refused_ids=True))
+    with pytest.raises(ValueError, match="forget_refused_ids.*flow_ledger"):
+        Engine(EngineConfig(forget_refused_ids=True, flow_ledger=True))
+
+
 @pytest.mark.parametrize("refusal", [Outcome.BLOCKED, Outcome.DENIED])
 def test_only_calls_that_ran_make_an_id_known(refusal: Outcome) -> None:
     s = after_a_look_up()
@@ -64,6 +71,15 @@ def test_another_refused_call_does_not_make_it_known_either() -> None:
     (eng,) = warm(ON, ids=True, n=200, broken=0)
     s = after_a_look_up()
     step(eng, s, READ, FOREIGN, None, Outcome.DENIED)
+    assert step(eng, s, WRITE, FOREIGN, None, Outcome.BLOCKED).decision in FLAGGED
+
+
+def test_nor_does_an_ordinary_call_in_between() -> None:
+    (eng,) = warm(ON, ids=True, n=200, broken=0)
+    s = after_a_look_up()
+    for _ in range(2):
+        assert step(eng, s, WRITE, FOREIGN, None, Outcome.BLOCKED).decision in FLAGGED
+    step(eng, s, READ, {"charge": charge(9001)}, ANSWER, Outcome.ALLOWED)
     assert step(eng, s, WRITE, FOREIGN, None, Outcome.BLOCKED).decision in FLAGGED
 
 

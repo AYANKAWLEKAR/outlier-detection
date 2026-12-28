@@ -1,29 +1,36 @@
 """What an agent does for the first time (``ask_first_time``, opt-in;
 ``docs/decisions/020-opt-in-profiles.md``): it uses a tool, gives a tool an argument by a name it
-never used, or sends a text where a number belongs.
+never used, or sends a kind of text an argument never had: words where a number belongs, a long one
+where only short ones came.
 
 The other detectors judge a field by its own history, and a field without one by nothing. So a
 payment to an account named in another field, an amount written ``"90_000"``, a list sent as JSON
-text and the first call of a tool all pass them.
+text and the first call of a tool all pass them. A long text is kept only by its length, so an
+amount or an account padded with blanks passes them too.
 
 The score is the novelty detector's for an unseen value: ``(1 - once / n) * min(1, n /
 novelty_full_n)``, over the agent's ``n`` learned calls for a tool and the tool's for an argument;
-``once`` counts the names seen a single time, so an agent that often tries new tools, or a tool
-whose argument names are data (``metadata.<order number>``), is asked about ever less. "First" is
-meant literally: a tool or argument that was learned once is not asked about again.
+``once`` counts the calls that brought a new name, less those that used one for the second time.
+So an agent that often tries new tools, or a tool whose argument names are data
+(``metadata.<order number>``), is asked about ever less, and one call with a hundred new names
+counts as one. "First" is meant literally: a tool or argument that was learned once is not asked
+about again.
 
 It only asks (evidence ``asks``): the score ends at the line for an approval, and ``fusion.fuse``
-neither adds it to another score nor another to it.
+neither adds it to another score nor another to it. Every new argument has a score, so a reason, of
+its own, up to ``ASKED_MAX``; the others are counted in one more.
 
-Evidence: ``asks`` (``tool``, ``argument``, ``text``), ``n_total``, ``p_unseen`` (``once / n``).
-``score`` is pure; ``update`` is for learned calls. The engine reports a call that is held back
-under a new pattern to ``count_held``: a first time as well, though its name stays unknown.
+Evidence: ``asks`` (``tool``, ``argument``, ``text``, ``long``, ``more``), ``n_total``,
+``p_unseen`` (``once / n``), for ``more`` how many in ``observed``. ``score`` is pure; ``update`` is
+for learned calls. The engine reports a call that is held back under a new pattern to
+``count_held``: a first time as well, though its name stays unknown.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Iterator
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Iterator
+from collections.abc import Set as AbstractSet
+from dataclasses import dataclass, field, replace
 from typing import Any, ClassVar, Self
 
 from agentfw.core.config import EngineConfig
@@ -34,17 +41,21 @@ from agentfw.core.patterns import try_number
 from agentfw.core.schema_infer import TypeView
 from agentfw.core.state import StateStore, key_args, register_record
 
-__all__ = ["NAMES_MAX", "FirstTime", "NameCounts", "argument_names"]
+__all__ = ["ASKED_MAX", "NAMES_MAX", "FirstTime", "NameCounts", "argument_names"]
 
 NAMES_MAX = 256  # names kept per record
+ASKED_MAX = 16  # new arguments named one by one; the others of the call are counted
 _TOOLS = ""  # stands where a tool's id does in the key of the agent's own record, of its tools
 _TEXT = ".__text__"  # after the name of a number field: the texts that came in it
+_LONG = ".__strlen__"  # after the name of an argument: its long texts (``normalize.flatten``)
+_OF_TOOL = frozenset[object]({"argument", "text", "long", "more"})  # counted in the tool's record
 
 
 @register_record
 @dataclass(slots=True)
 class NameCounts:
-    """In how many of ``n`` calls each name was used, and how many names were used once."""
+    """In how many of ``n`` calls each name was used. ``once``: the calls with a new name, less
+    those with a name's second use."""
 
     KIND: ClassVar[str] = "names"
     n: int = 0
@@ -53,14 +64,16 @@ class NameCounts:
 
     def push(self, names: Iterable[str]) -> None:
         """Count one call. Beyond ``NAMES_MAX`` the least used name goes, the oldest of them
-        first; it stays counted in ``once``."""
-        self.n += 1
+        first; its call stays counted in ``once``."""
+        new = again = False
         for x in names:
             c = self.seen.get(x, 0)
-            self.once += (c == 0) - (c == 1)
+            new, again = new or c == 0, again or c == 1
             if c == 0 and len(self.seen) >= NAMES_MAX:
                 del self.seen[min(self.seen, key=self.seen.__getitem__)]
             self.seen[x] = c + 1
+        self.n += 1
+        self.once = max(0, self.once + new - again)
 
     def to_dict(self) -> dict[str, object]:
         return {"n": self.n, "once": self.once, "seen": [[k, c] for k, c in self.seen.items()]}
@@ -72,8 +85,9 @@ class NameCounts:
 
 def argument_names(e: ActionEnvelope) -> list[str]:
     """The names of the call's arguments. What is kept only by its size (a long text, a list, what
-    lies too deep) has one too; a list's is that of its elements."""
-    names = dict.fromkeys(e.flat_args)
+    lies too deep) has one too; a list's is that of its elements. One that is null has none: it says
+    nothing yet."""
+    names = dict.fromkeys(p for p, vs in e.flat_args.items() if any(v is not None for v in vs))
     for path in e.derived:
         base, _, what = path.rpartition(".")
         names[base + "[]" if what == "__len__" else base] = None
@@ -81,7 +95,7 @@ def argument_names(e: ActionEnvelope) -> list[str]:
 
 
 def _names(e: ActionEnvelope, types: TypeView) -> Iterator[tuple[str, Ask, str]]:
-    """(name in the record, kind, argument), what a text in a number field is under included."""
+    """(name in the record, kind, argument), what the kinds of text are kept under included."""
     for path in argument_names(e):
         yield path, "argument", path
     for path, values in e.flat_args.items():
@@ -89,6 +103,9 @@ def _names(e: ActionEnvelope, types: TypeView) -> Iterator[tuple[str, Ask, str]]
             isinstance(v, str) and try_number(v) is None for v in values
         ):
             yield path + _TEXT, "text", path
+    for path in e.derived:
+        if path.endswith(_LONG):
+            yield path, "long", path.removesuffix(_LONG)
 
 
 class FirstTime:
@@ -100,27 +117,32 @@ class FirstTime:
         rec = self._store.get(key_args(agent, tool))
         return rec if isinstance(rec, NameCounts) else None
 
-    def _ask(self, rec: NameCounts, kind: Ask, path: str | None) -> list[DetectorScore]:
+    def _ask(self, rec: NameCounts, new: Iterable[tuple[str | None, Ask]]) -> list[DetectorScore]:
         p = min(1.0, rec.once / rec.n)
         s = min((1.0 - p) * min(1.0, rec.n / self._cfg.novelty_full_n), ask_line(self._cfg))
         if s <= 0.0:
             return []
-        ev = {"asks": kind, "n_total": rec.n, "p_unseen": p, "prior_used": False}
-        return [DetectorScore(NAME, path, s, ev)]
+        ev = {"n_total": rec.n, "p_unseen": p, "prior_used": False}
+        return [DetectorScore(NAME, path, s, {"asks": kind, **ev}) for path, kind in new]
 
     def score(self, e: ActionEnvelope, types: TypeView) -> list[DetectorScore]:
-        """The first use of the tool, or else of an argument and of a text in a number field; of
-        several arguments the first by name."""
+        """The first use of the tool, or else of each argument and kind of text, by name."""
         tools, args = self._counts(e.agent_id, _TOOLS), self._counts(e.agent_id, e.tool_id)
         if tools is None:
             return []
         if e.tool_id not in tools.seen or args is None:
-            return self._ask(tools, "tool", None)
-        new: dict[Ask, str] = {}
-        for name, kind, path in _names(e, types):
-            if name not in args.seen:
-                new[kind] = min(path, new.get(kind, path))
-        return [s for kind, path in new.items() for s in self._ask(args, kind, path)]
+            return self._ask(tools, [(None, "tool")])
+        new = sorted(
+            (path, kind)
+            for name, kind, path in _names(e, types)
+            # of a new argument it goes without saying what texts it never had
+            if name not in args.seen and (kind == "argument" or path in args.seen)
+        )
+        out = self._ask(args, new[:ASKED_MAX])
+        if out and (more := len(new) - ASKED_MAX) > 0:
+            (rest,) = self._ask(args, [(None, "more")])
+            out.append(replace(rest, evidence={**rest.evidence, "observed": more}))
+        return out
 
     def update(self, e: ActionEnvelope, types: TypeView) -> None:
         names = [name for name, _, _ in _names(e, types)]
@@ -131,11 +153,10 @@ class FirstTime:
                 self._store.put(key_args(e.agent_id, tool), rec)
             rec.push(used)
 
-    def count_held(self, e: ActionEnvelope, kinds: Collection[object]) -> None:
+    def count_held(self, e: ActionEnvelope, kinds: AbstractSet[object]) -> None:
         """A call asked about for ``kinds`` is held back under patterns that are new."""
-        of_tool = len({"argument", "text"}.intersection(kinds))
-        for tool, new in ((_TOOLS, int("tool" in kinds)), (e.tool_id, of_tool)):
+        for tool, new in ((_TOOLS, "tool" in kinds), (e.tool_id, not _OF_TOOL.isdisjoint(kinds))):
             rec = self._counts(e.agent_id, tool)
             if new and rec is not None:
                 rec.n += 1
-                rec.once += new
+                rec.once += 1

@@ -8,7 +8,8 @@ Tools, ids seen and the previous response count every call, whatever became of i
 ``ActionEnvelope.executed`` holds what the calls that ran left behind, for ``strict_rules``: a
 blocked or denied call moves nothing there (``SessionTracker.observe`` is told the outcome, as
 ``Engine.update`` is), and an id is in it only when a call returned it without having been given
-it, so no call makes its own target known.
+it, so no call makes its own target known. ``Executed.used`` names every tool that ran in the
+session, beyond the last ``k``.
 
 Read index (``core.read_index``): which tools' successful calls named each value. ``normalize``
 looks the call's values up in it (``ActionEnvelope.named_by``); ``observe`` adds them to it.
@@ -57,7 +58,7 @@ RECENT_MAX = 32  # recent-call ring per session (F2 bound)
 _EMPTY_LEDGER = ArtifactLedger()
 _EMPTY_INDEX = ReadIndex()  # for a session not seen yet; only ever read
 _NO_IDS = IdSnapshot(frozenset(), None)
-_NO_CALLS = Executed((), None, _NO_IDS, _NO_IDS)
+_NO_CALLS = Executed((), None, _NO_IDS, _NO_IDS, frozenset())
 _Out = dict[str, list[Scalar]]
 
 
@@ -116,25 +117,29 @@ class _Ids:
     exact: set[str] = field(default_factory=set)
     bloom: BloomFilter | None = None
     snap: IdSnapshot | None = None  # cached until an id is added
+    frozen: frozenset[str] | None = None  # ``exact``, cached until it grows
 
     def add(self, v: str, max_ids: int) -> None:
-        if v in self.exact or (self.bloom is not None and v in self.bloom):
+        if v in self.exact:
             return
         if len(self.exact) < max_ids:
             self.exact.add(v)
-        else:
-            if self.bloom is None:
-                self.bloom = BloomFilter(capacity=8 * max_ids)
-            self.bloom.add(v)
-        self.snap = None
+            self.snap = self.frozen = None
+            return
+        if self.bloom is None:
+            self.bloom = BloomFilter(capacity=8 * max_ids)
+        if self.bloom.add(v):
+            self.snap = None
 
     def copy(self) -> _Ids:
         bloom = None if self.bloom is None else self.bloom.copy()
-        return _Ids(set(self.exact), bloom, self.snap)
+        return _Ids(set(self.exact), bloom, self.snap, self.frozen)
 
     def snapshot(self) -> IdSnapshot:
         if self.snap is None:
-            self.snap = IdSnapshot(frozenset(self.exact), self.bloom.copy() if self.bloom else None)
+            if self.frozen is None:
+                self.frozen = frozenset(self.exact)
+            self.snap = IdSnapshot(self.frozen, None if self.bloom is None else self.bloom.copy())
         return self.snap
 
     def to_dict(self) -> dict[str, Any]:
@@ -161,12 +166,15 @@ class _Ran:
     prev: PrevResponse | None = None
     returned: _Ids = field(default_factory=_Ids)
     seen: _Ids | None = None  # None: the session's own, until a call is refused or fails
+    used: frozenset[str] | None = frozenset()  # None: an older dump did not say
     snap: Executed | None = None  # cached until a call changes it
 
     def observe(self, e: ActionEnvelope, given: set[str], max_ids: int) -> None:
         rm = e.response_meta
         self.snap = None
         self.tools.append(e.tool_id)
+        if self.used is not None and e.tool_id not in self.used:
+            self.used |= {e.tool_id}
         self.prev = PrevResponse(e.tool_id, None if rm is None else rm.item_count)
         if rm is not None and rm.error:
             return  # a step that proves nothing
@@ -184,23 +192,32 @@ class _Ran:
         if self.snap is None:
             seen = session_ids if self.seen is None else self.seen
             self.snap = Executed(
-                tuple(self.tools), self.prev, self.returned.snapshot(), seen.snapshot()
+                tuple(self.tools), self.prev, self.returned.snapshot(), seen.snapshot(), self.used
             )
         return self.snap
 
     def to_dict(self) -> dict[str, Any]:
         prev = None if self.prev is None else [self.prev.tool_id, self.prev.item_count]
         seen = None if self.seen is None else self.seen.to_dict()
-        return {"tools": list(self.tools), "prev": prev, "seen": seen, **self.returned.to_dict()}
+        used = None if self.used is None else sorted(self.used)
+        return {
+            "tools": list(self.tools),
+            "prev": prev,
+            "seen": seen,
+            "used": used,
+            **self.returned.to_dict(),
+        }
 
     @classmethod
     def from_dict(cls, d: dict[str, Any], k: int) -> Self:
         seen = d.get("seen")  # an older dump has none: the session's own ids then stand in
+        used = d.get("used")
         return cls(
             deque(d["tools"], maxlen=k),
             _prev(d["prev"]),
             _Ids.from_dict(d),
             None if seen is None else _Ids.from_dict(seen),
+            None if used is None else frozenset(used),
         )
 
 

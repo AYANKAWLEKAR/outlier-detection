@@ -12,12 +12,15 @@ says, the gate's missing producer when the gate blocked, and the regime::
 
 Raw ids never appear (global constraint): a reason is rendered from its detector, its field (an
 argument *path*), its numbers and tool names only; ``observed`` is shown only when it is a number,
-and the gate contributes its path and producer tool, never a value.
+and the gate contributes its path and producer tool, never a value. The caller chooses the names
+in a path, so it is shown as far as it reads like one (``names.shown``): no mail address, no
+sentence for whoever approves the call, no second line.
 """
 
 from __future__ import annotations
 
 from agentfw.core.envelope import Ask, Decision, Reason, TrajectoryInfo
+from agentfw.core.names import shown
 
 __all__ = ["render_reason"]
 
@@ -28,10 +31,14 @@ _VERB = {
 }
 _NOTICE_VERB = {"warn": "allowed with a warning", "inform": "allowed, audit only"}
 _ASKS: dict[Ask, str] = {
-    "tool": "first use of this tool",
-    "argument": "first use of argument {}",
-    "text": "text in {}, so far always a number",
+    "tool": "this tool is not yet known for this agent",
+    "argument": "argument {field} is not yet known for this tool",
+    "more": "{n} further arguments are not yet known",
+    "text": "text in {field}, where numbers are usual",
+    "long": "a long text in {field}, so far always short",
     "lookup": "names nothing that was looked up earlier in this session",
+    "records": "{n} new values of {field} today, far more than on any recent day",
+    "answer": "the last answer held {n} items, far more than usual",
 }
 _VITAL = {
     "__loop__": "repeated identical calls",
@@ -59,9 +66,9 @@ def _ordinal(p: float) -> str:
 
 
 def _what(r: Reason) -> str:
-    field = r.field
+    field = None if r.field is None else shown(r.field)
     if r.asks is not None:
-        return _ASKS[r.asks].format(field)
+        return _ASKS[r.asks].format(field=field, n=_count(r.observed))
     observed = _count(r.observed)
     if r.detector == "magnitude":
         if r.percentile is not None:
@@ -74,9 +81,9 @@ def _what(r: Reason) -> str:
         return f"{field} total burst{count}" if field else f"call burst{count}"
     if r.detector == "sequence":
         if r.unread_path is not None:  # first: ``prereq_missing`` can be set beside it
-            return f"{r.unread_path} not read earlier in this session"
+            return f"{shown(r.unread_path)} not read earlier in this session"
         if r.missing_id_path is not None:
-            return f"{r.missing_id_path} value not seen earlier in this session"
+            return f"{shown(r.missing_id_path)} value not seen earlier in this session"
         if r.prereq_missing is not None:
             return f"no prior {r.prereq_missing}"
         return "unusual tool sequence"
@@ -117,7 +124,7 @@ def render_reason(r: Reason, info: TrajectoryInfo, *, decision: Decision | None 
     gate = info.gate
     if gate is not None and gate.action == "block" and gate.missing_path is not None:
         producer = "" if gate.prereq_missing is None else f" (usually {gate.prereq_missing})"
-        segments.append(f"{gate.missing_path} has no producer{producer}")
+        segments.append(f"{shown(gate.missing_path)} has no producer{producer}")
     regime = r.regime or info.regime
     tail = f"{regime}, irreversible" if info.irreversible else regime
     return "; ".join(s for s in segments if s) + f" ({tail})"

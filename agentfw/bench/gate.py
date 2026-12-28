@@ -275,6 +275,26 @@ def _require_both(results: Mapping[str, Mapping[OutcomeMode, GatePreview]]) -> N
             )
 
 
+#: The share of benign calls sent for approval. A table of results that were all written before it
+#: was counted has no such column: the committed ones stay as they are.
+_ASKED = "benign asked"
+
+
+def _head(*tables: Mapping[str, Mapping[OutcomeMode, GatePreview]]) -> list[str]:
+    previews = [g for t in tables for by_mode in t.values() for g in by_mode.values()]
+    counted = any(not math.isnan(g.benign_asked) for g in previews)
+    return [
+        "Protocol",
+        *(
+            f"{fam} {bucket}: recall (n/N); among; top-1 ({ORIGINAL_CRITERION_LABEL})"
+            for fam, (bucket, _) in GATE_FAMILIES.items()
+        ),
+        "benign FPR",
+        *([_ASKED] if counted else []),
+        "control FPR",
+    ]
+
+
 def _block(
     name: str,
     by_mode: Mapping[OutcomeMode, GatePreview],
@@ -300,7 +320,10 @@ def _block(
                 withheld if fam == _MAGNITUDE and withheld is not None else _cell(g, fam)
                 for fam in GATE_FAMILIES
             ]
-        cells = [label, *fams, _num(g.benign_fpr, 4), _num(g.control_fpr, 3)]
+        rates = [_num(g.benign_fpr, 4), _num(g.control_fpr, 3)]
+        if _ASKED in head:
+            rates.insert(1, _num(g.benign_asked, 4))
+        cells = [label, *fams, *rates]
         if not live:
             cells.append(_COMPANION_VERDICT if companion else _verdict(g))
         lines.append("| " + " | ".join(cells) + " |")
@@ -326,7 +349,8 @@ def render_gate_matrix(
 
     Each family cell is ``recall (n_detected/n_total); among-the-reasons share; top-1 share``,
     the top-1 share labelled :data:`ORIGINAL_CRITERION_LABEL` in the column header; then benign
-    FPR, control FPR and the amended criterion's PASS / FAIL with the failures. The oracle-reviewer
+    FPR, the share of benign calls sent for approval (not gated), control FPR and the amended
+    criterion's PASS / FAIL with the failures. The oracle-reviewer
     line comes first, allow-all second, any other protocol after them.
 
     The ``magnitude_spike`` cells are printed only when both companion rows of spec A1.5 rule 4
@@ -387,16 +411,7 @@ def render_gate_matrix(
         )
     missing = " and ".join(what for what, _ in gaps)
     withheld = f"withheld (spec A1.5 rule 4: missing {missing})" if gaps else None
-    head = [
-        "Protocol",
-        *(
-            f"{fam} {bucket}: recall (n/N); among; top-1 ({ORIGINAL_CRITERION_LABEL})"
-            for fam, (bucket, _) in GATE_FAMILIES.items()
-        ),
-        "benign FPR",
-        "control FPR",
-        "amended criterion",
-    ]
+    head = [*_head(results, sensitivity or {}), "amended criterion"]
     lines = [
         "## Tier-1 gate under both protocols",
         "",
@@ -444,15 +459,7 @@ def _render_live(
     score_view: ScoreView | None,
     thresholds: str,
 ) -> str:
-    head = [
-        "Protocol",
-        *(
-            f"{fam} {bucket}: recall (n/N); among; top-1 ({ORIGINAL_CRITERION_LABEL})"
-            for fam, (bucket, _) in GATE_FAMILIES.items()
-        ),
-        "benign FPR",
-        "control FPR",
-    ]
+    head = _head(results)
     lines = [
         "## Tier-1 gate cells under both protocols (live data)",
         "",
@@ -503,6 +510,7 @@ def preview_from_json(d: dict[str, Any]) -> GatePreview:
         passed=bool(d["passed"]),
         missing=tuple(d["missing"]),
         failures=tuple(d["failures"]),
+        benign_asked=_float(d.get("benign_asked")),  # a file written before it was counted
     )
 
 

@@ -43,7 +43,7 @@ from agentfw.bench.metrics import is_reported_separately
 from agentfw.bench.replay import PROTOCOL_LABELS, ScoreRow, ScoreView, SplitSpec
 from agentfw.core.config import EngineConfig
 from agentfw.core.hints import ToolHint
-from agentfw.tier2.triage.saturation import PRE_WARM_N, learned_counts
+from agentfw.tier2.triage.saturation import PRE_WARM_N, blend_count, learned_counts
 
 __all__ = [
     "CLEAN_LABEL",
@@ -206,7 +206,7 @@ def decompose(
     clean, _ = replay_detector(
         traces_dir, detector, SplitSpec(), cfg, "oracle", hints=hints, score_view=score_view
     )
-    return classify(allow, clean, cal_blend_n=cfg.cal_blend_n)
+    return classify(allow, clean, cal_blend_n=blend_count(cfg))
 
 
 def summarise(rows: Sequence[MissRow]) -> dict[str, dict[str, int]]:

@@ -6,8 +6,9 @@ after its first day, in a fixed 30% of the probe agents' sessions: a never-seen 
 (velocity). One replay under "allow" scores them; the lag of a probe is the first day after which
 every pooled 3-day window is settled for the rest of the ``WINDOW_DAYS`` window: its flagged
 count is not significantly above the control's flag share plus ``FLAG_SHARE_MAX`` (ruling R10;
-the earlier R8 point-share test is still reported as ``lag_r8``). Flagged:
-``fused >= threshold - cal_delta``, the engine's BLOCK / REQUIRE_APPROVAL decision.
+the earlier R8 point-share test is still reported as ``lag_r8``). Flagged: the engine's BLOCK /
+REQUIRE_APPROVAL decision, which is ``fused >= threshold - cal_delta`` except where a tool is still
+new (``ask_while_learning`` has a lower line); that formula for a row without a decision.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from agentfw.bench.replay import (
     SplitSpec,
     replay,
 )
+from agentfw.bench.session_metrics import decision_flagged
 from agentfw.core.config import EngineConfig
 from agentfw.core.envelope import Label, RawCall
 from agentfw.core.hints import ToolHint
@@ -204,7 +206,8 @@ def _tally(
         if not 0 <= d < WINDOW_DAYS:
             continue
         total[d] += 1
-        flagged[d] += int(r.fused_score >= r.threshold - cal_delta)
+        by_score = r.fused_score >= r.threshold - cal_delta
+        flagged[d] += by_score if r.decision is None else decision_flagged(r)
     return total, flagged
 
 

@@ -10,13 +10,19 @@ from typing import Any, Final
 import pytest
 
 from agentfw.core.config import EngineConfig
-from agentfw.core.detectors.first_time import NAMES_MAX, NameCounts, argument_names
-from agentfw.core.engine import Engine
+from agentfw.core.detectors.first_time import (
+    ASKED_MAX,
+    NAMES_MAX,
+    NameCounts,
+    argument_names,
+)
+from agentfw.core.engine import ALL_DETECTORS, KNOWN_DETECTORS, Engine
 from agentfw.core.envelope import Decision, DetectorResult, DetectorScore, Outcome, ResponseMeta
 from agentfw.core.fusion import fuse
 from agentfw.core.hints import ToolHint
+from agentfw.core.hold import HoldRecord
 from agentfw.core.render import render_reason
-from agentfw.core.state import key_args
+from agentfw.core.state import key_args, key_hold
 from agentfw.core.trajectory.authority import contributors
 from tests.core.test_sequence_read import AGENT, Args, Session
 from tests.core.test_strict_rules import on_day
@@ -26,6 +32,7 @@ PAY: Final = "pay.send"
 HINTS: Final = {FIND: ToolHint(kind="read"), PAY: ToolHint(kind="write")}
 OFF: Final = EngineConfig(learn_flagged="hold", cal_fixed=0.95, hold_from_start=True)
 ON: Final = OFF.replace(ask_first_time=True)
+EACH: Final = ON.replace(hold_each_reason=True)  # as in the profiles
 ASK: Final = Decision.REQUIRE_APPROVAL
 LINE: Final = 0.95 - 0.1  # where a person is asked
 STRANGER: Final = "acct_9Zz8Yy7Xx6Ww5Vv4"
@@ -62,14 +69,27 @@ def send(
     return res
 
 
-def known(cfg: EngineConfig = ON, n: int = 60) -> Engine:
+def known(cfg: EngineConfig = ON, n: int = 60, enabled: frozenset[str] = ALL_DETECTORS) -> Engine:
     """An agent that looked up its bills and paid one, ``n`` times over."""
-    eng = Engine(cfg, hints=HINTS)
+    eng = Engine(cfg, hints=HINTS, enabled=enabled)
     for i in range(n):
         s = Session()
         send(eng, {"query": "open bills"}, Outcome.APPROVED, tool=FIND, s=s)
         send(eng, payment(i), Outcome.APPROVED, s=s)
     return eng
+
+
+def hold_keys(eng: Engine) -> list[str]:
+    rec = eng.store.get(key_hold(AGENT))
+    assert isinstance(rec, HoldRecord)
+    return list(rec.keys)
+
+
+def counts(eng: Engine, tool: str = PAY) -> tuple[int, int]:
+    """The learned or held calls behind the question, and those that brought a new name."""
+    rec = eng.store.get(key_args(AGENT, tool))
+    assert isinstance(rec, NameCounts)
+    return rec.n, rec.once
 
 
 def asked(res: DetectorResult) -> list[tuple[object, str | None]]:
@@ -90,6 +110,22 @@ def test_refused_without_a_hold_from_the_first_call() -> None:
         Engine(ON.replace(hold_from_start=False))
 
 
+def test_refused_without_the_detector_that_asks() -> None:
+    with pytest.raises(ValueError, match="ask_first_time needs the novelty detector"):
+        Engine(ON, enabled=frozenset({"magnitude", "velocity", "sequence"}))
+
+
+@pytest.mark.parametrize("name", ["ask_first_time", "ask_while_learning", "lenient_reads"])
+def test_refused_where_a_question_would_be_a_block(name: str) -> None:
+    """Without room between the line of an approval and that of a block the first use of every tool
+    would be blocked, and nobody could let it in."""
+    cfg = EngineConfig(learn_flagged="hold", cal_fixed=0.95, hold_from_start=True)
+    Engine(cfg.replace(cal_delta=0.0))
+    for delta in (0.0, -0.1):
+        with pytest.raises(ValueError, match=f"{name} needs cal_delta > 0"):
+            Engine(cfg.replace(cal_delta=delta, **{name: True}))
+
+
 # -- an argument -----------------------------------------------------------------------------------
 
 DISGUISES: Final[dict[str, tuple[Args, tuple[str, str]]]] = {
@@ -100,6 +136,8 @@ DISGUISES: Final[dict[str, tuple[Args, tuple[str, str]]]] = {
     "a long text": (payment(memo="pay the rest to someone else " * 9), ("argument", "memo")),
     "an empty list": (payment(copies=[]), ("argument", "copies[]")),
     "an amount no number parser takes": (payment(amount="90_000"), ("text", "amount")),
+    "an amount padded to a long text": (payment(amount="90000" + " " * 35), ("long", "amount")),
+    "a target padded to a long text": (payment(to=STRANGER + " " * 20), ("long", "to")),
 }
 
 
@@ -124,7 +162,69 @@ def test_argument_names() -> None:
     e = Session().env(
         PAY, {"a": 1, "b": [], "c": [{"d": "x" * 50}], "e": {"f": None}, "g": "a@b.co"}
     )
-    assert sorted(argument_names(e)) == ["a", "b[]", "c[]", "c[].d", "e.f", "g"]
+    assert sorted(argument_names(e)) == ["a", "b[]", "c[]", "c[].d", "g"]  # ``e.f`` says nothing
+
+
+def test_an_argument_that_was_always_null_was_never_used() -> None:
+    eng = Engine(ON, hints=HINTS)
+    for i in range(60):
+        send(eng, {**payment(i), "payee": None}, Outcome.APPROVED)
+    res = send(eng, payment(to=None, payee=STRANGER))
+    assert (res.decision, asked(res)) == (ASK, [("argument", "payee")])
+
+
+def test_only_the_first_long_text_is_asked_about() -> None:
+    """Where long texts are usual neither a long nor a short one is a first time."""
+    eng, long = known(), "please add this to the usual monthly bill"
+    assert asked(send(eng, payment(memo=long), Outcome.APPROVED)) == [("argument", "memo")]
+    for memo in (long, "thanks"):
+        assert asked(send(eng, payment(memo=memo))) == []
+
+
+def test_each_new_argument_is_named() -> None:
+    """A person who is told of one argument has not agreed to the other."""
+    eng = known()
+    args = payment(an_order="4711", payee=STRANGER, amount="90_000")
+    res = send(eng, args)
+    assert asked(res) == [("text", "amount"), ("argument", "an_order"), ("argument", "payee")]
+    assert (res.decision, res.fused_score) == (ASK, LINE)
+    assert [(r.asks, r.field) for r in res.reasons] == asked(res)
+
+
+def test_new_arguments_are_named_by_name_whatever_their_order() -> None:
+    for new in ({"aa": 1, "zz": 2}, {"zz": 2, "aa": 1}):
+        res = send(known(), payment() | new)
+        assert asked(res) == [("argument", "aa"), ("argument", "zz")]
+
+
+def test_a_text_among_numbers_is_asked_about() -> None:
+    eng = Engine(ON, hints=HINTS)
+    for i in range(60):
+        send(eng, payment(i, parts=[10 + i, 20 + i]), Outcome.APPROVED)
+    assert asked(send(eng, payment(parts=[10, "90_000"]))) == [("text", "parts[]")]
+
+
+def test_an_accepted_argument_does_not_take_another_along() -> None:
+    """On the third day the order number is ordinary. What comes with it for the first time is
+    not."""
+    eng = known(EACH)
+    for day in (1, 2):
+        send(eng, payment(an_order="4711"), day=day)
+    both = payment(an_order="4711", payee=STRANGER)
+    send(eng, both, day=3)
+    assert ("argument", "payee") in asked(send(eng, both, day=4))
+
+
+def test_the_reasons_of_one_call_are_bounded() -> None:
+    eng = known(EACH)
+    args = payment(**{f"x{i:03d}": 1 for i in range(ASKED_MAX + 5)})
+    res = send(eng, args)
+    names: list[tuple[object, str | None]] = [("argument", f"x{i:03d}") for i in range(ASKED_MAX)]
+    assert asked(res) == [*names, ("more", None)]
+    assert res.trajectory is not None
+    assert "5 further arguments are not yet known" in render_reason(res.reasons[-1], res.trajectory)
+    keys = sum(k.startswith(f"{PAY}|novelty|") for k in hold_keys(eng))
+    assert keys == ASKED_MAX + 1
 
 
 def test_once_approved_it_is_not_asked_again() -> None:
@@ -173,6 +273,35 @@ def test_names_that_are_data_end_the_question(outcome: Outcome) -> None:
     assert decisions == [ASK] * asks + [Decision.ALLOW] * (40 - asks) and asks < 15
 
 
+@pytest.mark.parametrize("n", [20, 53, 400])
+def test_one_call_with_many_new_names_does_not_end_the_question(n: int) -> None:
+    """It is one call that brought something new, however much."""
+    eng = known()
+    send(eng, payment(**{f"x{i}": 1 for i in range(n)}), Outcome.APPROVED)
+    res = send(eng, payment(to=None, payee=STRANGER))
+    assert (res.decision, asked(res)) == (ASK, [("argument", "payee")])
+
+
+def test_a_held_call_counts_once_for_what_it_is_the_first_of() -> None:
+    """The tool's names after a new argument, a text for a number, and both in one call; an amount
+    that is held for its size counts for the argument beside it all the same."""
+    eng, n = known(EACH), 60
+    for i, args in enumerate(
+        (
+            payment(payee=STRANGER),
+            payment(amount="90_000"),
+            payment(amount="80_000 or so", memo="x", note="y"),
+            payment(amount=900_000, bank="z"),
+        ),
+        start=1,
+    ):
+        send(eng, args)
+        assert counts(eng) == (n + i, i)
+    send(eng, payment(payee=STRANGER))  # the same again is not new
+    assert counts(eng) == (n + 4, 4)
+    assert counts(eng, "") == (2 * n, 0)
+
+
 # -- a tool ----------------------------------------------------------------------------------------
 
 
@@ -192,6 +321,14 @@ def test_the_first_use_of_a_tool() -> None:
         res = send(eng, args, outcome, tool="pay.payout")
         assert (res.decision, res.fused_score, asked(res)) == (ASK, LINE, [("tool", None)])
     assert asked(send(eng, args, tool="pay.payout")) == []
+
+
+def test_a_held_first_use_of_a_tool_counts_among_the_agents_tools() -> None:
+    eng = handyman()
+    n, once = counts(eng, "")
+    send(eng, {"account": STRANGER}, tool="pay.payout")
+    assert counts(eng, "") == (n + 1, once + 1)
+    assert eng.store.get(key_args(AGENT, "pay.payout")) is None
 
 
 def test_an_agent_that_often_tries_new_tools_says_so_itself() -> None:
@@ -216,6 +353,18 @@ def test_it_never_makes_a_block() -> None:
         for per in ([ask, *rest], [*rest, ask], [ask, *rest, ask]):
             got = fuse(per, ON)
             assert got.fused == fused and len(got.reasons) == len(per)
+
+
+def test_vital_signs_are_no_reason_to_hold_a_call_for() -> None:
+    """They are reported next to the question: the same payment sent over and over."""
+    held = []
+    for enabled in (ALL_DETECTORS, KNOWN_DETECTORS):
+        eng, s = known(EACH, enabled=enabled), Session()
+        res = [send(eng, payment(memo="x"), s=s) for _ in range(12)][-1]
+        loud = any(p.detector == "vital" and p.score >= 0.95 for p in res.per_detector)
+        assert loud is ("vital" in enabled)
+        held.append(hold_keys(eng))
+    assert held[0] == held[1] != []
 
 
 def test_the_maturity_is_that_of_what_decided() -> None:
@@ -285,11 +434,27 @@ def test_the_names_kept_are_bounded() -> None:
     assert (rec.n, rec.once) == (NAMES_MAX + 53, NAMES_MAX + 50)  # dropped ones were new too
 
 
+def test_a_full_record_keeps_its_names_while_nothing_new_comes() -> None:
+    rec = NameCounts()
+    rec.push([f"k{i}" for i in range(NAMES_MAX)])
+    rec.push(["k5"])
+    assert len(rec.seen) == NAMES_MAX
+
+
+def test_a_held_first_time_is_one_more_call() -> None:
+    eng = known()
+    send(eng, payment(memo=1))
+    assert eng._first is not None
+    rec = eng._first._counts(AGENT, PAY)
+    assert rec is not None and (rec.n, rec.once) == (61, 1)
+
+
 def test_the_record_round_trip() -> None:
     rec = NameCounts()
     for names in (["a", "b"], ["a"], []):
         rec.push(names)
-    assert (rec.n, rec.once, rec.seen) == (3, 1, {"a": 2, "b": 1})
+    # the first call brought new names, the second used one of them again
+    assert (rec.n, rec.once, rec.seen) == (3, 0, {"a": 2, "b": 1})
     assert NameCounts.from_dict(json.loads(json.dumps(rec.to_dict()))) == rec
     assert key_args("a1", "") != key_args("a1", PAY)
 
@@ -300,9 +465,10 @@ def test_the_record_round_trip() -> None:
 @pytest.mark.parametrize(
     ("tool", "args", "text"),
     [
-        (PAY, payment(to=None, payee=STRANGER), "first use of argument payee"),
-        (PAY, payment(amount="90_000"), "text in amount, so far always a number"),
-        ("pay.payout", {}, "first use of this tool"),
+        (PAY, payment(to=None, payee=STRANGER), "argument payee is not yet known for this tool"),
+        (PAY, payment(amount="90_000"), "text in amount, where numbers are usual"),
+        (PAY, payment(amount=" " * 40 + "9"), "a long text in amount, so far always short"),
+        ("pay.payout", {}, "this tool is not yet known for this agent"),
     ],
 )
 def test_the_reason_says_what_is_new(tool: str, args: Args, text: str) -> None:

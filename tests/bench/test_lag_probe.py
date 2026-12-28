@@ -254,6 +254,15 @@ def test_lag_band_uses_cal_delta() -> None:
     assert _lag(rows, cal_delta=0.01) == 0
 
 
+@pytest.mark.parametrize(("decision", "days"), [("allow", 0), ("require_approval", W)])
+def test_what_the_engine_decided_counts_not_the_score_alone(decision: str, days: int) -> None:
+    """A question about a tool that is still new has a lower line of its own; a flag is a flag."""
+    rows = _rows([0] * W, [10] * W, "p")
+    for r in rows:
+        r.decision = decision
+    assert _lag(rows) == days
+
+
 def test_lag_detail_is_auditable() -> None:
     probe = _rows([2] * W, [20] * W, "p")
     control = _rows([10] * W, [100] * W, "c")

@@ -273,6 +273,9 @@ def test_decompose_replays_allow_all_and_the_clean_history(
     for c in calls:
         assert c["dir"] == tmp_path and c["det"] == "engine-vital" and c["cfg"] is cfg
         assert c["hints"] is hints and c["score_view"] == "pre_response"
+    assert m.pre_warm is True
+    (m,) = decompose(tmp_path, EngineConfig(cal_fixed=0.6), score_view="pre_response")
+    assert m.pre_warm is False  # a fixed threshold is never partly the starting value
 
 
 def test_cold_is_split_into_train_part_and_test_part_cold_key() -> None:

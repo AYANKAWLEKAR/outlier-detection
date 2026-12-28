@@ -30,6 +30,7 @@ __all__ = [
     "key_args",
     "key_cal",
     "key_flow",
+    "key_fresh",
     "key_hold",
     "key_kind",
     "key_lookup",
@@ -170,6 +171,10 @@ def key_vel(a: str, t: str, p: str | None = None) -> str:
 
 def key_nov(a: str, t: str, p: str) -> str:
     return "n:" + _key(a, t, p)
+
+
+def key_fresh(a: str, t: str, p: str) -> str:
+    return "d:" + _key(a, t, p)
 
 
 def key_trans(a: str) -> str:

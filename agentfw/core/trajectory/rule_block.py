@@ -29,6 +29,7 @@ import math
 from collections.abc import Mapping, Sequence
 
 from agentfw.core.config import EngineConfig
+from agentfw.core.detectors.vital import NAME as VITAL
 from agentfw.core.envelope import DetectorScore, Reason, RuleBlock
 from agentfw.core.fusion import fuse, reason_from
 
@@ -47,13 +48,15 @@ def _path(ev: Mapping[str, object], key: str) -> str | None:
     return path if isinstance(path, str) else None
 
 
-def broken_rule(per: Sequence[DetectorScore], cfg: EngineConfig) -> RuleBlock | None:
+def broken_rule(
+    per: Sequence[DetectorScore], cfg: EngineConfig, *, guess: bool = False
+) -> RuleBlock | None:
     """The well-established rule this call clearly breaks, ``read`` before ``lookup``; else
-    ``None``."""
+    ``None``. With ``guess`` also one it only seems to break, to name it to a person."""
     s = _sequence(per)
     if s is None:
         return None
-    partly = s.evidence.get("index_truncated") is True
+    partly = not guess and s.evidence.get("index_truncated") is True
     if _path(s.evidence, "unread_path") is not None and not partly:
         return "read"
     if _path(s.evidence, "missing_id_path") is not None and not (partly and cfg.strict_rules):
@@ -81,7 +84,11 @@ def without_guess(
     sure = None if s is None or fused < theta else s.evidence.get("sure")
     if s is None or not isinstance(sure, int | float):
         return fused
-    known = [dataclasses.replace(s, score=float(sure)) if d is s else d for d in per]
+    known = [
+        dataclasses.replace(s, score=float(sure)) if d is s else d
+        for d in per
+        if d.detector != VITAL  # reported, never fused
+    ]
     return fused if fuse(known, cfg).fused >= theta else math.nextafter(theta, 0.0)
 
 
@@ -89,11 +96,14 @@ def backed_up(per: Sequence[DetectorScore], cfg: EngineConfig) -> tuple[Detector
     """``lenient_reads``: the scores, where one that only backs up another (evidence ``supports``)
     is 0 unless there is another. A declared read's place in the order needs a burst of calls: what
     is stopped for a missing look-up must be able to look up, but many reads out of order are how
-    data is carried off. A record it never read before needs any other reason (``"any"``)."""
-    if not any("supports" in d.evidence for d in per):
+    data is carried off. A record it never read before needs any other reason (``"any"``). A score
+    that only asks is none: it stands by itself."""
+    if not any(d.score > 0.0 and "supports" in d.evidence for d in per):
         return tuple(per)
     reasons = {
-        d.detector for d in per if d.score > cfg.fusion_bonus_gate and "supports" not in d.evidence
+        d.detector
+        for d in per
+        if d.score > cfg.fusion_bonus_gate and d.evidence.keys().isdisjoint(("supports", "asks"))
     }
 
     def alone(d: DetectorScore) -> bool:

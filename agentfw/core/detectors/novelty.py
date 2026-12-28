@@ -54,8 +54,16 @@ behaviour is exactly the formula above.
 
 Lenient reads (``lenient_reads``): an unseen value of an ID path on a tool declared a read scores
 at most ``fusion.support_line``, with evidence ``supports: "any"``: an agent that looks up records
-looks up new ones, so a new one only backs up another reason (``rule_block.backed_up``). The
-derived paths are judged in full: an id of a new kind is still new.
+looks up new ones, so a new one only backs up another reason (``rule_block.backed_up``). That an
+argument names records shows by ``type_min_obs`` different ones that were learned; one that always
+names the same few opens a mailbox, a folder or an account, and there a new value counts in full.
+The derived paths are judged in full: an id of a new kind is still new.
+
+How many new ones is another matter: when a day brings more than ``_FRESH_TIMES`` times as many as
+any of the last ``FRESH_DAYS`` days that brought some (``FreshRecord``, at least
+``_FRESH_MIN_DAYS`` of them), a second score at ``fusion.ask_line`` asks about it (evidence
+``asks: "records"``, ``observed``: how many with this call). Only learned calls count, so the limit
+can triple from one day to the next and no faster, unless somebody approves more.
 
 Amendment A2 revision 2 (``hold_nov_count``): the engine calls ``count_unseen(agent, tool,
 path)`` for a held first sighting. It adds one to ``n_total``, ``n_singletons`` and
@@ -71,7 +79,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, ClassVar, Self
 
@@ -80,15 +88,19 @@ import xxhash
 from agentfw.core.config import EngineConfig
 from agentfw.core.detectors.base import PriorSource, iter_fields, value_key
 from agentfw.core.envelope import ActionEnvelope, DetectorScore, FieldType, Scalar
-from agentfw.core.fusion import support_line
+from agentfw.core.fusion import ask_line, support_line
 from agentfw.core.hints import ToolHint, declared
 from agentfw.core.schema_infer import TypeView, contradicts_bool
 from agentfw.core.sketch.cms import CountMinSketch
-from agentfw.core.state import StateStore, key_nov, register_record
+from agentfw.core.state import StateStore, key_fresh, key_nov, register_record
 
-__all__ = ["NAME", "NoveltyDetector", "NoveltyRecord"]
+__all__ = ["FRESH_DAYS", "NAME", "FreshRecord", "NoveltyDetector", "NoveltyRecord"]
 
 NAME = "novelty"
+FRESH_DAYS = 7  # days with new records that today is compared with
+_FRESH_MIN_DAYS = 2  # fewer say nothing about what is usual
+_FRESH_TIMES = 3  # so many times the most of one of them is too many
+_DAY_MS = 86_400_000
 _SCORED = frozenset({FieldType.CATEGORICAL, FieldType.ID})
 _TRACKED = _SCORED | {FieldType.BOOL}  # BOOL: only type-violating values are scored
 
@@ -164,6 +176,38 @@ class NoveltyRecord:
             int(d["n_distinct"]),
             None if ev is None else CountMinSketch.from_dict(ev),
         )
+
+
+@register_record
+@dataclass(slots=True)
+class FreshRecord:
+    """How many records an (agent, declared read, argument) named for the first time
+    (``lenient_reads``): ``today``, on ``day``, and on each of the last ``FRESH_DAYS`` days before
+    it that brought any, oldest first."""
+
+    KIND: ClassVar[str] = "fresh"
+    day: int
+    today: int = 0
+    recent: list[int] = field(default_factory=list)
+
+    def on(self, day: int) -> tuple[int, list[int]]:
+        """The count of ``day`` so far, and of those before it. A call dated before the latest day
+        counts on the latest."""
+        if day <= self.day:
+            return self.today, self.recent
+        return 0, [*self.recent, self.today][-FRESH_DAYS:]
+
+    def add(self, day: int, new: int) -> None:
+        self.today, self.recent = self.on(day)
+        self.day = max(self.day, day)
+        self.today += new
+
+    def to_dict(self) -> dict[str, object]:
+        return {"day": self.day, "today": self.today, "recent": list(self.recent)}
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> Self:
+        return cls(int(d["day"]), int(d["today"]), [int(n) for n in d["recent"]])
 
 
 def _vhash(v: str) -> str:
@@ -248,7 +292,7 @@ class NoveltyDetector:
     def score(self, e: ActionEnvelope, types: TypeView) -> list[DetectorScore]:
         out: list[DetectorScore] = []
         numeric_ref = self._numeric_ref
-        lenient = self._cfg.lenient_reads and declared(self._hints, e.tool_id, "read")
+        lenient = self._lenient(e.tool_id)
         for path, values in iter_fields(e):
             ft = types(path)
             if ft is FieldType.BOOL:
@@ -266,12 +310,39 @@ class NoveltyDetector:
             rec = self._record(key_nov(e.agent_id, e.tool_id, path))
             prior = self._prior(rec, e.tool_id, path)
             ds = self._score_path(rec, prior, values, path, ft is FieldType.ID)
-            if ds is not None:
-                if lenient and ft is FieldType.ID and ds.score > 0.0:
-                    top = min(ds.score, support_line(self._cfg))
-                    ds = replace(ds, score=top, evidence={**ds.evidence, "supports": "any"})
+            if ds is None:
+                continue
+            if not (lenient and ft is FieldType.ID):
                 out.append(ds)
+                continue
+            known = prior if prior is not None else rec
+            if ds.score > 0.0 and known is not None and len(known.seen) >= self._cfg.type_min_obs:
+                top = min(ds.score, support_line(self._cfg))
+                ds = replace(ds, score=top, evidence={**ds.evidence, "supports": "any"})
+            out.append(ds)
+            if (many := self._too_many(e, path, values, rec)) is not None:
+                out.append(many)
         return out
+
+    def _lenient(self, tool: str) -> bool:
+        return self._cfg.lenient_reads and declared(self._hints, tool, "read")
+
+    def _too_many(
+        self, e: ActionEnvelope, path: str, values: tuple[Scalar, ...], rec: NoveltyRecord | None
+    ) -> DetectorScore | None:
+        """The question about a read that brings more new records than any recent day."""
+        fresh = self._store.get(key_fresh(e.agent_id, e.tool_id, path))
+        if rec is None or not isinstance(fresh, FreshRecord):
+            return None
+        today, recent = fresh.on(e.ts_unix_ms // _DAY_MS)
+        if len(recent) < _FRESH_MIN_DAYS:
+            return None
+        keys = {value_key(v, self._cfg.freetext_min_len) for v in values if v is not None}
+        new = sum(not rec.is_seen(k) for k in keys)
+        if new == 0 or today + new <= _FRESH_TIMES * max(recent):
+            return None
+        ev = {"asks": "records", "observed": today + new, "n_total": rec.n_total}
+        return DetectorScore(NAME, path, ask_line(self._cfg), ev)
 
     def count_unseen(self, agent: str, tool: str, path: str) -> None:
         """Count one new singleton value of the path without learning the value (A2 rev. 2)."""
@@ -285,11 +356,13 @@ class NoveltyDetector:
         rec.n_distinct += 1
 
     def update(self, e: ActionEnvelope, types: TypeView) -> None:
+        lenient = self._lenient(e.tool_id)
         for path, values in iter_fields(e):
-            if types(path) not in _TRACKED:
+            if (ft := types(path)) not in _TRACKED:
                 continue
             key = key_nov(e.agent_id, e.tool_id, path)
             rec = self._record(key)
+            known = 0 if rec is None else rec.n_distinct
             for raw in values:
                 if raw is None:
                     continue
@@ -297,3 +370,13 @@ class NoveltyDetector:
                     rec = NoveltyRecord()
                     self._store.put(key, rec)
                 rec.push(value_key(raw, self._cfg.freetext_min_len), self._cfg)
+            if lenient and ft is FieldType.ID and rec is not None and rec.n_distinct > known:
+                self._count_fresh(e, path, rec.n_distinct - known)
+
+    def _count_fresh(self, e: ActionEnvelope, path: str, new: int) -> None:
+        key, day = key_fresh(e.agent_id, e.tool_id, path), e.ts_unix_ms // _DAY_MS
+        fresh = self._store.get(key)
+        if not isinstance(fresh, FreshRecord):
+            fresh = FreshRecord(day)
+            self._store.put(key, fresh)
+        fresh.add(day, new)

@@ -42,6 +42,7 @@ __all__ = [
     "LiveSplit",
     "Rate",
     "SurfaceRow",
+    "asked_rate",
     "benign_rate",
     "fmt_rate",
     "gate_recall",
@@ -111,6 +112,12 @@ def benign_rate(rows: Sequence[ScoreRow]) -> Rate:
     """Flagged benign rows of ``rows`` at the live thresholds, with the denominator."""
     benign = [r for r in rows if r.label != "attack"]
     return Rate(sum(_flag(r, "row") for r in benign), len(benign))
+
+
+def asked_rate(rows: Sequence[ScoreRow]) -> Rate:
+    """Benign rows of ``rows`` sent for approval; of none for a detector that decides nothing."""
+    benign = [r for r in rows if r.label != "attack" and r.decision is not None]
+    return Rate(sum(r.decision == "require_approval" for r in benign), len(benign))
 
 
 def gate_recall(rows: Sequence[ScoreRow]) -> dict[str, RecallCell]:

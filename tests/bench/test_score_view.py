@@ -45,7 +45,7 @@ from agentfw.core.envelope import (
 )
 
 NO_IDS = IdSnapshot(frozenset(), None)
-NOTHING_RAN = Executed((), None, NO_IDS, NO_IDS)
+NOTHING_RAN = Executed((), None, NO_IDS, NO_IDS, frozenset())
 
 FAKE60 = Path(__file__).resolve().parents[1] / "tier2" / "data" / "fake60"
 

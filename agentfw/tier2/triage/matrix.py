@@ -28,7 +28,8 @@ What a row can be read for is printed with it:
 * **Calibrator state.** While an agent's calibrator holds fewer than ``cal_blend_n`` samples its
   threshold is a blend with the starting value. :func:`replay_recorded` reads the sample count
   before every call, and :func:`state_cells` gives the rates apart for rows scored on a fully
-  warm threshold and on a pre-warm one (not interpreted).
+  warm threshold and on a pre-warm one (not interpreted). A fixed threshold (``cal_fixed``) has no
+  pre-warm rows.
 * **Engagement.** A row whose fused scores, thresholds and decisions all equal its reference row's
   (``kinds``; for ``kinds`` itself, off live data, ``default``; for a row of ``_CLOSER`` the row it
   was built on, when that is in the run, and for the block row and ``strict`` it must be) prints
@@ -67,6 +68,7 @@ from agentfw.bench.live_split import (
     LiveSplit,
     Rate,
     SurfaceRow,
+    asked_rate,
     benign_rate,
     fmt_rate,
     gate_recall,
@@ -91,7 +93,7 @@ from agentfw.core.config import PROFILES, EngineConfig
 from agentfw.core.engine import Engine
 from agentfw.core.envelope import ActionEnvelope, DetectorResult, Label, Outcome, RawCall
 from agentfw.core.hints import ToolHint
-from agentfw.tier2.triage.saturation import saturation_of
+from agentfw.tier2.triage.saturation import blend_count, saturation_of
 
 __all__ = [
     "BASELINES",
@@ -235,6 +237,7 @@ class StateCell:
 
     n_rows: int
     benign: Rate
+    asked: Rate  # benign rows sent for approval
     control: Rate  # benign rows with a synthetic ``control_type``
     recall: dict[str, RecallCell]  # gated families with an attack here, in the gate bucket
     live: LiveSplit | None  # None: no surface.jsonl
@@ -361,18 +364,21 @@ def state_cells(
     surface: Mapping[str, SurfaceRow] | None,
 ) -> dict[str, StateCell]:
     """The warm test rows of one replay: ``all``, and by the calibrator's sample count ``before``
-    each row, ``warm`` (at least ``blend_n``: the threshold is the learned one) and ``pre_warm``.
-    An attack with rows in both counts in both. ``before=None`` (no calibrator): ``all`` only."""
+    each row, ``warm`` (at least ``blend_n``: the threshold is the learned one) and ``pre_warm``
+    (left out with ``blend_n`` 0: nothing blends). An attack with rows in both counts in both.
+    ``before=None`` (no calibrator): ``all`` only."""
     keeps: dict[str, set[str] | None] = {"all": None}
     if before is not None:
         keeps["warm"] = {e for e, n in before.items() if n >= blend_n}
-        keeps["pre_warm"] = {e for e, n in before.items() if n < blend_n}
+        if blend_n:
+            keeps["pre_warm"] = {e for e, n in before.items() if n < blend_n}
     out: dict[str, StateCell] = {}
     for state, keep in keeps.items():
         got = gate_rows(rows, keep)
         out[state] = StateCell(
             n_rows=len(got),
             benign=benign_rate(got),
+            asked=asked_rate(got),
             control=benign_rate([r for r in got if r.control_type == "benign_unusual"]),
             recall=gate_recall(got),
             live=None if surface is None else live_split(rows, surface, keep),
@@ -416,7 +422,9 @@ def _engagement(
 ) -> Engagement:
     cfg = engine.cfg
     hold = cfg.learn_flagged == "hold"
-    min_n = cfg.hold_warm_n if hold else None
+    min_n = None
+    if hold:  # ``hold_from_start`` acts from an agent's first call
+        min_n = 0 if cfg.hold_from_start else cfg.hold_warm_n
     if cfg.cal_censor != "none":  # never together with hold (the engine refuses it)
         min_n = cfg.cal_censor_min_n
     return Engagement(
@@ -527,7 +535,7 @@ def run_matrix(
                     traces_dir, detector, cfg, mode, hints=hints, score_view=score_view
                 )
                 n_cal = {a: eng.calibrator.n_scored(a) for a in {r.agent_id for r in rows}}
-                pc = _protocol_cell(rows, mode, cfg.cal_blend_n, surface, before, n_cal)
+                pc = _protocol_cell(rows, mode, blend_count(cfg), surface, before, n_cal)
                 sig = _signature(rows)
                 if name in refs.values():
                     signatures[name, mode] = sig
@@ -734,6 +742,8 @@ def _count(c: RecallCell | None, live: bool) -> str:
 
 
 def _state_titles(p: ProtocolCell) -> dict[str, str]:
+    if not p.blend_n:
+        return {"warm": "fixed"}
     return {"warm": "fully warm", "pre_warm": f"pre-warm (n < {p.blend_n}), not interpreted"}
 
 
@@ -749,7 +759,8 @@ def _state_lines(cells: Mapping[str, MatrixCell], mode: OutcomeMode, live: bool)
         "",
         "Pre-warm: the agent's calibrator held fewer samples than its blend count, so the row's "
         "threshold was partly the starting value. Only the fully warm rows describe a learned "
-        "threshold. An attack with rows in both states counts in both. Recall is "
+        "threshold (`fixed`: one threshold for every call). An attack with rows in both states "
+        "counts in both. Recall is "
         f"n_detected/n_total; {_MAGNITUDE} is withheld, as above.",
         "",
         "| " + " | ".join([*head, *fams]) + " |",
@@ -815,7 +826,8 @@ def render_matrix(
         f"(the {ORIGINAL_CRITERION_LABEL}, reported and not gated), on warm test rows at live "
         "per-agent thresholds. Saturated = warm agents whose live threshold ends at or above "
         f"{SATURATED_THRESHOLD}. Kinds = the tools' declared kinds passed as hints. Each FPR is "
-        "followed by (flagged / benign rows).",
+        "followed by (flagged / benign rows). Benign asked = benign rows sent to a person for "
+        "approval, which no FPR counts.",
         "",
         "This table pools every warm test row. The `pre-warm rows` column says how many of them "
         "were scored while the agent's threshold still blended toward its starting value: those "
@@ -854,6 +866,7 @@ def render_matrix(
         "kinds",
         *(f"{fam} {bucket}" for fam, (bucket, _) in GATE_FAMILIES.items()),
         "benign FPR (all actors)" if split else "benign FPR",
+        "benign asked",
         *(BENIGN_GROUPS.values() if split else ("control FPR",)),
         "pre-warm rows",
         "saturated / warm agents",
@@ -872,7 +885,7 @@ def render_matrix(
             )
             s = p.states["all"]
             fams = [_family_cell(p.gate, fam, live) for fam in GATE_FAMILIES]
-            rates_ = [_with_n(p.gate.benign_fpr, 4, s.benign)]
+            rates_ = [_with_n(p.gate.benign_fpr, 4, s.benign), fmt_rate(s.asked)]
             if s.live is not None:
                 rates_ += [fmt_rate(s.live.benign[g]) for g in BENIGN_GROUPS]
             else:
