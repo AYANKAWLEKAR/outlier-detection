@@ -38,6 +38,10 @@ def test_the_seed_decides_the_draw() -> None:
 def test_the_files_are_read_back_as_drawn(tmp_path: Path) -> None:
     assert write_agents(100, tmp_path / "a") == tmp_path / "a"
     assert sorted(load_personas(tmp_path / "a"), key=lambda p: p.agent_id) == draw(100)
+    write_agents(100, tmp_path / "a")  # a second time, as after a run that broke off
+    (tmp_path / "a" / "someone-else.yaml").write_text("agent_id: someone-else")
+    with pytest.raises(ValueError, match="someone-else"):  # the generator would take it as well
+        write_agents(100, tmp_path / "a")
 
 
 def test_every_parameter_stays_in_the_range_of_the_twenty(drawn: list[Persona]) -> None:

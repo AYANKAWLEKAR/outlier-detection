@@ -136,9 +136,13 @@ def draw(seed: int, n: int = 10) -> list[Persona]:
 
 
 def write_agents(seed: int, out: Path) -> Path:
-    """:func:`draw` as persona files in ``out`` (a ``personas_dir`` of the generator)."""
+    """:func:`draw` as persona files in ``out`` (a ``personas_dir`` of the generator, which reads
+    every file there: nobody else's may be)."""
     out.mkdir(parents=True, exist_ok=True)
-    for p in draw(seed):
+    agents = {f"{p.agent_id}.yaml": p for p in draw(seed)}
+    if others := sorted(f.name for f in out.iterdir() if f.name not in agents):
+        raise ValueError(f"other files among the new agents: {', '.join(others)}")
+    for name, p in agents.items():
         text = yaml.safe_dump(p.model_dump(mode="json", exclude_defaults=True), sort_keys=False)
-        (out / f"{p.agent_id}.yaml").write_text(text)
+        (out / name).write_text(text)
     return out

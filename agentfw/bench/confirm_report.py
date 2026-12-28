@@ -236,13 +236,13 @@ def _new_agents(r: Mapping[str, Any]) -> list[str]:
     families = [f for f in GATE_FAMILIES if f != _SPIKES]
     rows = []
     for x in r["new_agents"]:
-        cells, b = x["gate"]["cells"], x["benign"]
-        found = [cells.get(f, {"n_detected": 0, "n_total": 0}) for f in families]
+        b = x["benign"]
+        found = [x["attacks"].get(f, [0]) for f in families]
         rows.append(
             [
                 _engine(x),
                 PROTOCOL_LABELS[x["outcomes"]],
-                *(_caught(c["n_detected"], c["n_total"]) for c in found),
+                *(_caught(answers[0], sum(answers)) for answers in found),
                 "withheld",
                 _share(b["blocked"], b["n"]),
                 _share(b["asked"], b["n"]),
@@ -257,9 +257,12 @@ def _new_agents(r: Mapping[str, Any]) -> list[str]:
         "Ten new agents a draw, with other jobs, amounts and habits than the twenty of the main "
         "datasets; the test parts of all draws together. Attacks blocked of all, with the exact "
         "95 % interval of independent attacks. Spikes are withheld (spec A1.5 rule 4: there is no "
-        "sensitivity dataset). This table is not part of the verdict.",
+        "sensitivity dataset), and the last column says only in how many draws every family, the "
+        "spikes included, meets its limits. This table is not part of the verdict.",
         "",
-        *_table([*head, _OVER, "worst agent", "draws that meet the criterion"], rows),
+        *_table(
+            [*head, _OVER, "worst agent", "draws that meet the criterion, spikes included"], rows
+        ),
     ]
 
 

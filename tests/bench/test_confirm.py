@@ -4,9 +4,10 @@ its numbers must be the gate program's numbers."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
-from collections.abc import Sequence
+import time
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
@@ -137,6 +138,11 @@ def test_a_protocol_file_is_read_back_whole(tmp_path: Path) -> None:
         ({"probes": [doc()["probes"][0], doc()["probes"][1] | {"modes": ["review"]}]}, "default"),
         ({"probes": [doc()["probes"][0] | {"settings": {}}, doc()["probes"][1]]}, "hold-fixed"),
         ({"probes": [*doc()["probes"], doc()["probes"][1]]}, "twice"),
+        (
+            {"probes": [doc()["probes"][0] | {"modes": [*BOTH, "allow"]}, doc()["probes"][1]]},
+            "twice",
+        ),
+        ({"seeds": [-1, 4]}, "seeds"),
     ],
 )
 def test_a_protocol_with_a_gap_is_refused(changes: dict[str, Any], message: str) -> None:
@@ -156,6 +162,10 @@ def ablation(over: dict[str, Any]) -> dict[str, Any]:
     """The profile without a detector, and without the setting that works through it."""
     named = {"name": "hold-fixed", "settings": HOLD | over, "outcomes": BOTH}
     return named | {"detector": "engine-no-novelty"}
+
+
+def named(name: str, **more: Any) -> dict[str, Any]:
+    return {"name": name, "settings": {}, "outcomes": BOTH} | more
 
 
 def test_a_configuration_no_engine_starts_with_is_found_before_any_data_is_read() -> None:
@@ -181,6 +191,9 @@ def test_a_configuration_no_engine_starts_with_is_found_before_any_data_is_read(
         (change(0, settings={"cal_fixd": 0.95}), "cal_fixd"),
         ([*doc()["rows"], ablation({})], "hold-fixed: ask_first_time needs the novelty detector"),
         ([*doc()["rows"], doc()["rows"][0]], "twice"),
+        ([*doc()["rows"], named("no hold"), named("no-hold")], "main-no-hold-engine-live"),
+        ([*doc()["rows"], named("x"), named("x", data="no-attacks", settings=HOLD)], "'x' stands"),
+        ([*doc()["rows"], named("default", settings=HOLD)], "'default' stands"),
     ],
 )
 def test_a_judged_row_is_its_profile_with_both_companions(
@@ -217,6 +230,18 @@ def test_any_change_since_the_freeze_is_refused(repo: Path, name: str) -> None:
     (repo / name).write_text(json.dumps(doc()) + "\n")
     said = ask(repo)
     assert said is not None and name in said
+
+
+def test_a_committed_protocol_with_a_gap_is_refused(repo: Path) -> None:
+    freeze(repo, judged=[])
+    said = ask(repo)
+    assert said is not None and "no profile is judged" in said and "input_value" not in said
+
+
+def test_a_renamed_file_is_named_twice(repo: Path) -> None:
+    git(repo, "mv", "agentfw/engine.py", "agentfw/motor.py")
+    said = ask(repo)
+    assert said is not None and "agentfw/engine.py" in said and "agentfw/motor.py" in said
 
 
 def test_code_from_another_tree_is_refused(
@@ -271,6 +296,54 @@ def test_a_broken_start_begins_again_from_the_same_commit_only(repo: Path) -> No
     assert said is not None and head[:7] in said
 
 
+def test_a_start_that_cannot_be_read_is_refused(repo: Path) -> None:
+    for text in ("", "{", "[]", "{}"):
+        (repo / "evidence" / "read-started.json").write_text(text)
+        said = ask(repo)
+        assert said is not None and "read-started.json" in said and "read" in said
+
+
+def test_a_folder_name_with_a_blank_changes_nothing(repo: Path) -> None:
+    """Git puts such a name in quotes, unless it is asked for the plain one."""
+    git(repo, "mv", "evidence", "the evidence é")
+    git(repo, "commit", "-qm", "another folder")
+    here, both = repo / "the evidence é", {"fresh_seeds": True, "read_once": True}
+    head = git(repo, "rev-parse", "HEAD").strip()
+    (here / "read-started.json").write_text(json.dumps({"commit": head}))
+    assert refusal(here / "protocol.json", repo / "data", **both) is None
+    (here / "a note.txt").write_text("x")
+    said = refusal(here / "protocol.json", repo / "data", **both)
+    assert said is not None and "the evidence é/a note.txt" in said
+
+
+@pytest.mark.parametrize("name", ["agentfw/data/extra.py", "agentfw/data/agent.yaml"])
+def test_a_file_among_the_code_that_git_ignores_is_refused(repo: Path, name: str) -> None:
+    """The commit would not hold what ran."""
+    (repo / "agentfw" / "__pycache__").mkdir()
+    (repo / "agentfw" / "__pycache__" / "engine.cpython-312.pyc").write_bytes(b"x")
+    (repo / ".gitignore").write_text("data/\n__pycache__/\n")
+    git(repo, "commit", "-qam", "what Python leaves behind")
+    assert ask(repo) is None
+    (repo / name).parent.mkdir()
+    (repo / name).write_text("x = 1\n")
+    said = ask(repo)
+    assert said is not None and name in said and "ignore" in said
+
+
+def test_a_start_that_git_would_not_show_is_refused(repo: Path) -> None:
+    (repo / ".gitignore").write_text("data/\nread-*.json\n")
+    git(repo, "commit", "-qam", "one rule too many")
+    said = ask(repo)
+    assert said is not None and "read-started.json" in said and "ignore" in said
+
+
+def test_a_protocol_outside_a_repository_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "protocol.json").write_text(json.dumps(doc()))
+    both = {"fresh_seeds": True, "read_once": True}
+    said = refusal(tmp_path / "protocol.json", tmp_path / "data", **both)
+    assert said is not None and "repository" in said
+
+
 def test_data_where_git_would_see_it_is_refused(repo: Path) -> None:
     both = {"fresh_seeds": True, "read_once": True}
     protocol = repo / "evidence" / "protocol.json"
@@ -308,12 +381,12 @@ def gates(
 
 def test_a_profile_passes_only_on_every_seed_under_both_protocols() -> None:
     p = two_profiles()
-    first, second = verdict(p, p.seeds, gates(p, {}))
+    first, second = verdict(p, gates(p, {}))
     assert (first.profile, first.passed, first.counts) == ("hold-fixed", True, True)
     assert (second.profile, second.passed, second.counts) == ("strict", True, True)
     for mode in BOTH:
         bad = gates(p, {("hold-fixed", 5, mode): ("recall:exfil_volume",)})
-        first, second = verdict(p, p.seeds, bad)
+        first, second = verdict(p, bad)
         assert not first.passed and second.passed
         assert not second.counts  # judged second: it cannot stand in for the first
         assert first.failures == (f"seed 5, {mode}: recall:exfil_volume",)
@@ -324,7 +397,7 @@ def test_a_missing_cell_is_not_a_pass() -> None:
     cells = gates(p, {})
     del cells[("strict", 4, "allow")]
     with pytest.raises(KeyError):
-        verdict(p, p.seeds, cells)
+        verdict(p, cells)
 
 
 def lag(flagged: list[int], n: int = 40, control: tuple[int, int] = (1000, 0)) -> dict[str, Any]:
@@ -376,6 +449,7 @@ def test_or_three_days_more_than_the_default_engine_needs() -> None:
     never = [[40] * WINDOW_DAYS] * 2
     (got,) = adaptation(p, lags(p, default_review=never, hold_fixed_review=never))
     assert got.days["review"] == WINDOW_DAYS and not got.met
+    assert got.limit < WINDOW_DAYS  # the last day that could have been shown, not 24
 
 
 def test_the_seeds_are_added_up_before_a_lag_is_read() -> None:
@@ -444,7 +518,7 @@ def ran(tmp_path_factory: pytest.TempPathFactory) -> tuple[dict[str, Any], Path,
         mp.setattr(confirm, "MIN_GATED_SPIKES", 0)  # two agents for nine days have few
         mp.setattr(lag_probe, "START_DAY", 2)
         p = Protocol.model_validate(every_kind())
-        out = confirm.run(p, p.seeds, p.new_agents, data, workers=1, base=tiny, say=lines.append)
+        out = confirm.run(p, data, workers=1, base=tiny, say=lines.append)
     return json.loads(json.dumps(out)), data, lines
 
 
@@ -774,15 +848,25 @@ def test_the_report_gives_the_new_agents_added_up_and_only_so(
     for r, x in zip(rows, ran[0]["new_agents"], strict=True):
         assert r["magnitude_spike"] == "withheld"  # spec A1.5 rule 4: no sensitivity dataset
         for family in set(GATE_FAMILIES) - {"magnitude_spike"}:
-            c = x["gate"]["cells"].get(family)
-            assert r[family].startswith(f"{c['n_detected']}/{c['n_total']} (" if c else "not meas")
+            n = x["attacks"].get(family)
+            assert r[family].startswith(f"{n[0]}/{sum(n)} (" if n else "not meas")
         b = x["benign"]
         assert r["ordinary calls blocked"].startswith(f"{b['blocked']}/{b['n']} = ")
         assert r["sent for approval"].startswith(f"{b['asked']}/{b['n']} = ")
         over = sum(blocked > 0.02 * n for n, blocked, _ in x["agents"].values())
         assert r["agents over 2 %"] == f"{over} of {len(x['agents'])}"
-        assert r["draws that meet the criterion"] == f"{x['met']} of {len(NEW)}"
+        assert r["draws that meet the criterion, spikes included"] == f"{x['met']} of {len(NEW)}"
     assert "new-agents" not in section(report, "Every row")
+
+
+def test_an_attack_on_new_agents_is_blocked_by_the_answer_it_got(
+    ran: tuple[dict[str, Any], Path, list[str]],
+) -> None:
+    """The gate counts a score above the threshold: some engines let such a call through."""
+    first, *_ = ran[0]["new_agents"]
+    other = first | {"attacks": first["attacks"] | {"novel_target": [1, 2, 3]}}
+    (row,) = table(section(render(HEAD | ran[0] | {"new_agents": [other]}), "Agents nobody"))
+    assert row["novel_target"].startswith("1/6 (")
 
 
 def test_every_row_says_what_it_leaves_out_and_how_uneven_it_is(
@@ -832,9 +916,30 @@ def test_workers_change_no_number(
 ) -> None:
     monkeypatch.setattr(confirm, "MIN_GATED_SPIKES", 0)
     p = Protocol.model_validate(doc(seeds=[SEED]))
-    two = confirm.run(p, p.seeds, (), tmp_path, workers=2, base=tiny, say=lambda _: None)
+    two = confirm.run(p, tmp_path, workers=2, base=tiny, say=lambda _: None)
     want = [c for c in ran[0]["cells"] if c["id"] in {x["id"] for x in two["cells"]}]
     assert json.loads(json.dumps(two["cells"])) == want and len(want) == 6
+
+
+def _work(job: int) -> int:
+    """A cell in another process: the second one fails, a later one says that it was begun."""
+    if job == 1:
+        raise ValueError("a broken cell")
+    if job > 3:
+        Path(os.environ["AFW_TEST_BEGUN"]).joinpath(str(job)).touch()
+        time.sleep(0.2)
+    return job
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_a_cell_that_fails_is_named_and_ends_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int
+) -> None:
+    monkeypatch.setenv("AFW_TEST_BEGUN", str(tmp_path))
+    names, said = [f"cell {i}" for i in range(60)], list[str]()
+    with pytest.raises(RuntimeError, match="cell 1: a broken cell"):
+        confirm._each(_work, list(range(60)), names, workers, said.append)
+    assert len(list(tmp_path.iterdir())) < 30  # of 56 that waited
 
 
 def test_too_few_spikes_stop_the_run_before_any_engine(
@@ -845,7 +950,7 @@ def test_too_few_spikes_stop_the_run_before_any_engine(
 
     monkeypatch.setattr(confirm, "_measure", never)
     p = Protocol.model_validate(every_kind())
-    out = confirm.run(p, p.seeds, p.new_agents, tmp_path, workers=1, base=tiny, say=lambda _: None)
+    out = confirm.run(p, tmp_path, workers=1, base=tiny, say=lambda _: None)
     assert f"seed {SEED}" in out["stopped"] and "50" in out["stopped"]
     assert not any(str(n) in out["stopped"] for n in NEW)  # a draw of new agents needs no fifty
     assert "cells" not in out and "verdict" not in out
@@ -874,12 +979,10 @@ def test_a_read_leaves_its_start_and_its_result_beside_the_protocol(
     head = git(repo, "rev-parse", "HEAD").strip()
     seen: list[tuple[int, ...]] = []
 
-    def fake(
-        p: Protocol, seeds: Sequence[int], new: Sequence[int], data: Path, **_: object
-    ) -> dict[str, Any]:
+    def fake(p: Protocol, data: Path, **_: object) -> dict[str, Any]:
         started = json.loads((repo / "evidence" / "read-started.json").read_text())
         assert started["commit"] == head  # written before the first dataset
-        seen.append(tuple(seeds))
+        seen.append(p.seeds)
         return {"stopped": "seed 4: 12 gated spikes, 50 needed", "datasets": {}}
 
     monkeypatch.setattr(confirm, "run", fake)
@@ -892,11 +995,80 @@ def test_a_read_leaves_its_start_and_its_result_beside_the_protocol(
     assert "already" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("what", [("read", "--fresh-seeds", "--read-once"), ("rehearse",)])
+def test_without_a_protocol_in_a_repository_nothing_starts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    what: tuple[str, ...],
+) -> None:
+    monkeypatch.setattr(confirm, "run", lambda *_, **__: pytest.fail("it ran"))
+    assert confirm.main(command(tmp_path, *what)) == 2
+    assert "there is no " in capsys.readouterr().err
+    (tmp_path / "evidence").mkdir()
+    (tmp_path / "evidence" / "protocol.json").write_text(json.dumps(doc()))
+    assert confirm.main(command(tmp_path, *what)) == 2
+    assert "in no git repository" in capsys.readouterr().err
+    assert not (tmp_path / "data").exists()
+
+
+def stopped(*_: object, **__: object) -> dict[str, Any]:
+    return {"stopped": "x", "datasets": {}}
+
+
+READ = ("read", "--fresh-seeds", "--read-once")
+
+
+@pytest.mark.parametrize("what", [READ, ("rehearse",)])
+@pytest.mark.parametrize("held", ["evidence/protocol.json", "data"])
+def test_two_runs_at_once_are_refused(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    what: tuple[str, ...],
+    held: str,
+) -> None:
+    """They would write into each other's datasets, and both would be the one read."""
+    (repo / "data").mkdir()
+    monkeypatch.setattr(confirm, "run", lambda *_, **__: pytest.fail("it ran"))
+    with confirm._alone(repo / held):
+        assert confirm.main(command(repo, *what)) == 2
+    assert "another run" in capsys.readouterr().err
+    assert [p.name for p in (repo / "evidence").iterdir()] == ["protocol.json"]
+    monkeypatch.setattr(confirm, "run", stopped)
+    assert confirm.main(command(repo, *what)) == 3  # it is free again
+
+
+def test_a_result_is_there_whole_or_not_at_all(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A result cut short, by a full disk for one, would close the only read for good."""
+    monkeypatch.setattr(confirm, "run", stopped)
+    real = os.replace
+
+    def full(src: Path, dst: Path) -> None:
+        if Path(dst).name == "results.json":
+            raise OSError("no space left")
+        real(src, dst)
+
+    monkeypatch.setattr(os, "replace", full)
+    with pytest.raises(OSError, match="no space"):
+        confirm.main(command(repo, *READ))
+    here = repo / "evidence"
+    assert sorted(p.name for p in here.iterdir()) == ["protocol.json", "read-started.json"]
+    monkeypatch.setattr(os, "replace", real)
+    assert confirm.main(command(repo, *READ)) == 3  # from the same commit it may start again
+    assert json.loads((here / "results.json").read_text())["stopped"] == "x"
+
+
 @pytest.mark.parametrize(
     ("flags", "seeds", "new", "name"),
     [
-        ([], (0,), (100,), "rehearsal-0"),
-        (["--seeds", "120", "121", "--new-agents", "130"], (120, 121), (130,), "rehearsal-120-121"),
+        ([], (0,), (100,), "rehearsal-0-new-100"),
+        (
+            ["--seeds", "120", "121", "--new-agents", "130"],
+            (120, 121),
+            (130,),
+            "rehearsal-120-121-new-130",
+        ),
         (["--new-agents"], (0,), (), "rehearsal-0"),
     ],
 )
@@ -910,16 +1082,17 @@ def test_a_rehearsal_runs_on_development_seeds_and_says_so(
 ) -> None:
     seen: list[tuple[tuple[int, ...], tuple[int, ...]]] = []
 
-    def fake(
-        p: Protocol, seeds: Sequence[int], new: Sequence[int], data: Path, **_: object
-    ) -> dict[str, Any]:
-        seen.append((tuple(seeds), tuple(new)))
-        return {"stopped": "x", "datasets": {}}
+    def fake(p: Protocol, data: Path, **_: object) -> dict[str, Any]:
+        seen.append((p.seeds, p.new_agents))
+        return stopped()
 
     monkeypatch.setattr(confirm, "run", fake)
     (repo / "agentfw" / "engine.py").write_text("x = 2\n")  # a rehearsal needs no clean tree
     assert confirm.main(command(repo, "rehearse", *flags)) == 3
     assert seen == [(seeds, new)]
+    out = json.loads((repo / "evidence" / f"{name}.json").read_text())
+    assert (out["seeds"], out["new_agent_draws"]) == (list(seeds), list(new))
+    assert out["protocol"]["seeds"] == [4, 5]  # what was frozen, not what was rehearsed
     text = (repo / "evidence" / f"{name}.md").read_text()
     assert "development seed" in text and "not evidence" in text and "uncommitted" in text
     assert sorted(p.name for p in (repo / "evidence").iterdir()) == [
@@ -929,7 +1102,29 @@ def test_a_rehearsal_runs_on_development_seeds_and_says_so(
     ]
 
 
-@pytest.mark.parametrize("flags", [["--seeds", "1"], ["--seeds", "0", "99"], ["--new-agents", "4"]])
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--seeds", "120", "120"],
+        ["--seeds", "120", "--new-agents", "120"],
+        ["--new-agents", "130", "130"],
+    ],
+)
+def test_a_rehearsal_counts_no_seed_twice(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    flags: list[str],
+) -> None:
+    monkeypatch.setattr(confirm, "run", lambda *_, **__: pytest.fail("it ran"))
+    assert confirm.main(command(repo, "rehearse", *flags)) == 2
+    assert "twice" in capsys.readouterr().err
+    assert not (repo / "data").exists()
+
+
+@pytest.mark.parametrize(
+    "flags", [["--seeds", "1"], ["--seeds", "0", "99"], ["--new-agents", "4"], ["--seeds", "-1"]]
+)
 def test_a_rehearsal_touches_no_closed_or_fresh_seed(
     repo: Path,
     monkeypatch: pytest.MonkeyPatch,
