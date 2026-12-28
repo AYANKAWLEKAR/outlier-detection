@@ -680,8 +680,8 @@ class Engine:
         changed: dict[str, Any] = {}
         if self.cfg.strict_rules and (ran.tools != e.prior_tools or ran.prev != e.prev_response):
             prev = ran.prev
-            if prev is not None and prev != e.prev_response and self.cfg.cal_fixed is not None:
-                prev = dataclasses.replace(prev, judged=True)  # no line for a question without it
+            if prev is not None and prev.judged and self.cfg.cal_fixed is None:
+                prev = dataclasses.replace(prev, judged=False)  # there is no line for a question
             changed = {"prior_tools": ran.tools, "prev_response": prev}
         if self.cfg.forget_refused_ids and ran.seen is not e.session_ids_seen:
             changed["session_ids_seen"] = ran.seen

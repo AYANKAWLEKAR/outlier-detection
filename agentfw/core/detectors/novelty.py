@@ -55,7 +55,7 @@ behaviour is exactly the formula above.
 Lenient reads (``lenient_reads``): an unseen value of an ID path on a tool declared a read scores
 at most ``fusion.support_line``, with evidence ``supports: "any"``: an agent that looks up records
 looks up new ones, so a new one only backs up another reason (``rule_block.backed_up``). That an
-argument names records shows by ``type_min_obs`` different ones that were learned; one that always
+argument names records shows by ``type_min_obs`` different ones this agent learned; one that always
 names the same few opens a mailbox, a folder or an account, and there a new value counts in full.
 The derived paths are judged in full: an id of a new kind is still new.
 
@@ -315,8 +315,7 @@ class NoveltyDetector:
             if not (lenient and ft is FieldType.ID):
                 out.append(ds)
                 continue
-            known = prior if prior is not None else rec
-            if ds.score > 0.0 and known is not None and len(known.seen) >= self._cfg.type_min_obs:
+            if ds.score > 0.0 and rec is not None and len(rec.seen) >= self._cfg.type_min_obs:
                 top = min(ds.score, support_line(self._cfg))
                 ds = replace(ds, score=top, evidence={**ds.evidence, "supports": "any"})
             out.append(ds)

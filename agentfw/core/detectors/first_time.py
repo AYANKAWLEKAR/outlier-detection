@@ -47,9 +47,11 @@ __all__ = ["ASKED_MAX", "NAMES_MAX", "FirstTime", "NameCounts", "argument_names"
 NAMES_MAX = 256  # names kept per record
 ASKED_MAX = 16  # new arguments named one by one; the others of the call are counted
 _TOOLS = ""  # stands where a tool's id does in the key of the agent's own record, of its tools
-_TEXT = ".__text__"  # after the name of a number field: the texts that came in it
-_PLAIN = ".__plain__"  # after that of another: those that are no id, address or link
-_LONG = ".__strlen__"  # after the name of an argument: its long texts (``normalize.flatten``)
+# What an argument's name stands behind in the record of its tool: the argument itself, a text in
+# it where numbers come, one that is no id, address or link, a long one. Every name has one of
+# them, because whoever writes the call chooses its names.
+_ARG, _TEXT, _PLAIN, _LONG = "a:", "t:", "p:", "l:"
+_STRLEN = ".__strlen__"  # what ``normalize.flatten`` keeps of a long text
 # counted in the tool's record
 _OF_TOOL = frozenset[object]({"argument", "text", "plain", "long", "more"})
 
@@ -115,21 +117,23 @@ def _names(
     kinds of text are kept under included. Without a kind it is counted, not asked about: too few
     short values came to say what is usual."""
     for path in argument_names(e):
-        if path not in known:
-            yield path, "argument", path
+        if (name := _ARG + path) not in known:
+            yield name, "argument", path
     for path, values in e.flat_args.items():
         kind: Ask | None
         if (ft := types(path)) is FieldType.NUMERIC:
-            name, kind, is_kind = path + _TEXT, "text", _is_text
+            name, kind, is_kind = _TEXT + path, "text", _is_text
         else:
-            name, kind, is_kind = path + _PLAIN, "plain", _is_plain
+            name, kind, is_kind = _PLAIN + path, "plain", _is_plain
             if ft is FieldType.UNKNOWN:
                 kind = None
         if name not in known and any(map(is_kind, values)):
             yield name, kind, path
     for path in e.derived:
-        if path.endswith(_LONG) and path not in known:
-            yield path, "long", path.removesuffix(_LONG)
+        if path.endswith(_STRLEN):
+            base = path.removesuffix(_STRLEN)
+            if (name := _LONG + base) not in known:
+                yield name, "long", base
 
 
 class FirstTime:
@@ -160,7 +164,7 @@ class FirstTime:
             (path, kind)
             for _, kind, path in _names(e, types, args.seen)
             # of a new argument it goes without saying what texts it never had
-            if kind == "argument" or (kind is not None and path in args.seen)
+            if kind == "argument" or (kind is not None and _ARG + path in args.seen)
         )
         out = self._ask(args, new[:ASKED_MAX])
         if out and (more := len(new) - ASKED_MAX) > 0:

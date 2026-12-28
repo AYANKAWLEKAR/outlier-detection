@@ -165,8 +165,8 @@ class LedgerRef:
 class PrevResponse:
     tool_id: str
     item_count: int | None
-    # A call was refused after this answer. Set by the engine under ``strict_rules``, where the
-    # answer stays the last one: it stopped a call, and from then on its size only asks.
+    # A call was refused after this answer (``Executed``). Under ``strict_rules`` it stays the last
+    # one, and so that it does not stop every later call its size only asks from then on.
     judged: bool = False
 
 

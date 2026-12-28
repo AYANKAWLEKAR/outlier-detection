@@ -210,6 +210,18 @@ def test_an_id_that_opens_more_than_a_record_is_judged_in_full(
     assert eng.score(Session().env(READ, NEW)).decision is Decision(decision)
 
 
+def test_the_records_of_other_agents_say_nothing_about_this_one() -> None:
+    """Twelve agents that each open their own mailbox know twelve, and none looks up records."""
+    eng = Engine(FREE, hints=KINDS)
+    for i in range(12 * 40):
+        e = Session().env(READ, {"charge": charge(i % 12), "view": "full"})
+        eng.update(dataclasses.replace(e, agent_id=f"agent-{i % 12}"), YES)
+    read_on(eng, 0, [0] * 12, YES)
+    e = Session().env(READ, {"charge": charge(500), "view": "full"})
+    (hit,) = [p for p in eng.score(e).per_detector if p.field == "charge"]
+    assert hit.evidence["prior_used"] and "supports" not in hit.evidence and hit.score > 0.5
+
+
 def test_what_was_only_held_does_not_open_the_others() -> None:
     """Nine foreign mailboxes, all flagged and let through, are nobody's word on the tenth."""
     eng = reader(FREE.replace(hold_warm_n=100), of=1)

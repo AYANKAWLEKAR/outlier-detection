@@ -130,6 +130,27 @@ def test_refused_where_a_question_would_be_a_block(name: str) -> None:
 
 # -- an argument -----------------------------------------------------------------------------------
 
+
+@pytest.mark.parametrize("name", ["{}.__{}__", "t:{}", "p:{}", "l:{}"])
+@pytest.mark.parametrize(
+    ("kind", "arg", "text"),
+    [
+        ("text", "amount", "90_000"),
+        ("plain", "to", "the usual one"),
+        ("long", "to", "the usual one " * 9),
+    ],
+)
+def test_the_name_of_an_argument_cannot_stand_for_a_kind_of_text(
+    name: str, kind: str, arg: str, text: str
+) -> None:
+    """Whoever writes the call chooses its names, also one the record could keep for itself."""
+    eng = known(EACH)
+    odd = name.format(arg, "strlen" if kind == "long" else kind)
+    assert asked(send(eng, payment(**{odd: 1}), Outcome.APPROVED)) == [("argument", odd)]
+    assert asked(send(eng, {**payment(), arg: text}, Outcome.DENIED)) == [(kind, arg)]
+    assert asked(send(eng, payment(**{odd: 1}), Outcome.DENIED)) == []
+
+
 DISGUISES: Final[dict[str, tuple[Args, tuple[str, str]]]] = {
     "another name": (payment(to=None, payee=STRANGER), ("argument", "payee")),
     "inside a dict": (payment(to={"id": STRANGER}), ("argument", "to.id")),

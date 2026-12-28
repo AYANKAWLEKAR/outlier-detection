@@ -74,7 +74,8 @@ def test_a_refused_call_does_not_move_it() -> None:
     assert (was.tools, was.prev) == ((LIST,), PrevResponse(LIST, 7))
     for o in (Outcome.BLOCKED, Outcome.DENIED) * 4:  # more than the session's window of tools holds
         s.tr.observe(s.env(READ, {}, None), o)
-    assert executed(s) == was
+    left = PrevResponse(LIST, 7, judged=True)  # a call was refused after it
+    assert executed(s) == dataclasses.replace(was, prev=left)
     e = s.env(WRITE, {})  # what the other switches read is unchanged
     assert e.prior_tools == (READ,) * 4 and e.prev_response == PrevResponse(READ, None)
 
@@ -117,7 +118,7 @@ def test_a_dump_keeps_it(tmp_path: Path) -> None:
     was = executed(s)
     s.tr.dump(tmp_path / "t.jsonl")
     s.tr = SessionTracker.load(tmp_path / "t.jsonl")
-    assert executed(s) == was
+    assert executed(s) == was and was.prev == PrevResponse(LIST, 7, judged=True)
     rec = orjson.loads((tmp_path / "t.jsonl").read_bytes())
     del rec["executed"]  # written before this was recorded: judged as it was then
     (tmp_path / "old.jsonl").write_bytes(orjson.dumps(rec))
@@ -254,6 +255,19 @@ def test_one_large_answer_stops_a_call_and_then_only_asks() -> None:
         got.append((res.decision, asked(res)))
     ask = (Decision.REQUIRE_APPROVAL, ["answer"])
     assert got == [(Decision.BLOCK, []), ask, ask, (Decision.ALLOW, [])]
+
+
+@pytest.mark.parametrize("on_record", [None, 22, 90_000])
+def test_what_a_log_holds_for_a_refused_call_does_not_matter(on_record: int | None) -> None:
+    """A log replayed with real blocks has answers of calls the engine refuses, and a page is often
+    as long as the one before it."""
+    eng, s = pager(profile_config("strict")), after_answers(22, 22, 22, 90_000)
+    rm, got = None if on_record is None else ResponseMeta(item_count=on_record), []
+    for _ in range(3):
+        res = step(eng, s, ROWS, {"page": 1}, rm, Outcome.BLOCKED)
+        got.append((res.decision, asked(res)))
+    ask = (Decision.REQUIRE_APPROVAL, ["answer"])
+    assert got == [(Decision.BLOCK, []), ask, ask]
 
 
 def test_a_refused_call_does_not_hide_the_answer_before_it() -> None:

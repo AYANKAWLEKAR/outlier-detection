@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Self
 
@@ -156,7 +156,7 @@ class _Ids:
 
 
 def _prev(d: list[Any] | None) -> PrevResponse | None:
-    return None if d is None else PrevResponse(d[0], d[1])
+    return None if d is None else PrevResponse(*d)
 
 
 @dataclass(slots=True)
@@ -189,6 +189,12 @@ class _Ran:
                 if v not in own:
                     self.returned.add(v, max_ids)
 
+    def refuse(self) -> None:
+        """A call was refused after the last answer, which stays the last one."""
+        if self.prev is not None and not self.prev.judged:
+            self.prev = replace(self.prev, judged=True)
+            self.snap = None
+
     def snapshot(self, session_ids: _Ids) -> Executed:
         if self.snap is None:
             seen = session_ids if self.seen is None else self.seen
@@ -198,7 +204,9 @@ class _Ran:
         return self.snap
 
     def to_dict(self) -> dict[str, Any]:
-        prev = None if self.prev is None else [self.prev.tool_id, self.prev.item_count]
+        prev: list[Any] | None = None
+        if self.prev is not None:
+            prev = [self.prev.tool_id, self.prev.item_count, *[True] * self.prev.judged]
         seen = None if self.seen is None else self.seen.to_dict()
         used = None if self.used is None else sorted(self.used)
         return {
@@ -316,8 +324,11 @@ class SessionTracker:
         if rm is not None:
             for v in rm.ids:
                 s.seen.add(v, self.max_ids)
-        if s.ran is not None and outcome not in REFUSED:
-            s.ran.observe(e, given, self.max_ids)
+        if s.ran is not None:
+            if outcome in REFUSED:
+                s.ran.refuse()
+            else:
+                s.ran.observe(e, given, self.max_ids)
         s.prev = PrevResponse(e.tool_id, rm.item_count if rm is not None else None)
         # a failed or unanswered call proves nothing, and nobody got the answer to a refused one
         if rm is not None and not failed and outcome not in REFUSED:

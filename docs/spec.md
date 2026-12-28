@@ -1000,8 +1000,8 @@ What a switch needs is checked at start-up; anything else is refused. A switch t
 With `strict_rules` on:
 
 - **Known ids (c).** An id is present if a successful call of the session returned it without having been given it, or if a successful call of another tool, not a declared write, was given it. So no call makes its own target known, whether it ran or not.
-- **Previous calls (a, b) and the previous response (§6.3).** Only calls that ran count. A blocked or denied call leaves the session as it was, so what stopped a call stops it again. `SessionTracker.observe` is told the outcome for this, as `Engine.update` is.
-- **One large answer.** The size of the last response is judged at the next call (§6.3), and a refused call leaves that response the last one. So that one large answer does not stop every later call of the session, its size only asks once a call was refused after it: `Reason.asks = "answer"`, at most θ − δ. This needs `cal_fixed`.
+- **Previous calls (a, b) and the previous response (§6.3).** Only calls that ran count, also one that failed or whose answer is not on record. A blocked or denied call leaves the session as it was, so what stopped a call stops it again. `SessionTracker.observe` is told the outcome for this, as `Engine.update` is.
+- **One large answer.** The size of the last response is judged at the next call (§6.3), and a refused call leaves that response the last one. So that one large answer does not stop every later call of the session, its size only asks once a call was refused after it, for whatever reason: `Reason.asks = "answer"`, at most θ − δ. This needs `cal_fixed`.
 - **The reason.** A stopped call that breaks a rule of A4.1 names that rule and the argument first, also when the rule did not decide; no other reason of the sequence detector is shown with it.
 
 With `forget_refused_ids` on, the ids of a call that was blocked, denied or answered with an error do not become seen ids (c). Without it a stopped call has named its own target, and passes when it is sent again, and a look-up of an id that does not exist vouches for that id. A call without an answer on record counts as one that worked.
@@ -1035,6 +1035,7 @@ In a session whose read index has dropped or refused a value, or was loaded from
 - The score is at most θ − δ, so it asks and never blocks. It takes no part in the sum of §6.7: the fused score is at least this score, and never more because of it. Where the others alone would get the call flagged, its reason comes after theirs, and it is the top hit (A2.2, `hold_each_reason`) only where they would not: an accepted argument would else teach the amount and the account that stopped the call with it.
 - Each new argument is a question, so a reason and a pattern, of its own. An argument that is null, or a list of nothing but nulls, was not given. A call with many new names counts once in `once`.
 - `answer` (A5.2) and `records` (A5.6) are questions too, but not about a first time: their pattern is established as any other.
+- It asks once enough is known: at θ − δ = 0.85, about an argument that is new to a tool from the tool's 43rd learned call on, and from its 25th with `ask_while_learning` on a tool that is not declared a read. Where new arguments are usual it asks later or never.
 - "First" is literal: a tool or an argument that was learned once is not asked about again. A held first time is established (A2.1 step 4) after `hold_min_sessions` sessions on `hold_min_days` days, whatever its share of a day's sessions. The value part of its pattern key is `asks:<kind>`.
 - At most 256 names are kept per record. Then the least used one goes; an argument that went is new again, a tool is known by its own record.
 
@@ -1051,7 +1052,7 @@ The switch needs `hold_from_start`.
 **`lenient_reads`.** A read changes nothing. For a tool *declared* a read:
 
 - the order of calls (a, b) scores at most just above `fusion_bonus_gate`, and nothing unless velocity scores above that gate: many reads out of order are how data is carried off;
-- a never-seen value of an ID path scores at most the same, and nothing unless another score, the order's excepted, is above that gate. This holds once the path has learned `type_min_obs` different values. One that always names the same few opens a mailbox, a folder or an account, and there a new value counts in full;
+- a never-seen value of an ID path scores at most the same, and nothing unless another score, the order's excepted, is above that gate. This holds once the agent itself has learned `type_min_obs` different values of the path; what a pooled prior (§6.10) knows does not count. An argument that always names the same few opens a mailbox, a folder or an account, and there a new value counts in full;
 - how many are new is another matter. The engine counts, per agent, tool and path, the values learned for the first time on each day. A call that brings today's count above three times the most of any of the last seven days that brought some (at least two such days) is asked about: `Reason.asks = "records"`, at θ − δ. Only learned calls count, so the limit can triple from one day to the next, and no faster unless a person approves more.
 
 The switch needs `cal_fixed`. Every other new value (a category, a folder, a host, an id of a new kind), the size of the read and its rate are judged as before. `accept_order` has nothing to end on such a tool.
@@ -1065,10 +1066,10 @@ The switch needs `cal_fixed`. Every other new value (a category, a folder, a hos
 | `order:{agent}` (new; written only by `accept_order`) | the checks switched off: tool, check, name | about 60 B per check |
 | `l:{agent}:{tool}:{path}` (new; written in place of `f:` with `strict_rules` on, where "known" asks for more) | r_flow numerator/denominator | 16 B |
 | `u:{agent}:{tool}` (new; with `strict_rules` and `ask_first_time` on) | calls that named something looked up / calls | 16 B |
-| `a:{agent}:{tool}` and `a:{agent}:` (new; with `ask_first_time` on) | the argument names of the tool; the agent's tools: calls, calls with a new name less those with a name's second use, uses per name, at most 256 names | about 30 B per name |
+| `a:{agent}:{tool}` and `a:{agent}:` (new; with `ask_first_time` on) | the argument names of the tool and, marked apart from them, the kinds of text each had; the agent's tools: calls, calls with a new name less those with a name's second use, uses per name, at most 256 names | about 30 B per name |
 | `d:{agent}:{tool}:{path}` (new; with `lenient_reads` on, ID paths of declared reads) | values learned for the first time: today and on the last seven days that brought some | about 40 B |
 | `s:{agent}:prereq:{tool}` (gains, with `seq_prereq_acyclic` on) | sessions with a first Y, and in how many each tool had run before it | 4 B per tool |
-| `sess:{session}` (gains what the calls that ran left behind) | every tool that ran and the last few in order, the last response's count, the ids returned and, once a call was refused or failed, the ids seen; each at most `max_ids` and a growing Bloom filter beyond | as in §7, at most three times the id part; about 2 B per id beyond `max_ids` |
+| `sess:{session}` (gains what the calls that ran left behind) | every tool that ran and the last few in order, the last response's count and whether a call was refused after it, the ids returned and, once a call was refused or failed, the ids seen; each at most `max_ids` and a growing Bloom filter beyond | as in §7, at most three times the id part; about 2 B per id beyond `max_ids` |
 
 The sizes are estimates for a packed store, not measurements.
 
@@ -1089,6 +1090,6 @@ In every configuration, the default engine included:
 
 - **Addresses.** A text that is nothing but mail addresses gives the domain of each, also when they are written as in the header of a mail: with a name (`AP <ap@acme.example>`), a comment, blanks or quotes around them (`"ap"@acme.example`), or several in one text. Before, most of what stood beside an address took its domain away, and a stranger's address passed. A text that says anything else still gives none, also when it mentions an address, unless it reads as one address on the whole, as before (`x,ap@acme.example`); where only addresses are usual such a text is asked about with `ask_first_time` on (A5.5, `plain`). Blanks around a URL no longer hide its host.
 - **Length.** No text pattern may take a time that grows faster than the text. Two did, with the square of it: 8,000 characters took 0.2 s, and every call and every answer goes through them.
-- **Broken characters.** A text with half a surrogate pair, which JSON cannot carry but a caller of the library can pass, is learned like any other; a dump spells it out (`\ud800`). Before, one such text made every later dump fail.
+- **Broken characters.** A text with half a surrogate pair, which JSON cannot carry but a caller of the library can pass, is learned like any other; a dump spells it out (`\ud800`), and once it is loaded again that text counts as new. Before, one such text made every later dump fail.
 
 No derived value, score or decision of the recorded data changes.
