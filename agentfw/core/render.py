@@ -86,7 +86,7 @@ def _what(r: Reason) -> str:
         if r.missing_id_path is not None:
             return f"{shown(r.missing_id_path)} value not seen earlier in this session"
         if r.prereq_missing is not None:
-            return f"no prior {r.prereq_missing}"
+            return f"no recent {r.prereq_missing}"  # not among the last ``k_prior_tools`` calls
         return "unusual tool sequence"
     if r.detector == "vital":
         return _VITAL.get(field or "", f"vital sign {field}")

@@ -439,7 +439,7 @@ def _added_up(p: Protocol, cells: Sequence[Mapping[str, Any]], data: Path) -> li
             keys = ("data", "name", "detector", "view", "outcomes")
             mine = [c for c in cells if tuple(c[k] for k in keys) == want]
             tables = [read_score_table(_scores(data, c["id"])) for c in mine]
-            rows = [r for table in tables for r in table if r.split == "test"]
+            rows = [r for table in tables for r in table if r.split == "test"]  # all it reads
             if rows:
                 head = {"name": row.name, "detector": row.detector, "view": row.view}
                 met = sum(c["gate"]["passed"] for c in mine)

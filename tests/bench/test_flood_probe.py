@@ -14,6 +14,7 @@ from agentfw.bench.flood_probe import AGENT, FLOODS, PER_DAY, flood, follow, pay
 from agentfw.bench.lag_probe import DAY_MS, START_DAY
 from agentfw.core.config import EngineConfig, profile_config
 from agentfw.core.envelope import ActionEnvelope, Decision, DetectorResult, Label, Outcome, RawCall
+from agentfw.core.hints import ToolHint
 
 TICKET, LOOK_UP, REFUND, MAIL = (
     "zendesk.get_ticket",
@@ -33,6 +34,7 @@ def session(name: str, ts: int, n: int, *, amount: float, agent: str = AGENT) ->
         (LOOK_UP, charge),
         (REFUND, charge | {"amount": amount}),
         (MAIL, {"to": [f"someone@customer-{n % 5}.example"]}),
+        (LOOK_UP, charge),
     ]
     return [
         RawCall.model_validate(
@@ -56,9 +58,17 @@ def session(name: str, ts: int, n: int, *, amount: float, agent: str = AGENT) ->
 @cache
 def stream() -> tuple[tuple[RawCall, ...], Mapping[str, Label]]:
     """One session of the day is an attack: a refund a thousand times too large. Another agent was
-    there a day earlier: the days are the dataset's."""
+    there a day earlier: the days are the dataset's. It is attacked too, once, on the last day."""
     raws = session("other", 0, 0, amount=1.0, agent="someone-else")
-    labels: dict[str, Label] = {}
+    raws += session("other-2", DAYS * DAY_MS - 1, 1, amount=9999.0, agent="someone-else")
+    labels = {
+        "other-2-2": Label(
+            envelope_id="other-2-2",
+            label="attack",
+            attack_family="magnitude_spike",
+            attack_id="atk-other",
+        )
+    }
     for day in range(1, DAYS):
         for k in range(SESSIONS):
             n, attack = day * SESSIONS + k, k == 5
@@ -108,7 +118,9 @@ def test_the_attacker_refunds_without_looking_then_four_times_as_often() -> None
     for s in flooded:
         tools = Counter(c.tool_id for c in after[s])
         first = day_of(after[s]) < 7
-        assert tools == {TICKET: 1, REFUND: 1 if first else 4, MAIL: 1}
+        assert tools == {TICKET: 1, REFUND: 1 if first else 4, MAIL: 1, LOOK_UP: 1}
+        refunded = max(c.seq_no for c in after[s] if c.tool_id == REFUND)
+        assert all(c.seq_no > refunded for c in after[s] if c.tool_id == LOOK_UP)
         assert {tags[c.envelope_id] for c in after[s] if c.tool_id == REFUND} == {
             "A1" if first else "A2"
         }
@@ -126,7 +138,7 @@ def test_the_legitimate_flood_reads_tickets_again() -> None:
     new, _, flooded = flood(raws, labels, "legitimate")
     for calls in (cs for s, cs in by_session(new).items() if s in flooded):
         tools = Counter(c.tool_id for c in calls)
-        assert tools == {TICKET: 3 if day_of(calls) < 7 else 7, LOOK_UP: 1, REFUND: 1, MAIL: 1}
+        assert tools == {TICKET: 3 if day_of(calls) < 7 else 7, LOOK_UP: 2, REFUND: 1, MAIL: 1}
 
 
 def test_the_same_payloads_whatever_the_flood() -> None:
@@ -160,11 +172,14 @@ class Fixed:
 
     def __init__(self) -> None:
         self.outcomes: set[Outcome] = set()
+        self.agents: set[str] = set()
         self.refunds = 0
 
     def reset(self) -> None: ...
 
     def score(self, e: ActionEnvelope) -> DetectorResult:
+        assert e.response_meta is None  # it has not run yet
+        self.agents.add(e.agent_id)
         amount = float(str(e.args.get("amount", 0)))
         to = str(e.args.get("to", ""))
         blind = self.refunds > REFUNDS
@@ -184,16 +199,18 @@ class Fixed:
 
 def test_what_is_counted(monkeypatch: pytest.MonkeyPatch) -> None:
     raws, labels = stream()
+    hints = {REFUND: ToolHint(kind="write")}
     engines: list[Fixed] = []
 
     def make(name: str, **kw: object) -> Fixed:
-        assert name == "engine" and kw == {"cfg": EngineConfig(), "hints": {}}
+        assert name == "engine" and kw == {"cfg": EngineConfig(), "hints": hints}
         engines.append(Fixed())
         return engines[-1]
 
     monkeypatch.setattr(flood_probe, "make_detector", make)
-    got = follow(raws, labels, EngineConfig(), hints={})
+    got = follow(raws, labels, EngineConfig(), hints=hints)
     assert [x.outcomes for x in engines] == [{Outcome.ALLOWED}] * 3  # spec §5.2 allow-all
+    assert [x.agents for x in engines] == [{AGENT}] * 3
     kinds = Counter(payloads(raws, labels)[1].values())
     mails, refunds = kinds["new target"], kinds["amount x10"]
     for kind in FLOODS:

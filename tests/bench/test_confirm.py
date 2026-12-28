@@ -367,6 +367,11 @@ def test_or_three_days_more_than_the_default_engine_needs() -> None:
         found = lags(p, default_review=[[40] * 10] * 2, hold_fixed_review=[[40] * days] * 2)
         (got,) = adaptation(p, found)
         assert (got.reference, got.limit, got.days["review"], got.met) == (10, 13, days, met)
+    # it needs no longer than the three days itself: nothing is added
+    for needs in (2, 3):
+        found = lags(p, default_review=[[40] * needs] * 2, hold_fixed_review=[[40] * 4] * 2)
+        (got,) = adaptation(p, found)
+        assert (got.reference, got.limit, got.days["review"], got.met) == (needs, 3, 4, False)
     # where neither settles within the window nothing was shown
     never = [[40] * WINDOW_DAYS] * 2
     (got,) = adaptation(p, lags(p, default_review=never, hold_fixed_review=never))

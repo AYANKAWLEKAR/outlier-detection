@@ -73,8 +73,9 @@ def test_render_reason_examples() -> None:
     )
     assert (
         render_reason(prereq, info, decision=Decision.BLOCK)
-        == "blocked (cold, prerequisite exempt from the ceiling); no prior stripe.retrieve_charge; "
-        "charge_id has no producer (usually stripe.retrieve_charge) (schemas_only, irreversible)"
+        == "blocked (cold, prerequisite exempt from the ceiling); "
+        "no recent stripe.retrieve_charge; charge_id has no producer "
+        "(usually stripe.retrieve_charge) (schemas_only, irreversible)"
     )
 
     novelty = reason("novelty", "to[]", prior_used=True, maturity="warm", regime="history_only")
@@ -92,7 +93,7 @@ def test_render_reason_examples() -> None:
     ("fired", "text"),
     [
         ("read", "pullNumber not read earlier in this session"),
-        ("prereq", "no prior github.issue_read"),
+        ("prereq", "no recent github.issue_read"),  # of the last few calls
     ],
 )
 def test_render_names_the_part_that_fired(fired: str, text: str) -> None:
