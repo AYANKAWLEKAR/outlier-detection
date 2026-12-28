@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from agentfw.bench import confirm
 from agentfw.bench.replay import PROTOCOL_LABELS
 from agentfw.core import config as cfgmod
 from agentfw.core import engine, hold
@@ -33,10 +34,11 @@ D011 = ROOT / "docs/decisions/011-a2-hold-flagged.md"
 HEAD = "\n## Amendment A2 (2026-12-01): hold what the engine flags (optional, default unchanged)\n"
 NEXT = "\n## Amendment A3 (2026-12-26): read index (optional, default unchanged)\n"
 A4 = "\n## Amendment A4 (2026-12-27): rule block (optional, default unchanged)\n"
-LAST = (
+A5 = (
     "\n## Amendment A5 (2026-12-27): strict rules and a fixed threshold "
     "(optional, default unchanged)\n"
 )
+LAST = "\n## Amendment A6 (2026-12-28): which configuration may close Tier 1 (default unchanged)\n"
 # sha256 of docs/spec.md as it stood before Amendment A2 was appended (§1-§10 and Amendment A1)
 BEFORE_A2 = "8b5880e65a2139ec46e2445d39fe2184056414a15079af08378b0785fe99a832"
 # field -> the "other values" cell of the configuration table
@@ -73,8 +75,9 @@ def test_spec_text_before_a2_is_unchanged() -> None:
     assert hashlib.sha256(before.encode()).hexdigest() == BEFORE_A2
     assert _a2().count("\n## ") == 0  # A3 follows A2 directly
     a3, rest = SPEC.read_text().split(NEXT)[1].split(A4)
-    a4, a5 = rest.split(LAST)
-    for text in (a3, a4, a5):  # one directly after the other, A5 last
+    a4, rest = rest.split(A5)
+    a5, a6 = rest.split(LAST)
+    for text in (a3, a4, a5, a6):  # one directly after the other, A6 last
         assert text.count("\n## ") == 0
 
 
@@ -122,6 +125,26 @@ def test_the_spec_describes_every_setting_of_the_profiles() -> None:
     rows = {line.split("|")[1].strip(): line for line in table.splitlines() if "| `" in line}
     for name, fields in (("`hold-fixed`", fixed), ("`strict`", strict - fixed)):
         assert {f for f in EngineConfig.__dataclass_fields__ if f"`{f}" in rows[name]} == fields
+
+
+def test_a6_states_what_the_confirmation_run_judges() -> None:
+    """The order of the profiles and the limit in days are the driver's."""
+    text = SPEC.read_text().split(LAST)[1]
+    flat = " ".join(text.split())
+    first = next(iter(cfgmod.PROFILES))
+    days = confirm.MAX_LAG_DAYS
+    for needle in (
+        "takes effect with the user's yes",
+        "This section records no gate result.",
+        "The default engine stays the default.",
+        f"The profiles are judged in a fixed order, `{first}` first.",
+        f"no longer flagged after {days} days, or, where the {confirm.REFERENCE} engine with a "
+        f"reviewer needs longer than {days} days itself, after that many days plus {days}.",
+    ):
+        assert needle in flat, needle
+    assert PROTOCOL_LABELS["allow"].removeprefix("spec ") in flat
+    assert PROTOCOL_LABELS["review"] in flat
+    assert unqualified_gate_claims(text) == []
 
 
 def test_a2_ranges_are_the_ones_the_engine_enforces() -> None:

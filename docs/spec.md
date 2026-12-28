@@ -1093,3 +1093,34 @@ In every configuration, the default engine included:
 - **Broken characters.** A text with half a surrogate pair, which JSON cannot carry but a caller of the library can pass, is learned like any other; a dump spells it out (`\ud800`), and once it is loaded again that text counts as new. Before, one such text made every later dump fail.
 
 No derived value, score or decision of the recorded data changes.
+
+## Amendment A6 (2026-12-28): which configuration may close Tier 1 (default unchanged)
+
+Status: **proposed by recommendation after the user delegated the choice; it takes effect with the user's yes to the one-time read of decision 021.** No engine setting, score or default changes. This section records no gate result. The text of §1–§10 and of Amendments A1 to A5 above is left as written.
+
+### A6.1 Amends A1.5 and A1.13 item 1: both protocols
+
+Tier 1 is met only if **one configuration** meets the criterion of A1.7 under spec §5.2 allow-all **and** under the oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic), on every seed of the read. A pass under one of them next to a fail under the other stays "not met". This is the answer to D-028. The sentences of A1.12 item 1 and A1.13 item 1 that leave the question open are history.
+
+### A6.2 Amends §9 and A1.7: an opt-in profile may be judged
+
+The criterion was written for the default engine and "live per-agent thresholds". It may also be met by a named profile of A5.8 with its fixed threshold (A5.3): the threshold that decides the call is what "live" asks for, and the profile's is the same for every agent. Four conditions:
+
+1. The profile, the code and the protocol of the read are committed before its data is generated.
+2. The data comes from seeds nobody has generated, and it is read once.
+3. The profiles are judged in a fixed order, `hold-fixed` first. A later one counts only if every earlier one passed.
+4. Wherever the result is stated, the same sentence names the profile, and the same paragraph says what the default engine does under both protocols. "Tier 1 is met" without the profile's name is not allowed.
+
+The default engine stays the default. What decision 011 asks for before a default changes is not touched by this amendment. The acceptance test of §9 (`tests/acceptance/test_tier1_exit.py`) goes on judging the default engine; what a profile reached is read from the result file of decision 021.
+
+### A6.3 New ordinary behaviour (the user's rule of 2026-11-16, decision 011)
+
+The rule is a condition, not a remark: a new ordinary behaviour is no longer flagged after 3 days, or, where the default engine with a reviewer needs longer than 3 days itself, after that many days plus 3. The read measures a new value, a new amount and a new call rate, in three agents, and adds the seeds of the read up, because on one seed each kind is a single agent. **If the criterion is met and this rule is not, Tier 1 stays open until the user decides.** A dropped look-up (a changed order of calls) is measured beside it and stated with the result; under `strict` it needs a person's acceptance (A5.4).
+
+### A6.4 What a pass does not say
+
+A pass says that the criterion is met on new random draws of the same twenty simulated agents. The read also measures agents nobody has tuned anything on, calls that are really blocked, floods and the stream without attacks. These decide nothing and are stated in the same place, the worst agent included. Attacks in an agent's first calls with a tool are left out of the criterion (warm rows only) and are counted beside it.
+
+The other parts of the Tier-1 exit stay as they are: the ablation table, the cold-start curve, and p99 of `Engine.score` below 200 µs. The last is measured on a quiet machine; until it is, it is stated as open and does not change the verdict on accuracy.
+
+The original attribution criterion of §9 (top-1 share ≥ 0.90) stays reported and is not required (A1.7).
