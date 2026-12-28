@@ -20,7 +20,8 @@
     "2026-12-25 read-index Task 1: MAX_DEPTH (still 16) moved from normalize.py to read_index.py and is imported back; flattening is unchanged, no constant depends on it",
     "2026-12-25 read-index review fix: MAX_DEPTH (still 16) is now defined in patterns.py, a hashed file, and imported by normalize.py and read_index.py; flattening is unchanged, no constant depends on it",
     "2026-12-26 read-index Task 2: normalize.py keeps a per-session read index and adds three envelope fields; flattening and every existing feature are unchanged, no constant depends on it",
-    "2026-12-26 read-index Task 4: normalize.py module docstring reflowed, no code change; no constant depends on it"
+    "2026-12-26 read-index Task 4: normalize.py module docstring reflowed, no code change; no constant depends on it",
+    "2026-12-27 2026-12-27 strict rules: normalize.py records what the calls that ran left behind (ActionEnvelope.executed: tools, previous response, ids returned) and SessionTracker.observe takes the outcome; prior_tools, prev_response and session_ids_seen are unchanged; no calibrated constant depends on it"
   ],
-  "normalizer_hash": "6298fc9b6780287dc72fc1ef25d743ea4c9bee8567ab60d5ed4f624b6ff95c6b"
+  "normalizer_hash": "37054db34ae9a6abf581f697002af8668fd31fd97f84d75a0187e5f9be454d67"
 }

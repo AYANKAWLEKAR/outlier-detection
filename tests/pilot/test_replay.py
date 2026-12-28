@@ -14,13 +14,13 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import orjson
 import pytest
 
 from agentfw.bench import replay as bench_replay
-from agentfw.core.envelope import RawCall
+from agentfw.core.envelope import ActionEnvelope, Decision, DetectorResult, Outcome, RawCall
 from agentfw.pilot import replay as replay_mod
 from agentfw.pilot.__main__ import main
 from agentfw.pilot.firewall import Profile
@@ -1788,6 +1788,32 @@ def test_synthetic_detail_counts_each_sessions_attack_and_benign_calls(
         assert sum(d["attack_outcomes"].get("denied", 0) for d in detail) == sum(
             v["outcomes"].get("denied", 0) for v in s["by_segment"].values()
         )
+
+
+class _FlagsAll:
+    """Sends every call for approval; keeps what it was shown."""
+
+    def __init__(self) -> None:
+        self.on_update: Any = None
+        self.seen: list[ActionEnvelope] = []
+
+    def score(self, e: ActionEnvelope) -> DetectorResult:
+        self.seen.append(e)
+        return DetectorResult(0.0, (), (), 0.0, 0.0, Decision.REQUIRE_APPROVAL)
+
+    def update(self, e: ActionEnvelope, outcome: Outcome) -> None: ...
+
+
+def test_a_denied_call_is_no_step_of_the_session() -> None:
+    call = _call("stripe.retrieve_charge", {"charge": "ch_1"})
+    calls = tuple(call.model_copy(update={"envelope_id": f"01TEST{i}"}) for i in range(3))
+    refused = frozenset({calls[1].envelope_id})
+    engine = _FlagsAll()
+    episode = replay_mod.Episode("e", "run", calls, attack_ids=refused)
+    replay_mod._rows([episode], cast(Any, engine), "review")
+    last = engine.seen[-1]
+    assert last.executed is not None
+    assert (len(last.prior_tools), len(last.executed.tools)) == (2, 1)
 
 
 def test_the_written_summary_and_verdicts_carry_the_outcomes(run_copy: Path) -> None:

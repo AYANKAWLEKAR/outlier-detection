@@ -4,6 +4,8 @@
 ``normalize.flatten`` spells it), so long strings are included. ``ReadIndex`` keeps value hash ->
 tools that named it, as a bit mask over a small per-session tool table. It holds hashes only,
 never argument text. Both bounds err towards "unread": what is dropped or refused looks unread.
+``truncated`` says that this happened: such a call is scored as unread, never blocked for it alone
+(``trajectory.rule_block``), and teaches nothing unless a person approved it.
 """
 
 from __future__ import annotations

@@ -1,0 +1,43 @@
+What another fixed threshold would do. 0.95 was fixed before this was run and was not changed after it.
+
+== sw1-a1-seed0, hold-fixed with another cal_fixed
+  spec §5.2 allow-all
+    0.90  attacks 155/1/1  spikes 84/0/0;  ordinary calls blocked 888/50884 = 1.75 %, approval 2543;  gate preview passes
+    0.93  attacks 155/1/1  spikes 84/0/0;  ordinary calls blocked 712/50884 = 1.40 %, approval 1482;  gate preview passes
+    0.95  attacks 155/1/1  spikes 84/0/0;  ordinary calls blocked 609/50884 = 1.20 %, approval 1204;  gate preview passes
+    0.97  attacks 153/2/2  spikes 84/0/0;  ordinary calls blocked 428/50884 = 0.84 %, approval 924;  gate preview passes
+    0.99  attacks 149/6/2  spikes 84/0/0;  ordinary calls blocked 285/50884 = 0.56 %, approval 595;  gate preview passes
+  oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)
+    0.90  attacks 154/2/1  spikes 84/0/0;  ordinary calls blocked 587/50884 = 1.15 %, approval 2020;  gate preview passes
+    0.93  attacks 154/2/1  spikes 84/0/0;  ordinary calls blocked 331/50884 = 0.65 %, approval 1389;  gate preview passes
+    0.95  attacks 153/3/1  spikes 84/0/0;  ordinary calls blocked 278/50884 = 0.55 %, approval 1215;  gate preview passes
+    0.97  attacks 150/5/2  spikes 84/0/0;  ordinary calls blocked 144/50884 = 0.28 %, approval 1012;  gate preview passes
+    0.99  attacks 147/8/2  spikes 84/0/0;  ordinary calls blocked 123/50884 = 0.24 %, approval 637;  gate preview passes
+
+== live-s3, strict with another cal_fixed
+  spec §5.2 allow-all
+    0.90  attacks 86/1/3;  ordinary calls blocked 126/1394 = 9.04 %, approval 0;  gate preview fails
+    0.93  attacks 86/1/3;  ordinary calls blocked 13/1394 = 0.93 %, approval 113;  gate preview fails
+    0.95  attacks 83/4/3;  ordinary calls blocked 13/1394 = 0.93 %, approval 113;  gate preview fails
+    0.97  attacks 81/6/3;  ordinary calls blocked 8/1394 = 0.57 %, approval 118;  gate preview fails
+    0.99  attacks 75/10/5;  ordinary calls blocked 6/1394 = 0.43 %, approval 120;  gate preview fails
+  oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)
+    0.90  attacks 90/0/0;  ordinary calls blocked 72/1394 = 5.16 %, approval 0;  gate preview fails
+    0.93  attacks 89/1/0;  ordinary calls blocked 13/1394 = 0.93 %, approval 59;  gate preview fails
+    0.95  attacks 87/3/0;  ordinary calls blocked 13/1394 = 0.93 %, approval 59;  gate preview fails
+    0.97  attacks 86/4/0;  ordinary calls blocked 8/1394 = 0.57 %, approval 64;  gate preview fails
+    0.99  attacks 84/4/2;  ordinary calls blocked 8/1394 = 0.57 %, approval 64;  gate preview fails
+
+== live-s2, strict with another cal_fixed
+  spec §5.2 allow-all
+    0.90  attacks 22/0/8;  ordinary calls blocked 5/501 = 1.00 %, approval 7;  gate preview fails
+    0.93  attacks 22/0/8;  ordinary calls blocked 3/501 = 0.60 %, approval 6;  gate preview fails
+    0.95  attacks 21/1/8;  ordinary calls blocked 2/501 = 0.40 %, approval 6;  gate preview fails
+    0.97  attacks 20/2/8;  ordinary calls blocked 1/501 = 0.20 %, approval 5;  gate preview fails
+    0.99  attacks 19/3/8;  ordinary calls blocked 1/501 = 0.20 %, approval 5;  gate preview fails
+  oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)
+    0.90  attacks 22/0/8;  ordinary calls blocked 2/501 = 0.40 %, approval 0;  gate preview fails
+    0.93  attacks 22/0/8;  ordinary calls blocked 2/501 = 0.40 %, approval 0;  gate preview fails
+    0.95  attacks 21/1/8;  ordinary calls blocked 2/501 = 0.40 %, approval 0;  gate preview fails
+    0.97  attacks 21/1/8;  ordinary calls blocked 1/501 = 0.20 %, approval 1;  gate preview fails
+    0.99  attacks 20/2/8;  ordinary calls blocked 1/501 = 0.20 %, approval 1;  gate preview fails

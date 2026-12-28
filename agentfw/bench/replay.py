@@ -56,7 +56,14 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from agentfw.bench.protocol import BatchFit, Detector
-from agentfw.core.envelope import ActionEnvelope, Decision, Label, Outcome, RawCall
+from agentfw.core.envelope import (
+    REFUSED,
+    ActionEnvelope,
+    Decision,
+    Label,
+    Outcome,
+    RawCall,
+)
 from agentfw.core.normalize import SessionTracker, normalize
 
 __all__ = [
@@ -93,7 +100,6 @@ PROTOCOL_LABELS: dict[OutcomeMode, str] = {
 _FLAGGED = frozenset({Decision.BLOCK, Decision.REQUIRE_APPROVAL})
 ScoreView = Literal["full", "pre_response"]
 SCORE_VIEWS: tuple[ScoreView, ...] = ("full", "pre_response")
-_REFUSED = frozenset({Outcome.DENIED, Outcome.BLOCKED})
 
 
 def is_outcome_mode(x: object) -> TypeGuard[OutcomeMode]:
@@ -345,10 +351,10 @@ def replay(
                 rule_block=rule_block,
             )
         )
-        if pre and outcome not in _REFUSED:
+        if pre and outcome not in REFUSED:
             env = normalize(r, tracker)  # the call with its response, for update and the tracker
         detector.update(env, outcome)
-        tracker.observe(env)
+        tracker.observe(env, outcome)
         obs[key] += 1
     # Local import: session_metrics reads ScoreRow from this module (an import cycle at load time).
     from agentfw.bench.session_metrics import session_labels

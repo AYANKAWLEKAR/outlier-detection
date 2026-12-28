@@ -60,6 +60,10 @@ This is development data: S3 shaped the design. The predictions for the next col
 - Under `outcomes="enforce"` a blocked call teaches nothing, so there learning differs from the switch off.
 - `prereq_rate`, `prereq_min_n` and `flow_min_obs` are not range-checked at start-up. Setting them very low now makes blocks, not only approvals.
 
+- **Changed on 2026-12-27 (decision 020):** in a session whose read index is only partly known (more values than it holds, or a
+  restart from an older dump) a broken `read` rule no longer blocks. Nobody can say there that a target was not read, so the call goes to a
+  person with the same score. No number above changes.
+
 ## Reviews
 
 - **A fresh reviewer** found no fault in the decision, reason, learning, refusals or saved bytes. Fixed: the miss classifier ignored

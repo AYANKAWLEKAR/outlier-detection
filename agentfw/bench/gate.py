@@ -73,6 +73,7 @@ __all__ = [
     "LIVE_MIN_ATTACKS",
     "ORIGINAL_CRITERION_LABEL",
     "PRE_A1_ROW",
+    "PROTOCOL_RULE",
     "SENSITIVITY_FAR_MULT",
     "MagnitudeCensus",
     "dataset_census",
@@ -88,6 +89,8 @@ __all__ = [
 
 #: The label printed with the top-1 share (spec A1.5 rule 3, A1.6).
 ORIGINAL_CRITERION_LABEL = "original spec §9 criterion"
+#: Which protocol closes Tier 1 (D-028, settled on 2026-12-27; decision 021).
+PROTOCOL_RULE = "Tier 1 closes only when one configuration passes under both (D-028)."
 #: Engine row names used by :func:`main`.
 ENGINE_ROW = "engine"
 PRE_A1_ROW = "pre-A1 engine (defaults + PRE_A1_SWITCHES)"
@@ -301,6 +304,8 @@ def render_gate_matrix(
     census: MagnitudeCensus | None = None,
     live: bool = False,
     score_view: ScoreView | None = None,
+    judged: str = ENGINE_ROW,
+    protocol_rule: str = PROTOCOL_RULE,
 ) -> str:
     """Markdown: one block per named engine row, one line per protocol under its label verbatim.
 
@@ -311,7 +316,8 @@ def render_gate_matrix(
 
     The ``magnitude_spike`` cells are printed only when both companion rows of spec A1.5 rule 4
     are present: ``results`` holds :data:`PRE_A1_ROW` and ``sensitivity`` (the rows replayed on
-    the dataset generated with ``magnitude_far_mult = 1.0``) holds :data:`ENGINE_ROW`. Otherwise
+    the dataset generated with ``magnitude_far_mult = 1.0``) holds ``judged``, the row of
+    ``results`` the gate judges (the default engine unless a named configuration is). Otherwise
     every ``magnitude_spike`` cell of every block reads ``withheld (spec A1.5 rule 4: missing
     ...)``; the other cells, the FPRs and the verdict (computed from the data) are unchanged. The
     ``sensitivity`` rows follow the main blocks under a companion header, their last column saying
@@ -331,12 +337,17 @@ def render_gate_matrix(
     attacks reads ``n/N, not scored``, and no PASS / FAIL is printed (no verdict column, no
     overall line). ``sensitivity`` is refused with it (``ValueError``). ``score_view`` (when
     given) is printed beside each protocol label.
+
+    ``protocol_rule`` is the sentence that says which protocol closes Tier 1; a table made before
+    D-028 was settled is rendered with the sentence of its time.
     """
     _require_both(results)
     if live:
         if sensitivity is not None:
             raise ValueError("live data has no sensitivity dataset (spec A1.5 rule 4)")
         return _render_live(results, census=census, score_view=score_view)
+    if judged not in results and judged != ENGINE_ROW:
+        raise ValueError(f"no row for the judged configuration {judged!r}: {sorted(results)}")
     if sensitivity is not None:
         _require_both(sensitivity)
     # (what is missing, how to supply it); the hint names only the caller's actual gap.
@@ -349,11 +360,11 @@ def render_gate_matrix(
                 "on the same dataset; the CLI always computes it)",
             )
         )
-    if sensitivity is None or ENGINE_ROW not in sensitivity:
+    if sensitivity is None or judged not in sensitivity:
         gaps.append(
             (
                 "sensitivity row",
-                f"pass the `{ENGINE_ROW}` row replayed on a dataset generated with "
+                f"pass the `{judged}` row replayed on a dataset generated with "
                 "`magnitude_far_mult = 1.0` as `sensitivity` (CLI option "
                 "`--sensitivity-traces DIR`)",
             )
@@ -379,7 +390,7 @@ def render_gate_matrix(
         "attacks with the targeted detector among the reasons (score > reason_min) of a flagged "
         f"row; top-1 = the {ORIGINAL_CRITERION_LABEL}, reported and not gated. Each line is the "
         "result under one protocol; the two lines are shown together and neither alone is the "
-        "Tier-1 gate result. Which protocol closes Tier 1 is the user's open decision (D-028).",
+        f"Tier-1 gate result. {protocol_rule}",
         "",
         f"The {_MAGNITUDE} cell is shown only with its two companion rows (spec A1.5 rule 4): "
         + (_PLAIN_COMPANION_SOURCE if companion_source is None else companion_source),

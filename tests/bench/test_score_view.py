@@ -35,6 +35,8 @@ from agentfw.core.envelope import (
     ActionEnvelope,
     Decision,
     DetectorResult,
+    Executed,
+    IdSnapshot,
     Label,
     Outcome,
     PrevResponse,
@@ -299,6 +301,8 @@ def test_denied_and_blocked_rows_leave_no_response_in_the_tracker(
     assert second.prev_response == PrevResponse("svc.read_item", None)
     assert "s1-id-0" not in second.session_ids_seen and "s1-id-1" not in third.session_ids_seen
     assert second.prior_tools == ("svc.read_item",)
+    # what the calls that ran left behind: nothing, for none of them ran
+    assert third.executed == Executed((), None, IdSnapshot(frozenset(), None))
 
 
 def test_an_approved_row_is_learned_with_its_response() -> None:
@@ -317,6 +321,8 @@ def test_full_view_is_unchanged_for_refused_calls() -> None:
     _replay(raws, det, "full", outcomes="review", labels=_attack(raws))
     assert [o for _, o in det.updated] == [Outcome.DENIED] * 3
     assert all(e.response_meta is not None for e, _ in det.updated)
+    assert det.scored[1].prev_response == PrevResponse("svc.read_item", 1)
+    assert det.scored[2].executed == Executed((), None, IdSnapshot(frozenset(), None))
 
 
 def test_batchfit_fit_and_score_use_the_same_view() -> None:

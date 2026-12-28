@@ -1,7 +1,8 @@
 """Per-agent threshold calibration (spec §6.8).
 
 State per agent is a P-squared tail estimator over the fused scores of allowed (or approved)
-actions plus ``n_scored``. ``threshold`` is pure: it never creates or mutates a record.
+actions plus ``n_scored``. ``threshold`` is pure: it never creates or mutates a record. With
+``cal_fixed`` it is that number for every agent, and the estimator only counts.
 """
 
 from __future__ import annotations
@@ -61,6 +62,8 @@ class Calibrator:
 
     def threshold(self, agent: str) -> float:
         cfg = self.cfg
+        if cfg.cal_fixed is not None:
+            return cfg.cal_fixed
         rec = self._rec(agent)
         if rec is None or rec.n_scored <= 0:
             return cfg.cal_theta0

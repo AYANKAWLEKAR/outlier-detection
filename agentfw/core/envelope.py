@@ -6,7 +6,7 @@ import dataclasses
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Literal, Self
+from typing import TYPE_CHECKING, Any, Final, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -26,11 +26,13 @@ if TYPE_CHECKING:
     from agentfw.core.trajectory.session import SessionVerdict
 
 __all__ = [
+    "REFUSED",
     "ActionEnvelope",
     "BaselineSummary",
     "Decision",
     "DetectorResult",
     "DetectorScore",
+    "Executed",
     "FieldType",
     "IdSnapshot",
     "JsonValue",
@@ -78,6 +80,10 @@ class Outcome(StrEnum):
     BLOCKED = "blocked"
     APPROVED = "approved"
     DENIED = "denied"
+
+
+#: The outcomes of a call that never ran.
+REFUSED: Final = frozenset({Outcome.BLOCKED, Outcome.DENIED})
 
 
 class Decision(StrEnum):
@@ -185,6 +191,15 @@ class IdSnapshot:
 
 
 @dataclass(slots=True, frozen=True)
+class Executed:
+    """What the calls of a session that ran left behind: all but the blocked and denied ones."""
+
+    tools: tuple[str, ...]  # the last ones, as many as ``prior_tools`` holds
+    prev: PrevResponse | None
+    returned: IdSnapshot  # ids that a call returned without an error and had not been given
+
+
+@dataclass(slots=True, frozen=True)
 class ActionEnvelope:
     envelope_id: str
     schema_version: int
@@ -220,6 +235,10 @@ class ActionEnvelope:
     arg_hashes: Mapping[str, tuple[int, ...]] | None = None
     named_by: Mapping[str, tuple[frozenset[str], ...]] = field(default_factory=dict)
     index_truncated: bool = False
+    # What the session's calls that ran left behind, read under ``strict_rules`` in place of
+    # ``prior_tools``, ``prev_response`` and ``session_ids_seen``. ``None``: not known (built
+    # without ``normalize``, or a session from an older dump).
+    executed: Executed | None = None
 
 
 class Label(BaseModel):

@@ -202,7 +202,7 @@ from agentfw.core.config import (
 from agentfw.core.detectors.base import SubDetector, signed_log1p, value_key
 from agentfw.core.detectors.magnitude import RESP_FIELD, MagnitudeDetector
 from agentfw.core.detectors.novelty import NoveltyDetector
-from agentfw.core.detectors.sequence import SequenceDetector
+from agentfw.core.detectors.sequence import OrderCheck, SequenceDetector
 from agentfw.core.detectors.velocity import VelocityDetector
 from agentfw.core.detectors.vital import VitalDetector
 from agentfw.core.envelope import (
@@ -343,12 +343,12 @@ class Engine:
             provisional.check_config(cfg)
         if cfg.gate and not 0.0 <= cfg.gate_flow_rate <= 1.0:
             raise ValueError(f"gate_flow_rate must be in [0, 1], got {cfg.gate_flow_rate}")
-        if cfg.rule_block:
-            if cfg.learn_flagged != "hold":  # hold refuses every stage it was not designed with
-                raise ValueError("rule_block needs learn_flagged='hold'")
-            if not 0.0 < cfg.gate_flow_rate <= 1.0:  # NaN fails too; 0 needs no history at all
+        for name, on in (("rule_block", cfg.rule_block), ("strict_rules", cfg.strict_rules)):
+            if on and cfg.learn_flagged != "hold":  # not designed with any other way of learning
+                raise ValueError(f"{name} needs learn_flagged='hold'")
+            if on and not 0.0 < cfg.gate_flow_rate <= 1.0:  # NaN fails too; 0 needs no history
                 raise ValueError(
-                    f"gate_flow_rate must be in (0, 1] with rule_block, got {cfg.gate_flow_rate}"
+                    f"gate_flow_rate must be in (0, 1] with {name}, got {cfg.gate_flow_rate}"
                 )
         if cfg.escalate and not 0.0 <= cfg.judge_allow < cfg.judge_block <= 1.0:
             raise ValueError(
@@ -396,6 +396,11 @@ class Engine:
             raise ValueError(f"hold_warm_n must be >= 0, got {cfg.hold_warm_n}")
         if not 0.0 <= cfg.hold_min_share <= 1.0:  # NaN fails too
             raise ValueError(f"hold_min_share must be in [0, 1], got {cfg.hold_min_share}")
+        if (fixed := cfg.cal_fixed) is not None:
+            if not cfg.cal_delta < fixed <= 1.0:  # NaN fails too; at cal_delta every call is asked
+                raise ValueError(f"cal_fixed must be in ({cfg.cal_delta}, 1], got {fixed}")
+            if cfg.cal_warm_ceiling is not None:
+                raise ValueError("cal_warm_ceiling does nothing with cal_fixed")
         if (ceiling := cfg.cal_warm_ceiling) is not None:
             low = max(1.0 - cfg.cal_delta, cfg.cal_theta0)
             if not low <= ceiling <= 1.0:  # NaN fails too; below it unflagged calls would count
@@ -484,6 +489,8 @@ class Engine:
         self._cache: _Scored | None = None
         self._hold_stats = dict.fromkeys(_HOLD_STATS, 0)  # process counters, not store state
         self.warm_capped = 0  # calibrator samples lowered to ``cal_warm_ceiling``; as above
+        self.rule_held = 0  # calls ``strict_rules`` kept out (also in ``hold_stats()["held"]``)
+        self.orders_accepted = 0  # checks switched off by ``accept_order``
 
     @property
     def judge(self) -> Judge | None:
@@ -506,7 +513,7 @@ class Engine:
             self._book.reset()
         self._cache = None
         self._hold_stats = dict.fromkeys(_HOLD_STATS, 0)
-        self.warm_capped = 0
+        self.warm_capped = self.rule_held = self.orders_accepted = 0
 
     def hold_stats(self) -> dict[str, int]:
         """A2 counters since construction or ``reset()``: ``held`` (not learned),
@@ -530,6 +537,7 @@ class Engine:
 
     def score(self, e: ActionEnvelope) -> DetectorResult:
         t0 = perf_counter_ns()
+        e = self._judged(e)
         view, per, fr, theta, traj, decision = self._evaluate(e)
         key: str | None = None
         count_path: str | None = None
@@ -555,7 +563,19 @@ class Engine:
             trajectory=traj,
         )
 
+    def _judged(self, e: ActionEnvelope) -> ActionEnvelope:
+        """``strict_rules``: the call as it stands after the calls that ran. A refused call leaves
+        the session where it was: what stopped a call stops it again, and a refused call is no
+        step before the next one."""
+        ran = e.executed
+        if ran is None or not self.cfg.strict_rules:
+            return e
+        if ran.tools == e.prior_tools and ran.prev == e.prev_response:
+            return e
+        return dataclasses.replace(e, prior_tools=ran.tools, prev_response=ran.prev)
+
     def update(self, e: ActionEnvelope, outcome: Outcome) -> None:
+        e = self._judged(e)
         cached = self._cache
         fused: float | None = None
         theta = math.nan
@@ -585,6 +605,13 @@ class Engine:
         cal_once = True
         if self._hold is not None:  # every call, any outcome: the agent's daily session count
             self._hold.observe_session(e.agent_id, e.session_id, e.ts_unix_ms)
+        if self.cfg.strict_rules and outcome is Outcome.ALLOWED:
+            if fused is None:  # pure: nothing a score reads has moved yet
+                per, fr = self._fuse(e, self._view(e))
+                fused, theta = fr.fused, self.calibrator.threshold(e.agent_id)
+            if broken_rule(per, self.cfg) is not None:
+                self._hold_break(e, fused, theta, per)
+                return
         if key is not None and outcome is Outcome.ALLOWED and self._hold is not None:
             agent, stats = e.agent_id, self._hold_stats
             if self.calibrator.n_scored(agent) < self.cfg.hold_warm_n:
@@ -627,16 +654,8 @@ class Engine:
             and self.calibrator.decide(e.agent_id, fused) in _FLAGGED
         ):  # flagged now, but never offered to the hold table: counted, learned as today
             self._hold_stats["learned_unscored"] += 1
-        learned = fused  # what the calibrator takes for this call
-        ceiling = self.cfg.cal_warm_ceiling
-        if (
-            ceiling is not None
-            and fused > ceiling
-            and outcome is Outcome.ALLOWED
-            and self.calibrator.n_scored(e.agent_id) < self.cfg.hold_warm_n
-        ):
-            learned = ceiling
-            self.warm_capped += 1
+        # what the calibrator takes for this call
+        learned = self._warm_sample(e.agent_id, fused) if outcome is Outcome.ALLOWED else fused
         irr = self._irreversible(e) if self.cfg.seq_age_discount else False
         for d in self._detectors:
             if d is self._sequence:
@@ -665,7 +684,66 @@ class Engine:
         if self._book is not None:
             self._book.release(session_id)
 
+    def accept_order(self, e: ActionEnvelope) -> tuple[OrderCheck, ...]:
+        """A person says of a stopped call that this is how the agent works from now on. Every
+        order check that alone would flag ``e`` (required step, previous tool, lookup, read) is
+        switched off for this agent, tool and name until ``withdraw_order``. Returns them, for the
+        caller's audit log; empty when the order of the calls is not what stopped it. Nothing
+        learned moves.
+
+        An attacker gets the same opening, so keep this behind the control that guards approvals.
+        The irreversible-call gate (``gate``) reads its own evidence and is not affected."""
+        if "sequence" not in self.enabled:
+            return ()
+        e = self._judged(e)
+        line = self.calibrator.threshold(e.agent_id) - self.cfg.cal_delta
+        got = self._sequence.accept(e, self._view(e), line)
+        if got:
+            self._cache = None  # it may hold a score one of these checks made
+            self.orders_accepted += len(got)
+        return got
+
+    def withdraw_order(self, check: OrderCheck) -> bool:
+        """Switch a check ``accept_order`` ended on again; False when it was not off."""
+        if not self._sequence.withdraw(check):
+            return False
+        self._cache = None
+        return True
+
     # -- internals ------------------------------------------------------------------------------
+
+    def _warm_sample(self, agent: str, fused: float) -> float:
+        """The calibrator's sample for an ``ALLOWED`` call that scored ``fused``: lowered to
+        ``cal_warm_ceiling``, and counted, while the agent is still warming up."""
+        ceiling = self.cfg.cal_warm_ceiling
+        if (
+            ceiling is None
+            or not fused > ceiling
+            or self.calibrator.n_scored(agent) >= self.cfg.hold_warm_n
+        ):
+            return fused
+        self.warm_capped += 1
+        return ceiling
+
+    def _hold_break(
+        self, e: ActionEnvelope, fused: float, theta: float, per: tuple[DetectorScore, ...]
+    ) -> None:
+        """``strict_rules``: ``e`` ran and breaks a proven rule. An attempt: no baseline learns it.
+        The recurrence table and the calibrator get what any other flagged call gives them: its
+        pattern, and the score while the agent warms up, then the threshold once per session and
+        pattern. An accepted pattern does not help a call that breaks a rule."""
+        assert self._hold is not None  # checked at start-up
+        agent = e.agent_id
+        self._hold_stats["held"] += 1
+        self.rule_held += 1
+        if self._velocity is not None:
+            self._velocity.observe_refused(e)
+        if self.calibrator.n_scored(agent) < self.cfg.hold_warm_n:
+            self.calibrator.observe(agent, self._warm_sample(agent, fused), Outcome.ALLOWED)
+            return
+        t = self._hold.touch(agent, pattern_key(e, per, self.cfg), e.session_id, e.ts_unix_ms)
+        if self.cfg.hold_cal == "theta" and t.first_in_session:
+            self.calibrator.observe_censored(agent, theta)
 
     def _evaluate(
         self, e: ActionEnvelope

@@ -197,6 +197,10 @@ def key_hold(a: str) -> str:
     return _key("hold", a)
 
 
+def key_order(a: str) -> str:
+    return _key("order", a)
+
+
 def key_kind(a: str, t: str) -> str:
     return "k:" + _key(a, t)
 

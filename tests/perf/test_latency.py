@@ -16,7 +16,7 @@ from numpy.typing import NDArray
 from agentfw.bench.dataset import load_dir, load_schema_hints
 from agentfw.bench.registry import make_detector
 from agentfw.bench.trajectory import bench_config
-from agentfw.core.config import EngineConfig
+from agentfw.core.config import EngineConfig, profile_config
 from agentfw.core.detectors.sequence import ReadRecord
 from agentfw.core.engine import Engine
 from agentfw.core.envelope import (
@@ -123,9 +123,13 @@ def _p99(
 
 
 @pytest.mark.skipif(os.environ.get("AFW_SKIP_PERF") == "1", reason="AFW_SKIP_PERF=1 set")
-def test_score_p99_under_budget() -> None:
-    p50, p99 = _p99(Engine())
-    print(f"Engine.score latency: p50={p50:.1f} us p99={p99:.1f} us (n={N_SCORED})")
+@pytest.mark.parametrize(
+    "cfg", [EngineConfig(), profile_config("hold-fixed")], ids=["default", "hold-fixed"]
+)
+def test_score_p99_under_budget(cfg: EngineConfig, request: pytest.FixtureRequest) -> None:
+    p50, p99 = _p99(Engine(cfg))
+    name = request.node.callspec.id
+    print(f"{name}: Engine.score latency: p50={p50:.1f} us p99={p99:.1f} us (n={N_SCORED})")
     assert p99 < P99_BUDGET_US, f"p99={p99:.1f} us (p50={p50:.1f} us)"
 
 
@@ -230,12 +234,18 @@ def _read_write_stream(
 
 
 @pytest.mark.skipif(os.environ.get("AFW_SKIP_PERF") == "1", reason="AFW_SKIP_PERF=1 set")
-@pytest.mark.parametrize("rule_block", [False, True])
-def test_score_p99_under_budget_with_the_read_index(rule_block: bool) -> None:
+@pytest.mark.parametrize(
+    "cfg",
+    [READ_INDEX, READ_INDEX.replace(rule_block=True), profile_config("strict")],
+    ids=["read", "read-block", "strict"],
+)
+def test_score_p99_under_budget_with_the_read_index(
+    cfg: EngineConfig, request: pytest.FixtureRequest
+) -> None:
     """The same bound with the read rule really running: declared kinds, reads before writes, a
     60-character path, learned records past ``prereq_min_n`` and, among the timed calls, one
     session per agent at the index's value cap. Once more with ``rule_block`` on: its check runs on
-    every call."""
+    every call; and with the whole strict profile."""
     timed: list[ActionEnvelope] = []
 
     def stream(
@@ -244,7 +254,7 @@ def test_score_p99_under_budget_with_the_read_index(rule_block: bool) -> None:
         timed[:] = _read_write_stream(n, start, rng, tracker)
         return list(timed)
 
-    eng = Engine(READ_INDEX.replace(rule_block=rule_block), hints=READ_HINTS)
+    eng = Engine(cfg, hints=READ_HINTS)
     fired = ruled = 0
 
     def seen(res: DetectorResult) -> None:
@@ -261,7 +271,7 @@ def test_score_p99_under_budget_with_the_read_index(rule_block: bool) -> None:
     truncated = sum(e.index_truncated for e in timed)
     learned = max((r.total for _, r in eng.store.items() if isinstance(r, ReadRecord)), default=0)
     print(
-        f"read index, rule_block={rule_block}: Engine.score latency: p50={p50:.1f} us "
+        f"read index, {request.node.callspec.id}: Engine.score latency: p50={p50:.1f} us "
         f"p99={p99:.1f} us (n={N_SCORED}); "
         f"timed calls: read fired on the path {fired}, in a truncated session {truncated}, "
         f"blocked by a rule {ruled}; "

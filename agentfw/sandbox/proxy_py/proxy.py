@@ -348,12 +348,13 @@ class FirewallProxy:
         self._history.append(final)
         try:
             env = normalize(final, self._tracker)
+            outcome = Outcome.ALLOWED  # shadow mode refuses nothing
             if self.shadow is not None:
                 try:
-                    self.shadow.update(env, Outcome.ALLOWED)
+                    self.shadow.update(env, outcome)
                 except Exception:  # boundary: shadow mode must never affect the call
                     logger.exception("shadow update failed for %s", final.envelope_id)
-            self._tracker.observe(env)
+            self._tracker.observe(env, outcome)
         except Exception:  # boundary: session bookkeeping must not fail an already-logged call
             logger.exception("session tracking failed for %s", final.envelope_id)
 

@@ -83,6 +83,18 @@ def test_what_is_not_a_clear_break() -> None:
     assert broken_rule((DetectorScore("vital", None, 1.0, {"unread_path": "p"}),), ON) is None
 
 
+def test_a_missing_read_in_a_partly_known_session_is_not_a_clear_break() -> None:
+    """Past the bounds of the read index, or after a restart from an older dump, a value that was
+    read can look unread: a person is asked, and nothing blocks on that evidence alone."""
+    unread = seq(unread_path="path", index_truncated=True)
+    missing = seq(missing_id_path="charge", r_flow=0.95, index_truncated=True)
+    assert broken_rule((unread,), ON) is None
+    # every id of the session is known, whatever the index lost ...
+    assert broken_rule((missing,), ON) == "lookup"
+    # ... but which calls named it is not, and ``strict_rules`` asks for that
+    assert broken_rule((missing,), ON.replace(strict_rules=True)) is None
+
+
 # -- the decision ----------------------------------------------------------------------------------
 
 
@@ -417,3 +429,31 @@ def test_replay_carries_the_rule(mode: OutcomeMode) -> None:
         assert (b.fused_score, b.threshold, b.decision) == (a.fused_score, a.threshold, want)
     assert {r.decision for r in off if r.envelope_id in moved} == {"require_approval"}
     assert writes[0] == writes[1]
+
+
+def test_a_partly_known_session_asks_with_the_same_score(monkeypatch: pytest.MonkeyPatch) -> None:
+    (eng,) = warm(ON, ids=False)
+    at(eng, 0.999, monkeypatch)
+    out = []
+    for lost in (False, True):
+        s = Session()
+        s.observe(READ, target(20))
+        if lost:
+            s.truncate()
+        out.append(eng.score(s.env(WRITE, target(30))))
+    known, partly = out
+    assert (known.decision, partly.decision) == (Decision.BLOCK, Decision.REQUIRE_APPROVAL)
+    assert known.fused_score == partly.fused_score
+    assert partly.reasons[0].unread_path == PR  # the person still sees what was missing
+
+
+def test_a_partly_known_session_is_marked_only_where_the_index_is_used() -> None:
+    for cfg, marked in ((ON, True), (EngineConfig(), False)):
+        (eng,) = warm(cfg, ids=False)
+        s = Session()
+        s.observe(READ, target(2))
+        s.truncate()
+        (hit,) = [
+            x for x in eng.score(s.env(READ, target(1))).per_detector if x.detector == "sequence"
+        ]
+        assert ("index_truncated" in hit.evidence) is marked

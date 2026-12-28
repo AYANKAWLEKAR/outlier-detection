@@ -4,6 +4,12 @@ Session context per ``session_id`` (``SessionTracker``): the last ``k`` tools, t
 (Bloom beyond ``max_ids``), the previous response, the artifact ledger (F1), the read index and
 the recent-call ring of the vital signs (F2).
 
+Tools, ids seen and the previous response count every call, whatever became of it.
+``ActionEnvelope.executed`` holds what the calls that ran left behind, for ``strict_rules``: a
+blocked or denied call moves nothing there (``SessionTracker.observe`` is told the outcome, as
+``Engine.update`` is), and an id is in it only when a call returned it without having been given
+it, so no call makes its own target known.
+
 Read index (``core.read_index``): which tools' successful calls named each value. ``normalize``
 looks the call's values up in it (``ActionEnvelope.named_by``); ``observe`` adds them to it.
 
@@ -27,8 +33,11 @@ import numpy as np
 import orjson
 
 from agentfw.core.envelope import (
+    REFUSED,
     ActionEnvelope,
+    Executed,
     IdSnapshot,
+    Outcome,
     PrevResponse,
     RawCall,
     RecentCall,
@@ -47,6 +56,8 @@ RECENT_MAX = 32  # recent-call ring per session (F2 bound)
 
 _EMPTY_LEDGER = ArtifactLedger()
 _EMPTY_INDEX = ReadIndex()  # for a session not seen yet; only ever read
+_NO_IDS = IdSnapshot(frozenset(), None)
+_NO_CALLS = Executed((), None, _NO_IDS)
 _Out = dict[str, list[Scalar]]
 
 
@@ -99,12 +110,84 @@ def flatten(
 
 
 @dataclass(slots=True)
+class _Ids:
+    """Ids of one session: exact up to a limit, a Bloom filter beyond it."""
+
+    exact: set[str] = field(default_factory=set)
+    bloom: BloomFilter | None = None
+    snap: IdSnapshot | None = None  # cached until an id is added
+
+    def add(self, v: str, max_ids: int) -> None:
+        if v in self.exact or (self.bloom is not None and v in self.bloom):
+            return
+        if len(self.exact) < max_ids:
+            self.exact.add(v)
+        else:
+            if self.bloom is None:
+                self.bloom = BloomFilter(capacity=8 * max_ids)
+            self.bloom.add(v)
+        self.snap = None
+
+    def snapshot(self) -> IdSnapshot:
+        if self.snap is None:
+            self.snap = IdSnapshot(frozenset(self.exact), self.bloom.copy() if self.bloom else None)
+        return self.snap
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ids": sorted(self.exact),
+            "bloom": self.bloom.to_dict() if self.bloom is not None else None,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> Self:
+        bloom = d["bloom"]
+        return cls(set(d["ids"]), None if bloom is None else BloomFilter.from_dict(bloom))
+
+
+def _prev(d: list[Any] | None) -> PrevResponse | None:
+    return None if d is None else PrevResponse(d[0], d[1])
+
+
+@dataclass(slots=True)
+class _Ran:
+    """The state behind ``Executed``."""
+
+    tools: deque[str]
+    prev: PrevResponse | None = None
+    returned: _Ids = field(default_factory=_Ids)
+    snap: Executed | None = None  # cached until a call changes it
+
+    def observe(self, e: ActionEnvelope, given: set[str], max_ids: int) -> None:
+        rm = e.response_meta
+        self.snap = None
+        self.tools.append(e.tool_id)
+        self.prev = PrevResponse(e.tool_id, None if rm is None else rm.item_count)
+        if rm is not None and not rm.error:  # a failed call proves nothing
+            for v in rm.ids:
+                if v not in given:
+                    self.returned.add(v, max_ids)
+
+    def snapshot(self) -> Executed:
+        if self.snap is None:
+            self.snap = Executed(tuple(self.tools), self.prev, self.returned.snapshot())
+        return self.snap
+
+    def to_dict(self) -> dict[str, Any]:
+        prev = None if self.prev is None else [self.prev.tool_id, self.prev.item_count]
+        return {"tools": list(self.tools), "prev": prev, **self.returned.to_dict()}
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any], k: int) -> Self:
+        return cls(deque(d["tools"], maxlen=k), _prev(d["prev"]), _Ids.from_dict(d))
+
+
+@dataclass(slots=True)
 class _Session:
     tools: deque[str]
-    ids: set[str] = field(default_factory=set)
-    bloom: BloomFilter | None = None
+    ran: _Ran | None  # None: an older dump did not say
+    seen: _Ids = field(default_factory=_Ids)
     prev: PrevResponse | None = None
-    snap: IdSnapshot | None = None
     ledger: ArtifactLedger = field(default_factory=ArtifactLedger)
     recent: deque[RecentCall] = field(default_factory=lambda: deque(maxlen=RECENT_MAX))
     # Response fingerprints aligned with ``recent`` (None where the call had none).
@@ -139,10 +222,15 @@ class SessionTracker:
     def snapshot(self, session_id: str) -> tuple[tuple[str, ...], IdSnapshot, PrevResponse | None]:
         s = self._sessions.get(session_id)
         if s is None:
-            return (), IdSnapshot(frozenset(), None), None
-        if s.snap is None:
-            s.snap = IdSnapshot(frozenset(s.ids), s.bloom.copy() if s.bloom else None)
-        return tuple(s.tools), s.snap, s.prev
+            return (), _NO_IDS, None
+        return tuple(s.tools), s.seen.snapshot(), s.prev
+
+    def executed(self, session_id: str) -> Executed | None:
+        """What the session's calls that ran left behind (``None``: unknown)."""
+        s = self._sessions.get(session_id)
+        if s is None:
+            return _NO_CALLS
+        return None if s.ran is None else s.ran.snapshot()
 
     def ledger(self, session_id: str) -> ArtifactLedger | None:
         s = self._sessions.get(session_id)
@@ -161,35 +249,31 @@ class SessionTracker:
             s.recent_t = tuple(s.recent)
         return s.recent_t
 
-    def _add_id(self, s: _Session, v: str) -> None:
-        if v in s.ids or (s.bloom is not None and v in s.bloom):
-            return
-        if len(s.ids) < self.max_ids:
-            s.ids.add(v)
-        else:
-            if s.bloom is None:
-                s.bloom = BloomFilter(capacity=8 * self.max_ids)
-            s.bloom.add(v)
-        s.snap = None
-
-    def observe(self, e: ActionEnvelope) -> None:
+    def observe(self, e: ActionEnvelope, outcome: Outcome = Outcome.ALLOWED) -> None:
+        """Record a call. ``outcome`` is what ``Engine.update`` was given: say so when a call was
+        blocked or denied, or ``strict_rules`` takes it for a step that was made."""
         s = self._sessions.get(e.session_id)
         if s is None:
             s = self._sessions[e.session_id] = _Session(
                 tools=deque(maxlen=self.k),
+                ran=_Ran(deque(maxlen=self.k)),
                 ledger=ArtifactLedger(self.max_ids, e.session_id),
             )
         s.ledger.seed_task(e.task_ids)
         created = s.ledger.record(e)
         s.tools.append(e.tool_id)
+        given: set[str] = set()
         for vals in e.flat_args.values():
             for v in vals:
                 if isinstance(v, str) and is_id_like(v):
-                    self._add_id(s, v)
+                    given.add(v)
+                    s.seen.add(v, self.max_ids)
         rm = e.response_meta
         if rm is not None:
             for v in rm.ids:
-                self._add_id(s, v)
+                s.seen.add(v, self.max_ids)
+        if s.ran is not None and outcome not in REFUSED:
+            s.ran.observe(e, given, self.max_ids)
         s.prev = PrevResponse(e.tool_id, rm.item_count if rm is not None else None)
         if rm is not None and not rm.error:  # a failed or unanswered call proves nothing
             s.index.add(e.tool_id, value_hashes(e.args) if e.arg_hashes is None else e.arg_hashes)
@@ -218,8 +302,7 @@ class SessionTracker:
                 "k": self.k,
                 "max_ids": self.max_ids,
                 "tools": list(s.tools),
-                "ids": sorted(s.ids),
-                "bloom": s.bloom.to_dict() if s.bloom is not None else None,
+                **s.seen.to_dict(),
                 "prev": None if s.prev is None else [s.prev.tool_id, s.prev.item_count],
                 "ledger": s.ledger.to_dict(),
                 "recent": [
@@ -237,6 +320,8 @@ class SessionTracker:
                 "fps": [None if f is None else [int(x) for x in f] for f in s.fps],
                 "read_index": s.index.to_dict(),
             }
+            if s.ran is not None:
+                rec["executed"] = s.ran.to_dict()
             lines.append(orjson.dumps(rec, option=orjson.OPT_SORT_KEYS))
         Path(path).write_bytes(b"\n".join(lines) + (b"\n" if lines else b""))
 
@@ -247,9 +332,9 @@ class SessionTracker:
         for r in recs:
             s = _Session(
                 tools=deque(r["tools"], maxlen=tr.k),
-                ids=set(r["ids"]),
-                bloom=BloomFilter.from_dict(r["bloom"]) if r["bloom"] is not None else None,
-                prev=None if r["prev"] is None else PrevResponse(r["prev"][0], r["prev"][1]),
+                seen=_Ids.from_dict(r),
+                ran=_Ran.from_dict(r["executed"], tr.k) if "executed" in r else None,
+                prev=_prev(r["prev"]),
                 ledger=ArtifactLedger.from_dict(r["ledger"]),
                 recent=deque(
                     (
@@ -305,4 +390,5 @@ def normalize(raw: RawCall, tracker: SessionTracker) -> ActionEnvelope:
         arg_hashes=hashes,
         named_by=index.named_by(hashes),
         index_truncated=index.truncated,
+        executed=tracker.executed(raw.session_id),
     )

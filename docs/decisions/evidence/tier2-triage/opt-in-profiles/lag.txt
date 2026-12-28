@@ -1,0 +1,21 @@
+How long a lasting change stays flagged (agentfw.bench.lag_probe, sw1-a1-seed0, change on day 45 in 30 % of sessions).
+The amount probe is left out: its flag share never leaves the noise of the untouched calls, so its lag says nothing.
+
+  default    spec §5.2 allow-all
+      new identifiers  lag 0 days (limit 3; 21 = not recovered), 504 calls, untouched calls flagged 0.4 %;  flagged per 3-day window: 0.05 0.03 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.02 0.03 0.03 0.00 0.00 0.00
+      call rate        lag 0 days (limit 12; 21 = not recovered), 1474 calls, untouched calls flagged 1.2 %;  flagged per 3-day window: 0.09 0.07 0.06 0.09 0.07 0.07 0.08 0.08 0.10 0.06 0.07 0.02 0.06 0.07 0.11 0.06 0.05 0.02 0.03
+  default    oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)
+      new identifiers  lag 0 days (limit 3; 21 = not recovered), 504 calls, untouched calls flagged 0.4 %;  flagged per 3-day window: 0.05 0.03 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.02 0.03 0.03 0.00 0.00 0.00
+      call rate        lag 9 days (limit 12; 21 = not recovered), 1474 calls, untouched calls flagged 1.5 %;  flagged per 3-day window: 0.23 0.23 0.22 0.26 0.25 0.20 0.16 0.14 0.15 0.11 0.09 0.04 0.06 0.07 0.11 0.06 0.05 0.02 0.03
+  hold-fixed spec §5.2 allow-all
+      new identifiers  lag 3 days (limit 3; 21 = not recovered), 504 calls, untouched calls flagged 0.4 %;  flagged per 3-day window: 0.95 0.62 0.19 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.02 0.03 0.03 0.00 0.00 0.00
+      call rate        lag 21 days (limit 12; 21 = not recovered), 1474 calls, untouched calls flagged 1.7 %;  flagged per 3-day window: 0.65 0.50 0.35 0.31 0.29 0.33 0.30 0.28 0.27 0.24 0.24 0.16 0.19 0.20 0.25 0.27 0.25 0.24 0.19
+  hold-fixed oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)
+      new identifiers  lag 0 days (limit 3; 21 = not recovered), 504 calls, untouched calls flagged 0.4 %;  flagged per 3-day window: 0.05 0.03 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.02 0.03 0.03 0.00 0.00 0.00
+      call rate        lag 18 days (limit 12; 21 = not recovered), 1474 calls, untouched calls flagged 1.6 %;  flagged per 3-day window: 0.24 0.23 0.22 0.27 0.26 0.29 0.26 0.26 0.22 0.19 0.17 0.10 0.10 0.14 0.19 0.19 0.16 0.14 0.08
+  strict     spec §5.2 allow-all
+      new identifiers  lag 3 days (limit 3; 21 = not recovered), 504 calls, untouched calls flagged 0.4 %;  flagged per 3-day window: 0.95 0.62 0.19 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.02 0.03 0.03 0.00 0.00 0.00
+      call rate        lag 21 days (limit 12; 21 = not recovered), 1474 calls, untouched calls flagged 1.7 %;  flagged per 3-day window: 0.65 0.50 0.35 0.31 0.29 0.33 0.30 0.28 0.27 0.24 0.24 0.16 0.19 0.20 0.25 0.27 0.25 0.24 0.19
+  strict     oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)
+      new identifiers  lag 0 days (limit 3; 21 = not recovered), 504 calls, untouched calls flagged 1.7 %;  flagged per 3-day window: 0.05 0.03 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.02 0.03 0.03 0.00 0.00 0.00
+      call rate        lag 15 days (limit 12; 21 = not recovered), 1474 calls, untouched calls flagged 1.6 %;  flagged per 3-day window: 0.19 0.16 0.19 0.22 0.21 0.25 0.22 0.22 0.13 0.09 0.08 0.04 0.08 0.09 0.15 0.10 0.09 0.05 0.05

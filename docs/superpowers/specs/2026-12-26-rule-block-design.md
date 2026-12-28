@@ -46,6 +46,9 @@ New field `EngineConfig.rule_block: bool = False`. When it is on and the band (Â
 is 0.1 wide (`cal_delta`), so with the default settings such a call is always in the band or above it. With a narrower band a rule
 break could be allowed; it then stays allowed. Nothing goes from allowed to blocked under any setting.
 
+**Changed on 2026-12-27 (decision 020).** The read rule does not block in a session whose read index is only partly known
+(`index_truncated`): there a target that was read can look unread. Such a call keeps its score and goes to a person.
+
 **Why learning does not change.** Hold and the reviewer treat a block and an approval request the same: both are "flagged".
 So the same calls are held, approved, denied and learned. This is true for allow-all and the reviewer. It is **not** true when
 blocks are enforced (`outcomes="enforce"`, or a real enforcing deployment): a call that was let through and offered to hold is

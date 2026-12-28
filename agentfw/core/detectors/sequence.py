@@ -28,6 +28,10 @@ the same way and ``FlowRecord.producers`` tallies the producer tool of each ref
 (``usual_producer`` names the commonest). ``ref_source`` is the source of the first ref on the
 flagged path (or, when nothing is missing, on any ID-typed path); None without one or without the
 switch.
+With ``strict_rules`` "present" means looked up: a completed call returned the id without having
+been given it (``ActionEnvelope.executed``), or a completed call of another tool, not a
+declared write, named it. A call never makes its own target known, so sending a refused call again
+changes nothing.
 Age discount (F6, Task 2.3, ``seq_age_discount``): ``s_trans`` is multiplied by
 ``omega = 1`` if the tool is in the agent's ``ValidatedRecord`` (an irreversible call named it as
 a ledger producer), else ``min(1, c0[tool] / age_h)``; evidence gains ``age_weight``. Prereq,
@@ -44,6 +48,10 @@ For id flow a tool is a write if its hint says so, else if it has been seen with
 argument and never with a response ``item_count`` -- learned only from past ``update`` calls, so
 scoring is causal.
 
+Switched off by a person (``accept``, ``Engine.accept_order``): a check on a stopped call can be
+ended for one agent, tool and name (the previous tool, the required tool, or the argument path);
+that part then scores 0 there until ``withdraw``. Learning goes on as if it were on.
+
 ``score`` is pure; ``update`` is for allowed outcomes only. The emitted score is the max over the
 parts (first part wins ties); ``fired`` is None when that max is 0. The parts' evidence is merged
 flat, so each part's history depth has its own key (T-45): ``n_trans``, ``n_prereq``, the flow
@@ -55,6 +63,7 @@ from __future__ import annotations
 import math
 import struct
 from collections.abc import Iterator, Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, ClassVar, Self
@@ -64,11 +73,13 @@ import xxhash
 from agentfw.core.config import EngineConfig
 from agentfw.core.envelope import ActionEnvelope, DetectorScore, FieldType, LedgerRef
 from agentfw.core.hints import ToolHint
+from agentfw.core.read_index import value_hashes
 from agentfw.core.schema_infer import TypeView
 from agentfw.core.state import (
     StateStore,
     key_flow,
     key_kind,
+    key_order,
     key_prereq,
     key_read,
     key_trans,
@@ -79,6 +90,8 @@ from agentfw.core.state import (
 __all__ = [
     "NAME",
     "FlowRecord",
+    "OrderCheck",
+    "OrderRecord",
     "PrereqRecord",
     "ReadRecord",
     "SequenceDetector",
@@ -91,6 +104,16 @@ NAME = "sequence"
 _PAD = "<s>"
 
 Part = tuple[str, float, dict[str, object]]
+Off = AbstractSet[tuple[str, str, str]]  # (tool, check, name)
+_NONE_OFF: Off = frozenset()
+#: Per part: the evidence keys of the name it found and of its history depth. ``trans`` has no
+#: name of its own there: it is the tool of the call before.
+_NAMES = {
+    "trans": (None, "n_trans"),
+    "prereq": ("prereq_missing", "n_prereq"),
+    "flow": ("missing_id_path", "n"),
+    "read": ("unread_path", "n_read"),
+}
 
 
 @register_record
@@ -238,6 +261,36 @@ class ReadRecord:
         return cls(None if last is None else int(last), int(d["present"]), int(d["total"]))
 
 
+@dataclass(frozen=True, slots=True)
+class OrderCheck:
+    """One order check of one agent and tool, as it judged the call it was accepted for: the part
+    (``trans``, ``prereq``, ``flow``, ``read``), the tool or argument path it named, the score it
+    gave and the learned calls behind it."""
+
+    agent_id: str
+    tool_id: str
+    check: str
+    name: str
+    score: float
+    n: int
+
+
+@register_record
+@dataclass(slots=True)
+class OrderRecord:
+    """The order checks a person switched off for one agent: ``(tool, check, name)``."""
+
+    KIND: ClassVar[str] = "order"
+    off: set[tuple[str, str, str]] = field(default_factory=set)
+
+    def to_dict(self) -> dict[str, object]:
+        return {"off": [list(x) for x in sorted(self.off)]}
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> Self:
+        return cls({(str(t), str(c), str(n)) for t, c, n in d["off"]})
+
+
 def _contexts(prior: tuple[str, ...]) -> tuple[str, str]:
     """(k=2 key ``"a|b"``, k=1 key) from the last two prior tools, padded with ``<s>``."""
     last = prior[-2:]
@@ -271,7 +324,7 @@ class SequenceDetector:
         n = 0 if rec is None else rec.c0.get(tool, 0)
         return min(1.0, n / self._cfg.age_h)
 
-    def _s_trans(self, e: ActionEnvelope) -> tuple[float, dict[str, object]]:
+    def _s_trans(self, e: ActionEnvelope, off: Off = _NONE_OFF) -> tuple[float, dict[str, object]]:
         rec = self._trans(e.agent_id)
         ev: dict[str, object] = {"k": 0, "p": 0.0, "entropy_ratio": 0.0, "n_trans": 0}
         omega = 1.0
@@ -303,6 +356,8 @@ class SequenceDetector:
             h -= zeros * q * math.log(q)
         ratio = min(1.0, max(0.0, h / math.log(v)))
         ev["entropy_ratio"] = ratio
+        if (e.tool_id, "trans", k1) in off:
+            return 0.0, ev
         return max(0.0, min(1.0, (1.0 - p) * (1.0 - ratio))) * omega, ev
 
     # --- prerequisites -----------------------------------------------------------------
@@ -320,11 +375,13 @@ class SequenceDetector:
         rec = self._store.get(key_prereq(agent, tool))
         return self._mined(rec) if isinstance(rec, PrereqRecord) else frozenset()
 
-    def _s_prereq(self, e: ActionEnvelope) -> tuple[float, dict[str, object]]:
+    def _s_prereq(self, e: ActionEnvelope, off: Off = _NONE_OFF) -> tuple[float, dict[str, object]]:
         rec = self._store.get(key_prereq(e.agent_id, e.tool_id))
         if not isinstance(rec, PrereqRecord):
             return 0.0, {"prereq_missing": None, "n_prereq": 0}
         missing = sorted(self._mined(rec) - set(e.prior_tools))
+        if off:
+            missing = [x for x in missing if (e.tool_id, "prereq", x) not in off]
         if not missing:
             return 0.0, {"prereq_missing": None, "n_prereq": rec.n_y}
         s = 1.0
@@ -364,11 +421,27 @@ class SequenceDetector:
             return None
         return min(rec.producers.items(), key=lambda kv: (-kv[1], kv[0]))[0]
 
-    def _is_present(self, e: ActionEnvelope, v: str, ref_ids: frozenset[str] | None) -> bool:
+    def _is_present(
+        self, e: ActionEnvelope, path: str, v: str, ref_ids: frozenset[str] | None
+    ) -> bool:
         """Is id ``v`` already known? ``ref_ids`` is this path's ledger-ref ids (None = v3)."""
+        if self._cfg.strict_rules and e.executed is not None:
+            return v in e.executed.returned or self._named_elsewhere(e, path, v)
         if ref_ids is not None and v in ref_ids:
             return True
         return v in e.session_ids_seen
+
+    def _named_elsewhere(self, e: ActionEnvelope, path: str, v: str) -> bool:
+        """Did a completed call of another tool, not a declared write, name ``v``? The learned
+        guess is not asked: it takes a read that never listed anything for a write."""
+        if e.arg_hashes is None:
+            return False
+        (h,) = value_hashes({path: v})[path]
+        named = zip(e.arg_hashes.get(path, ()), e.named_by.get(path, ()), strict=False)
+        return any(
+            x == h and any(t != e.tool_id and not self._declared(t, "write") for t in tools)
+            for x, tools in named
+        )
 
     def _refs_by_path(self, e: ActionEnvelope) -> dict[str, list[LedgerRef]] | None:
         if not self._cfg.flow_ledger:
@@ -378,7 +451,9 @@ class SequenceDetector:
             out.setdefault(r.path, []).append(r)
         return out
 
-    def _s_flow(self, e: ActionEnvelope, types: TypeView) -> tuple[float, dict[str, object]]:
+    def _s_flow(
+        self, e: ActionEnvelope, types: TypeView, off: Off = _NONE_OFF
+    ) -> tuple[float, dict[str, object]]:
         ev: dict[str, object] = {"missing_id_path": None, "r_flow": 0.0, "n": 0, "ref_source": None}
         if not self.is_write(e.agent_id, e.tool_id):
             return 0.0, ev
@@ -396,8 +471,9 @@ class SequenceDetector:
             if first_ref is None and prefs:
                 first_ref = prefs[0].source
             ids = frozenset(r.artifact_id for r in prefs) if refs is not None else None
-            if not any(
-                isinstance(v, str) and not self._is_present(e, v, ids) for v in e.flat_args[path]
+            if (e.tool_id, "flow", path) in off or not any(
+                isinstance(v, str) and not self._is_present(e, path, v, ids)
+                for v in e.flat_args[path]
             ):
                 continue
             rec = self._store.get(key_flow(e.agent_id, e.tool_id, path))
@@ -448,7 +524,7 @@ class SequenceDetector:
                 return False
         return True
 
-    def _s_read(self, e: ActionEnvelope) -> tuple[float, dict[str, object]]:
+    def _s_read(self, e: ActionEnvelope, off: Off = _NONE_OFF) -> tuple[float, dict[str, object]]:
         best, best_n, deepest = 0.0, 0, 0
         unread: str | None = None
         known: dict[frozenset[str], bool] = {}
@@ -457,7 +533,7 @@ class SequenceDetector:
             if not isinstance(rec, ReadRecord):
                 continue
             deepest = max(deepest, rec.total)
-            if rec.total < self._cfg.prereq_min_n:
+            if rec.total < self._cfg.prereq_min_n or (e.tool_id, "read", path) in off:
                 continue
             r = rec.present / rec.total
             # last, because it looks at every value
@@ -489,13 +565,15 @@ class SequenceDetector:
     # --- protocol ----------------------------------------------------------------------
 
     def _parts(self, e: ActionEnvelope, types: TypeView) -> list[Part]:
-        """All sub-scores in tie-break order."""
-        s_t, ev_t = self._s_trans(e)
-        s_p, ev_p = self._s_prereq(e)
-        s_f, ev_f = self._s_flow(e, types)
+        """All sub-scores in tie-break order; 0 for a check a person switched off."""
+        rec = self._store.get(key_order(e.agent_id))
+        off = rec.off if isinstance(rec, OrderRecord) else _NONE_OFF
+        s_t, ev_t = self._s_trans(e, off)
+        s_p, ev_p = self._s_prereq(e, off)
+        s_f, ev_f = self._s_flow(e, types, off)
         parts: list[Part] = [("trans", s_t, ev_t), ("prereq", s_p, ev_p), ("flow", s_f, ev_f)]
         if self._cfg.seq_read_index:
-            parts.append(("read", *self._s_read(e)))
+            parts.append(("read", *self._s_read(e, off)))
         return parts
 
     def score(self, e: ActionEnvelope, types: TypeView) -> list[DetectorScore]:
@@ -505,7 +583,40 @@ class SequenceDetector:
         for _, _, ev in parts:
             evidence.update(ev)
         evidence["fired"] = fired[0] if fired[1] > 0.0 else None
+        if e.index_truncated and (self._cfg.seq_read_index or self._cfg.strict_rules):
+            evidence["index_truncated"] = True  # "nobody named it" is then a guess
         return [DetectorScore(NAME, None, fired[1], evidence)]
+
+    def accept(self, e: ActionEnvelope, types: TypeView, line: float) -> tuple[OrderCheck, ...]:
+        """Switch off, for calls like ``e``, each check that scores it at or above ``line``."""
+        out: list[OrderCheck] = []
+        while True:
+            check, s, ev = max(self._parts(e, types), key=lambda p: p[1])
+            if s <= 0.0 or s < line:
+                return tuple(out)
+            named, depth = _NAMES[check]
+            name = _contexts(e.prior_tools)[1] if named is None else ev[named]
+            n = ev[depth]
+            assert isinstance(name, str) and isinstance(n, int)
+            key = key_order(e.agent_id)
+            rec = self._store.get(key)
+            if not isinstance(rec, OrderRecord):
+                rec = OrderRecord()
+                self._store.put(key, rec)
+            rec.off.add((e.tool_id, check, name))  # the part is 0 from here on: the loop ends
+            out.append(OrderCheck(e.agent_id, e.tool_id, check, name, s, n))
+
+    def withdraw(self, c: OrderCheck) -> bool:
+        """Switch an accepted check on again; False when it was not off."""
+        key = key_order(c.agent_id)
+        rec = self._store.get(key)
+        item = (c.tool_id, c.check, c.name)
+        if not isinstance(rec, OrderRecord) or item not in rec.off:
+            return False
+        rec.off.remove(item)
+        if not rec.off:
+            self._store.delete(key)
+        return True
 
     def update(
         self,
@@ -541,7 +652,7 @@ class SequenceDetector:
             prec.cnt[x] = prec.cnt.get(x, 0) + 1
         prec.cached = (prec.n_y, self._mine(prec))
 
-        self._update_flow(e, types)
+        self._update_flow(e, types, approved)
         if self._cfg.seq_read_index:
             self._update_read(e, approved)
 
@@ -557,7 +668,7 @@ class SequenceDetector:
             self._store.put(key, vrec)
         vrec.tools |= producers
 
-    def _update_flow(self, e: ActionEnvelope, types: TypeView) -> None:
+    def _update_flow(self, e: ActionEnvelope, types: TypeView, approved: bool) -> None:
         kkey = key_kind(e.agent_id, e.tool_id)
         krec = self._store.get(kkey)
         if not isinstance(krec, ToolKindRecord):
@@ -582,6 +693,8 @@ class SequenceDetector:
             if not strs:
                 continue
             krec.has_id_arg = True
+            if self._cfg.strict_rules and e.index_truncated and not approved:
+                continue  # which calls named the ids is only partly known
             fkey = key_flow(e.agent_id, e.tool_id, path)
             frec = self._store.get(fkey)
             if not isinstance(frec, FlowRecord):
@@ -594,7 +707,7 @@ class SequenceDetector:
                 ids = frozenset(by_id)
             for v in strs:
                 frec.total += 1
-                if self._is_present(e, v, ids):
+                if self._is_present(e, path, v, ids):
                     frec.present += 1
                 ref = by_id.get(v)
                 if ref is not None and ref.producer_tool is not None:

@@ -976,3 +976,50 @@ The switch needs `learn_flagged = "hold"` and a `gate_flow_rate` in (0, 1]; anyt
 - The sequence reason comes first and names the path that broke the rule: `Reason.unread_path` or `Reason.missing_id_path`. Never an ID.
 - Both new fields are left out of a saved verdict while they are `None`.
 - The bench counts such a row as blocked only with the engine's own per-row thresholds (`ScoreRow.rule_block`).
+
+---
+
+## Amendment A5 (2026-12-27): strict rules and a fixed threshold (optional, default unchanged)
+
+Status: **optional. The default engine's scores, thresholds and decisions are unchanged.** `strict_rules` defaults to `False` and `cal_fixed` to `None`. The text of §1–§10 and of Amendments A1 to A4 above is left as written. This section records no gate result. Design: `docs/superpowers/specs/2026-12-27-strict-rules-design.md`; outcome and limits: `docs/decisions/020-opt-in-profiles.md`.
+
+### A5.1 Amends A2.1 The hold rule
+
+With `EngineConfig.strict_rules` on, an `ALLOWED` call that breaks a rule of A4.1 is held, however often its pattern has recurred, also while the agent warms up (step 3) and when the call has no score of its own (step 2). Step 5 applies with two differences: during the warm-up the calibrator takes the call's score, at most `cal_warm_ceiling`; and `hold_nov_count` does nothing. An approved call is learned as before (A2.5).
+
+The switch needs `learn_flagged = "hold"` and a `gate_flow_rate` in (0, 1]; anything else is refused at start-up. It does not need `rule_block`.
+
+### A5.2 Amends §6.6 Sequence: what a session is known to have done
+
+With `strict_rules` on:
+
+- **Known ids (c).** An id is present if a successful call of the session returned it without having been given it, or if a successful call of another tool, not a declared write, was given it. So no call makes its own target known, whether it ran or not.
+- **Previous calls (a, b) and the previous response (§6.3).** Only calls that ran count. A blocked or denied call leaves the session as it was, so what stopped a call stops it again. `SessionTracker.observe` is told the outcome for this, as `Engine.update` is.
+
+In a session whose read index has dropped or refused a value, or was loaded from an older dump (A3.1), who named a value is only partly known. The evidence then says `index_truncated`, and a broken `read` rule neither blocks (also under A4.1) nor holds. The score is unchanged, so a person is still asked. With `strict_rules` on the same goes for `lookup`, and id flow learns there from approved calls only.
+
+### A5.3 Amends §6.8 Calibration: a fixed threshold
+
+`EngineConfig.cal_fixed` is one number in (`cal_delta`, 1]. When it is set, the threshold θ of every agent is that number, from the first call on, and the approval band is [θ − δ, θ) as before. `cal_theta0`, `cal_alpha` and `cal_blend_n` play no part, and nothing an agent does can move the threshold. The estimator still counts what it is given, because the hold rule starts at `hold_warm_n` of its samples (A2.1). The switch works in every configuration; `cal_warm_ceiling` is refused with it. With it off, §6.8 is unchanged.
+
+### A5.4 Ending an order check
+
+`Engine.accept_order(e)` records that a person accepts the order of calls that stopped `e`. Each check of §6.6 and A3.1 that alone scores `e` at θ − δ or more is switched off for that agent, tool and name: the previous tool (a), the required tool (b), or the argument path (c, d). Nothing learned moves, and learning goes on. `Engine.withdraw_order` switches a check on again. Both work in every configuration. They open the same way for whoever can call them, so they belong behind the control that guards approvals.
+
+### A5.5 Amends §7 State store design
+
+| Key pattern | Record | Size |
+|---|---|---|
+| `order:{agent}` (new; written only by `accept_order`) | the checks switched off: tool, check, name | about 60 B per check |
+| `sess:{session}` (gains what the calls that ran left behind) | their last tools, the last response's count, and the ids returned, at most `max_ids` and a Bloom filter beyond | as in §7, at most twice the id part |
+
+The sizes are estimates for a packed store, not measurements.
+
+### A5.6 Two named profiles
+
+`agentfw.core.config.PROFILES` names the two combinations that are measured and documented. Neither is the default.
+
+| Profile | Settings |
+|---|---|
+| `hold-fixed` | `learn_flagged = "hold"`, `cal_fixed = 0.95` |
+| `strict` | the same, and `seq_read_index`, `rule_block` and `strict_rules` on; it reads the kinds the tools declare |

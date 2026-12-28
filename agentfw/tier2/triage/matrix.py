@@ -30,10 +30,10 @@ What a row can be read for is printed with it:
   before every call, and :func:`state_cells` gives the rates apart for rows scored on a fully
   warm threshold and on a pre-warm one (not interpreted).
 * **Engagement.** A row whose fused scores, thresholds and decisions all equal its reference row's
-  (``kinds``; for ``kinds`` itself, off live data, ``default``; for ``hold-ceiling-95-read``,
-  ``hold-ceiling-95`` when it is in the run; for ``hold-ceiling-95-read-block``,
-  ``hold-ceiling-95-read``, which must be) prints ``not engaged`` instead of repeating the
-  reference's numbers; hold mode's counters are printed for every hold row.
+  (``kinds``; for ``kinds`` itself, off live data, ``default``; for a row of ``_CLOSER`` the row it
+  was built on, when that is in the run, and for the block row and ``strict`` it must be) prints
+  ``not engaged`` instead of repeating the reference's numbers; hold mode's counters are printed
+  for every hold row.
 * **Actor** (live data with a ``surface.jsonl``). Benign FPR and recall are split by who made the
   call and by attack occurrence (:mod:`agentfw.bench.live_split`).
 """
@@ -87,7 +87,7 @@ from agentfw.bench.replay import (
     replay,
 )
 from agentfw.bench.sampling import stratified_sample
-from agentfw.core.config import EngineConfig
+from agentfw.core.config import PROFILES, EngineConfig
 from agentfw.core.engine import Engine
 from agentfw.core.envelope import ActionEnvelope, DetectorResult, Label, Outcome, RawCall
 from agentfw.core.hints import ToolHint
@@ -123,7 +123,8 @@ __all__ = [
 Config = tuple[str, dict[str, Any], bool]
 
 #: Existing switches (Task 4.3), the warm-up ceiling the user approved on 2026-12-24 and, on top of
-#: it, the read index (design of 2026-12-25) and the rule block (design of 2026-12-26).
+#: it, one at a time: the read index (design of 2026-12-25) and the rule block (2026-12-26). Then
+#: the two opt-in profiles of 2026-12-27 (``agentfw.core.config.PROFILES``).
 CONFIGS: dict[str, Config] = {
     "default": ("engine", {}, False),
     "kinds": ("engine", {}, True),
@@ -148,6 +149,8 @@ CONFIGS: dict[str, Config] = {
         },
         True,
     ),
+    "hold-fixed": ("engine", dict(PROFILES["hold-fixed"]), True),
+    "strict": ("engine", dict(PROFILES["strict"]), True),
     "hold-stream": (
         "engine-vital",
         {"learn_flagged": "hold", "sessions": True, "br_mode": "score", "escalate": True},
@@ -169,15 +172,17 @@ PROTOCOLS: tuple[OutcomeMode, ...] = ("allow", "review")
 _MAGNITUDE = "magnitude_spike"
 #: Earlier calls of the (agent, tool) key a row needs to be warm (``replay``'s ``warmup_min_obs``).
 WARM_KEY_OBS = 30
-#: The row every switched configuration is compared with, unless ``_CLOSER`` names a row of the run
-#: that differs from it by one switch.
+#: The row every switched configuration is compared with, unless ``_CLOSER`` names the row of the
+#: run it was built on.
 _REFERENCE = "kinds"
 _CLOSER = {
     "hold-ceiling-95-read": "hold-ceiling-95",
     "hold-ceiling-95-read-block": "hold-ceiling-95-read",
+    "hold-fixed": "hold",
+    "strict": "hold-fixed",
 }
 #: Rows that mean nothing without the row of ``_CLOSER``: asked for without it, they are refused.
-_NEEDS_CLOSER = frozenset({"hold-ceiling-95-read-block"})
+_NEEDS_CLOSER = frozenset({"hold-ceiling-95-read-block", "strict"})
 NOT_ENGAGED = "not engaged"
 #: The ``magnitude_spike`` cell off live data: the matrix has no companion rows (spec A1.5 rule 4).
 OFFLINE_MAGNITUDE_WITHHELD = (
@@ -499,7 +504,7 @@ def run_matrix(
     caller builds its client) replayed on :func:`agentfw.bench.sampling.stratified_sample` of
     that many test envelopes. Unknown names raise ``KeyError``; ``llm_judge`` without a ceiling,
     or a ceiling without a judge, ``ValueError``, and so does
-    ``hold-ceiling-95-read-block`` without ``hold-ceiling-95-read``.
+    one of ``_NEEDS_CLOSER`` without the row it is compared with.
     """
     traces_dir = Path(traces_dir)
     order = _resolve(names, live, judge_ceiling)

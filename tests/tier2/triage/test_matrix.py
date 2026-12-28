@@ -15,7 +15,7 @@ from agentfw.bench.gate import LIVE_MAGNITUDE_WITHHELD, gate_matrix
 from agentfw.bench.latency import DIAGNOSTIC_LINE, LatencyReport, PassStats
 from agentfw.bench.live_split import SurfaceRow, load_surface
 from agentfw.bench.replay import PROTOCOL_LABELS, OutcomeMode, ScoreRow, SplitSpec, replay
-from agentfw.core.config import EngineConfig
+from agentfw.core.config import PROFILES, EngineConfig
 from agentfw.core.engine import Engine
 from agentfw.core.envelope import ActionEnvelope, DetectorResult, Outcome
 from agentfw.tier2.triage import matrix as mmod
@@ -48,7 +48,7 @@ def live_cells() -> dict[str, MatrixCell]:
 
 
 def test_configs_are_the_existing_switches_verbatim() -> None:
-    assert CONFIGS == {
+    assert {
         "default": ("engine", {}, False),
         "kinds": ("engine", {}, True),
         "hold": ("engine", {"learn_flagged": "hold"}, True),
@@ -72,6 +72,8 @@ def test_configs_are_the_existing_switches_verbatim() -> None:
             },
             True,
         ),
+        "hold-fixed": ("engine", dict(PROFILES["hold-fixed"]), True),
+        "strict": ("engine", dict(PROFILES["strict"]), True),
         "hold-stream": (
             "engine-vital",
             {"learn_flagged": "hold", "sessions": True, "br_mode": "score", "escalate": True},
@@ -85,7 +87,7 @@ def test_configs_are_the_existing_switches_verbatim() -> None:
             {"cal_censor": "winsorize", "cal_censor_min_n": 500},
             True,
         ),
-    }
+    } == CONFIGS
     assert BASELINES == ("isolation_forest", "llm_judge")
 
 
@@ -538,10 +540,16 @@ def test_the_read_row_is_compared_with_the_same_engine_without_the_rule(
     assert list(alone) == names and reference(alone) == ["kinds"] * 2
 
 
-def test_the_block_row_needs_the_row_it_is_compared_with(
-    live_cells: dict[str, MatrixCell],
+@pytest.mark.parametrize(
+    ("name", "ref"),
+    [
+        ("hold-ceiling-95-read-block", "hold-ceiling-95-read"),
+        ("strict", "hold-fixed"),
+    ],
+)
+def test_some_rows_need_the_row_they_are_compared_with(
+    live_cells: dict[str, MatrixCell], name: str, ref: str
 ) -> None:
-    name, ref = "hold-ceiling-95-read-block", "hold-ceiling-95-read"
     engagements = [live_cells[name].protocols[m].engagement for m in BOTH]
     assert [e.reference for e in engagements if e is not None] == [ref] * 2
     with pytest.raises(ValueError, match=ref):

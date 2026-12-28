@@ -1,0 +1,200 @@
+"""``Engine.accept_order``: a person says of a stopped call that this is how the agent works now,
+and every order check that call failed is switched off for calls like it: the lookup, the read, the
+required step and the previous tool (``docs/superpowers/specs/2026-12-27-strict-rules-design.md``).
+"""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+from pathlib import Path
+from typing import Any, Final
+
+import pytest
+
+from agentfw.core.config import EngineConfig
+from agentfw.core.detectors.sequence import OrderCheck
+from agentfw.core.engine import Engine
+from agentfw.core.envelope import ActionEnvelope, Decision, Outcome
+from agentfw.core.trajectory.rule_block import broken_rule
+from tests.core.test_rule_block import HINTS, charge, unread_write, warm
+from tests.core.test_sequence_read import AGENT, READ, WRITE, Session, target
+from tests.core.test_strict_rules import FLAGGED, ON, cfg_of, rule_of
+
+STRICT: Final = ON
+
+
+def state(eng: Engine) -> dict[str, object]:
+    return {k: copy.deepcopy(r.to_dict()) for k, r in eng.store.items()}
+
+
+def parts(eng: Engine, e: ActionEnvelope) -> dict[str, float]:
+    """The score of each order check."""
+    return {name: s for name, s, _ in eng._sequence._parts(e, eng._view(e))}
+
+
+def straight_write(i: int, *, ids: bool) -> ActionEnvelope:
+    """The write as the first call of its session: nothing looked up, no step before it. A PR
+    number stays among the learned ones, so that only the order of the calls is unusual."""
+    return Session().env(WRITE, {"charge": charge(i)} if ids else target(i % 150))
+
+
+@pytest.mark.parametrize("ids", [False, True])
+def test_one_word_covers_every_check_the_call_failed(ids: bool) -> None:
+    (eng,) = warm(cfg_of(STRICT, ids), ids=ids, n=200)
+    e = straight_write(9001, ids=ids)
+    before = parts(eng, e)
+    line = eng.calibrator.threshold(AGENT) - eng.cfg.cal_delta
+    failed = {name for name, s in before.items() if s >= line}
+    assert {"flow" if ids else "read", "prereq"} <= failed
+    assert eng.score(e).decision is Decision.BLOCK
+
+    got = eng.accept_order(e)
+    assert {c.check for c in got} == failed and eng.orders_accepted == len(got)
+    rule, path = rule_of(ids)
+    names = {c.check: c for c in got}
+    assert names["flow" if rule == "lookup" else "read"].name == path
+    assert names["prereq"].name == READ
+    assert all(c.agent_id == AGENT and c.tool_id == WRITE and c.n > 0 for c in got)
+    assert {c.check: c.score for c in got} == {k: before[k] for k in failed}
+
+    later = straight_write(9100, ids=ids)  # another target, another session
+    res = eng.score(later)
+    assert res.decision is Decision.ALLOW and broken_rule(res.per_detector, eng.cfg) is None
+    assert eng.accept_order(later) == ()  # nothing left to accept
+
+
+def test_nothing_else_moves() -> None:
+    (eng,) = warm(cfg_of(STRICT, True), ids=True, n=200)
+    e = straight_write(9001, ids=True)
+    before = state(eng)
+    eng.accept_order(e)
+    after = state(eng)
+    new = after.keys() - before.keys()
+    assert len(new) == 1 and {k: after[k] for k in before} == before
+
+
+def test_only_calls_like_it() -> None:
+    """Another agent, another tool, another argument and another way of breaking the order are
+    judged as before."""
+    (eng,) = warm(cfg_of(STRICT, True), ids=True, n=200)
+    e = unread_write(ids=True)  # a step before it, but not for this target
+    got = eng.accept_order(e)
+    assert [(c.check, c.name) for c in got] == [("flow", "charge")]
+    assert eng.score(unread_write(ids=True)).decision is Decision.ALLOW
+    res = eng.score(straight_write(9001, ids=True))  # without the step: another check
+    assert res.decision is Decision.BLOCK
+    (hit,) = [s for s in res.per_detector if s.detector == "sequence"]
+    assert hit.evidence["fired"] == "prereq" and hit.evidence["prereq_missing"] == READ
+
+
+def test_a_call_in_order_changes_nothing() -> None:
+    (eng,) = warm(cfg_of(STRICT, True), ids=True, n=200)
+    s = Session()
+    s.observe(READ, {"charge": charge(1)})
+    before = state(eng)
+    assert eng.accept_order(s.env(WRITE, {"charge": charge(1)})) == ()
+    assert eng.accept_order(Session().env(READ, {"charge": charge(1)})) == ()
+    assert state(eng) == before and eng.orders_accepted == 0
+
+
+def test_a_tool_after_an_unusual_one_is_accepted_for_that_pair() -> None:
+    """The previous-tool check: a new tool straight after the read. After another tool, and at the
+    start of a session, it is still judged."""
+    (eng,) = warm(cfg_of(STRICT, True), ids=True, n=200)
+
+    def after(*tools: str) -> ActionEnvelope:
+        s = Session()
+        for t in tools:
+            s.observe(t, {"charge": charge(1)})
+        return s.env("gh.new_tool", {})
+
+    (got,) = eng.accept_order(after(READ))
+    assert (got.check, got.name) == ("trans", READ)
+    assert parts(eng, after(READ))["trans"] == 0.0
+    assert parts(eng, after(READ, WRITE))["trans"] > 0.0
+    assert parts(eng, after())["trans"] > 0.0
+
+
+def test_it_can_be_taken_back() -> None:
+    (eng,) = warm(cfg_of(STRICT, True), ids=True, n=200)
+    e = straight_write(9001, ids=True)
+    before, was = state(eng), eng.score(e)
+    got = eng.accept_order(e)
+    for c in got:
+        assert eng.withdraw_order(c)
+        assert not eng.withdraw_order(c)  # already back
+    now = eng.score(e)
+    assert (now.fused_score, now.decision) == (was.fused_score, was.decision)
+    assert state(eng) == before  # nothing left behind
+    assert not eng.withdraw_order(dataclasses.replace(got[0], agent_id="nobody"))
+
+
+def test_accepted_calls_are_learned_like_any_other() -> None:
+    (eng,) = warm(cfg_of(STRICT, True), ids=True, n=200)
+    eng.accept_order(straight_write(9001, ids=True))
+    held = eng.hold_stats()["held"]
+    for i in range(5):
+        e = straight_write(9200 + i, ids=True)
+        assert eng.score(e).decision is Decision.ALLOW
+        eng.update(e, Outcome.ALLOWED)
+    assert eng.hold_stats()["held"] == held and eng.rule_held == 0
+
+
+def test_a_stopped_call_is_no_longer_held_once_accepted() -> None:
+    """Accepted between its score and its outcome, as a console does it."""
+    (eng,) = warm(cfg_of(STRICT, True), ids=True, n=200)
+    e = straight_write(9001, ids=True)
+    assert eng.score(e).decision in FLAGGED
+    eng.accept_order(e)
+    eng.update(e, Outcome.ALLOWED)
+    assert eng.rule_held == 0 and eng.hold_stats()["held"] == 0
+
+
+def test_a_first_step_and_a_tool_name_with_separators_are_kept_apart(tmp_path: Path) -> None:
+    """The record is keyed by three separate words and survives a restart."""
+    hints = HINTS | {"a|b:c": HINTS[WRITE]}
+    (eng,) = warm(cfg_of(STRICT, True), ids=True, n=200)
+    eng.hints = eng._sequence._hints = hints
+    e = straight_write(9001, ids=True)
+    got = eng.accept_order(e)
+    eng.store.dump(tmp_path / "s.jsonl")
+    again = Engine(eng.cfg, hints=hints)
+    again.store.load(tmp_path / "s.jsonl")
+    assert again.score(e).fused_score == eng.score(e).fused_score
+    assert all(again.withdraw_order(c) for c in got)
+
+
+@pytest.mark.parametrize("over", [{}, {"learn_flagged": "hold"}])
+def test_it_works_without_strict_rules(over: dict[str, Any]) -> None:
+    """The order checks exist in every configuration; so does the way to switch one off."""
+    (eng,) = warm(EngineConfig(**over), ids=True, n=200)
+    e = straight_write(9001, ids=True)
+    assert eng.score(e).decision in FLAGGED
+    assert eng.accept_order(e) != ()
+    assert eng.score(straight_write(9002, ids=True)).decision is Decision.ALLOW
+
+
+def test_without_the_sequence_detector_there_is_nothing_to_accept() -> None:
+    eng = Engine(EngineConfig(), hints=HINTS, enabled=frozenset({"magnitude", "novelty"}))
+    assert eng.accept_order(straight_write(1, ids=True)) == ()
+
+
+def test_the_counter_is_zeroed_by_reset() -> None:
+    (eng,) = warm(cfg_of(STRICT, True), ids=True, n=200)
+    eng.accept_order(straight_write(9001, ids=True))
+    assert eng.orders_accepted > 0
+    eng.reset()
+    assert eng.orders_accepted == 0
+
+
+def test_what_was_accepted_can_be_shown() -> None:
+    c = OrderCheck(AGENT, WRITE, "flow", "charge", 0.98, 190)
+    assert dataclasses.asdict(c) == {
+        "agent_id": AGENT,
+        "tool_id": WRITE,
+        "check": "flow",
+        "name": "charge",
+        "score": 0.98,
+        "n": 190,
+    }

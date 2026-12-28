@@ -269,6 +269,30 @@ def test_magnitude_cell_shown_with_both_companions() -> None:
     assert "PASS" not in tail and "FAIL" not in tail
 
 
+def test_the_judged_row_can_be_another_configuration() -> None:
+    """A named configuration is judged like the default engine: the magnitude cells need *its* row
+    on the sensitivity dataset, not the default engine's."""
+    g, name = _both(_preview()), "engine-strict"
+    results = {name: g, ENGINE_ROW: g, PRE_A1_ROW: g}
+    md = render_gate_matrix(results, sensitivity={name: g, ENGINE_ROW: g}, judged=name)
+    assert "withheld" not in md
+    lacking = render_gate_matrix(results, sensitivity={ENGINE_ROW: g}, judged=name)
+    rows = [_strip(r) for r in _table_rows(lacking)]
+    assert all(cols[_MAG_COL] == _withheld("sensitivity row") for cols in rows)
+    assert f"pass the `{name}` row" in _withheld_note(lacking)
+    with pytest.raises(ValueError, match="judged"):  # a table without the row it judges
+        render_gate_matrix({ENGINE_ROW: g, PRE_A1_ROW: g}, judged=name)
+
+
+def test_the_table_says_what_closes_tier_1() -> None:
+    g = _both(_preview())
+    md = render_gate_matrix({ENGINE_ROW: g})
+    assert "Tier 1 closes only when one configuration passes under both (D-028)." in md
+    assert "open decision" not in md
+    own = render_gate_matrix({ENGINE_ROW: g}, protocol_rule="As it was then.")
+    assert "Tier-1 gate result. As it was then." in own and "D-028" not in own
+
+
 def test_sensitivity_row_requires_both_protocols() -> None:
     g = _preview()
     with pytest.raises(ValueError, match="both"):

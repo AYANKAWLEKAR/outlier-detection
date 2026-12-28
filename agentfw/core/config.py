@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import dataclasses
-from typing import Any, Literal
+from collections.abc import Mapping
+from types import MappingProxyType
+from typing import Any, Final, Literal
 
 __all__ = [
     "BR_MODES",
@@ -16,13 +18,16 @@ __all__ = [
     "HOLD_CAL_MODES",
     "HOLD_NOV_COUNT_MODES",
     "LEARN_FLAGGED_MODES",
+    "PROFILES",
     "HoldCal",
     "HoldCalEst",
     "HoldNovCount",
     "LearnFlagged",
     "PriorsMode",
+    "ProfileName",
     "ScoreModel",
     "VelCountStat",
+    "profile_config",
 ]
 
 PriorsMode = Literal["all", "money_count_only", "off"]
@@ -35,6 +40,7 @@ LearnFlagged = Literal["all", "hold"]
 HoldCal = Literal["skip", "theta"]
 HoldNovCount = Literal["off", "id", "all"]
 HoldCalEst = Literal["once", "all"]
+ProfileName = Literal["hold-fixed", "strict"]
 CAL_CENSOR_MODES: tuple[CalCensor, ...] = ("none", "drop", "winsorize")
 BR_MODES: tuple[BrMode, ...] = ("off", "score", "modulate")
 LEARN_FLAGGED_MODES: tuple[LearnFlagged, ...] = ("all", "hold")
@@ -134,6 +140,11 @@ class EngineConfig:
     # (``trajectory.rule_block``): an unread path, or a missing id whose rate is at least
     # ``gate_flow_rate``. No score or threshold changes. False = no change at all.
     rule_block: bool = False
+    # Strict rules (2026-12-27, opt-in; needs learn_flagged="hold", not ``rule_block``). An
+    # ``ALLOWED`` call that breaks such a rule is never learned, however often it recurs; only an
+    # approval or ``Engine.accept_order`` lets the new way in. False = no change at all.
+    # docs/superpowers/specs/2026-12-27-strict-rules-design.md.
+    strict_rules: bool = False
     # Id flow (§6.7-6.8)
     flow_min_obs: int = 20
     # Task 1.4 switch (T-04): "present" = a ledger ref on the envelope or a session_ids_seen hit,
@@ -249,6 +260,11 @@ class EngineConfig:
     # score formula and the band do not change; a lower threshold does change what is flagged later.
     # docs/superpowers/specs/2026-12-24-warm-up-ceiling-design.md. None: off.
     cal_warm_ceiling: float | None = None
+    # Fixed threshold (2026-12-27, opt-in). A value is the threshold of every agent from the first
+    # call on, so nothing an agent does moves it; ``cal_theta0`` and ``cal_blend_n`` play no part.
+    # The calibrator still counts, for ``hold_warm_n``. More than ``cal_delta``, at most 1.
+    # docs/decisions/020-opt-in-profiles.md. None: each agent's own quantile, as above.
+    cal_fixed: float | None = None
     # Amendment A2 (hold what the engine flags), opt-in. "all" (today): every ALLOWED or APPROVED
     # call is learned from. "hold": once the agent's calibrator is warm (hold_warm_n scores), a
     # flagged ALLOWED call is held back from the detector baselines until its pattern recurs; with
@@ -288,3 +304,30 @@ class EngineConfig:
     def replace(self, **kw: Any) -> EngineConfig:
         """Return a copy with the given fields changed (``TypeError`` on unknown names)."""
         return dataclasses.replace(self, **kw)
+
+
+_HOLD_FIXED: Final = {"learn_flagged": "hold", "cal_fixed": 0.95}
+#: Opt-in profiles, simplest first (docs/decisions/020-opt-in-profiles.md). The default engine has
+#: none of these settings.
+#: "hold-fixed": a flagged call teaches only once its pattern recurs, and every agent has the same
+#: threshold, which nothing it does can move.
+#: "strict": the same, and a write to a target nobody looked up is blocked and never learned where
+#: the agent always looks first, until a person accepts the new way of working. It reads the kinds
+#: the tools declare.
+PROFILES: Final[Mapping[ProfileName, Mapping[str, Any]]] = MappingProxyType(
+    {
+        "hold-fixed": MappingProxyType(_HOLD_FIXED),
+        "strict": MappingProxyType(
+            {**_HOLD_FIXED, "seq_read_index": True, "rule_block": True, "strict_rules": True}
+        ),
+    }
+)
+
+
+def profile_config(name: ProfileName, **kw: Any) -> EngineConfig:
+    """``EngineConfig()`` with a profile and the further fields ``kw``. A field of the profile can
+    only be given its own value (``ValueError``); an unknown name is a ``KeyError``."""
+    p = PROFILES[name]
+    if changed := sorted(k for k, v in kw.items() if k in p and v != p[k]):
+        raise ValueError(f"not the {name} profile: {changed}")
+    return EngineConfig(**{**p, **kw})

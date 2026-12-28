@@ -1,0 +1,32 @@
+p99 of Engine.score, tests/perf/test_latency.py, budget 200 us. 27 December 2026, one local machine that other programs kept busy (a system
+monitor at 84 to 96 % of a core, a virtual machine at 24 to 87 %). The unchanged default engine is the noise reference: when it misses the
+budget too, a round says nothing about the profiles.
+
+One test at a time, four rounds, final build (load = 1-minute load average before the test):
+
+round 1 load 3.30  test_score_p99_under_budget[default]  p50=119.1 us p99=168.1 us (n=10000)
+round 1 load 4.12  test_score_p99_under_budget[hold-fixed]  p50=122.5 us p99=237.0 us (n=10000)
+round 1 load 4.19  test_score_p99_under_budget_with_the_read_index[read-block]  p50=136.6 us p99=249.3 us (n=10000)
+round 1 load 4.45  test_score_p99_under_budget_with_the_read_index[strict]  p50=135.5 us p99=177.8 us (n=10000)
+round 2 load 4.46  test_score_p99_under_budget[default]  p50=118.4 us p99=148.0 us (n=10000)
+round 2 load 4.51  test_score_p99_under_budget[hold-fixed]  p50=123.8 us p99=203.2 us (n=10000)
+round 2 load 4.65  test_score_p99_under_budget_with_the_read_index[read-block]  p50=135.4 us p99=202.3 us (n=10000)
+round 2 load 4.32  test_score_p99_under_budget_with_the_read_index[strict]  p50=135.9 us p99=177.9 us (n=10000)
+round 3 load 4.05  test_score_p99_under_budget[default]  p50=117.1 us p99=142.0 us (n=10000)
+round 3 load 3.81  test_score_p99_under_budget[hold-fixed]  p50=122.9 us p99=184.3 us (n=10000)
+round 3 load 3.91  test_score_p99_under_budget_with_the_read_index[read-block]  p50=134.1 us p99=216.9 us (n=10000)
+round 3 load 4.00  test_score_p99_under_budget_with_the_read_index[strict]  p50=134.5 us p99=171.8 us (n=10000)
+round 4 load 4.08  test_score_p99_under_budget[default]  p50=124.3 us p99=338.1 us (n=10000)
+round 4 load 4.15  test_score_p99_under_budget[hold-fixed]  p50=124.8 us p99=210.9 us (n=10000)
+round 4 load 4.58  test_score_p99_under_budget_with_the_read_index[read-block]  p50=138.0 us p99=237.0 us (n=10000)
+round 4 load 5.21  test_score_p99_under_budget_with_the_read_index[strict]  p50=140.1 us p99=240.2 us (n=10000)
+
+The whole file three times on the final build, at higher load: 5, 4 and 3 of 8 tests failed; the default engine was among them in the first.
+
+An earlier state of this build, about an hour before, one run:
+
+read index, read           p50=127.7 us p99=156.4 us (n=10000)
+read index, read-block     p50=128.0 us p99=155.9 us (n=10000)
+read index, strict         p50=131.5 us p99=163.5 us (n=10000)
+
+To repeat in a quiet spell: python -m pytest tests/perf/test_latency.py -m "" -s
