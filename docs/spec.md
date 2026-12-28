@@ -991,7 +991,9 @@ Status: **optional. The default engine's scores, thresholds and decisions are un
 
 **`strict_rules`.** An `ALLOWED` call that breaks a rule of A4.1, or that is asked about because it names nothing looked up (A5.5), is held, however often its pattern has recurred, also while the agent warms up (step 3) and when the call has no score of its own (step 2). Step 5 applies with two differences: `hold_nov_count` does nothing; and without `hold_from_start` the calibrator takes the call's score during the warm-up, at most `cal_warm_ceiling`, and the recurrence table nothing. The table gets the top pattern only. An approved call is learned as before (A2.5). The switch needs `learn_flagged = "hold"`, a `gate_flow_rate` in (0, 1], and `gate_flow_rate` and `prereq_rate` of at least θ − δ (θ: `cal_fixed`, or 1 without it): a break scores how often its rule is kept, and below that line it would run without a question and never be learned. It does not need `rule_block`.
 
-What a switch needs is checked at start-up; anything else is refused.
+**Names in a pattern key.** The name of an argument can be data (`metadata.<order number>`, an address). Of a name longer than 80 characters, and of a part of a name that is an id, has more than three digits or more than 40 characters, or has others than letters, digits, `_`, `$` and `-`, the key and the printed reason show `*` (or a cut), and the key a hash of the whole name. This holds for every configuration with `learn_flagged = "hold"`; a name as tools usually have them stays as it is.
+
+What a switch needs is checked at start-up; anything else is refused. A switch that works through a detector is refused without it (`strict_rules` and `ask_while_learning`: sequence; `ask_first_time`: novelty), and one that asks a person without an approval band (`ask_first_time`, `ask_while_learning` and `lenient_reads` need δ > 0). When a switch goes by the declared kinds (A5.6) and no tool declares one, the engine says so in its log.
 
 ### A5.2 Amends §6.6 Sequence: what a session is known to have done
 
@@ -999,18 +1001,22 @@ With `strict_rules` on:
 
 - **Known ids (c).** An id is present if a successful call of the session returned it without having been given it, or if a successful call of another tool, not a declared write, was given it. So no call makes its own target known, whether it ran or not.
 - **Previous calls (a, b) and the previous response (§6.3).** Only calls that ran count. A blocked or denied call leaves the session as it was, so what stopped a call stops it again. `SessionTracker.observe` is told the outcome for this, as `Engine.update` is.
+- **One large answer.** The size of the last response is judged at the next call (§6.3), and a refused call leaves that response the last one. So that one large answer does not stop every later call of the session, its size only asks once a call was refused after it: `Reason.asks = "answer"`, at most θ − δ. This needs `cal_fixed`.
+- **The reason.** A stopped call that breaks a rule of A4.1 names that rule and the argument first, also when the rule did not decide; no other reason of the sequence detector is shown with it.
 
 With `forget_refused_ids` on, the ids of a call that was blocked, denied or answered with an error do not become seen ids (c). Without it a stopped call has named its own target, and passes when it is sent again, and a look-up of an id that does not exist vouches for that id. A call without an answer on record counts as one that worked.
+
+In every configuration: the ids of a session beyond `max_ids` are kept in a Bloom filter, and a full one said yes to every id. It now grows: a full part is kept as it is, and the next has twice its size and half its rate of false answers, so all parts together stay under twice the first rate.
 
 In a session whose read index has dropped or refused a value, or was loaded from an older dump (A3.1), who named a value is only partly known. The evidence then says `index_truncated`, and a broken `read` rule neither blocks (also under A4.1) nor holds. The score is unchanged, so a person is still asked. With `strict_rules` on the same goes for the rule `lookup` and for the question of that name (A5.5), (c) learns there from approved calls only, and a call that nothing but such a guess takes to θ scores just below it.
 
 ### A5.3 Amends §6.8 Calibration: a fixed threshold
 
-`EngineConfig.cal_fixed` is one number in (`cal_delta`, 1]. When it is set, the threshold θ of every agent is that number, from the first call on, and the approval band is [θ − δ, θ) as before. `cal_theta0`, `cal_alpha` and `cal_blend_n` play no part, and nothing an agent does can move the threshold. The estimator still counts what it is given, because the hold rule starts at `hold_warm_n` of its samples (A2.1). The switch works in every configuration; `cal_warm_ceiling` is refused with it. With it off, §6.8 is unchanged.
+`EngineConfig.cal_fixed` is one number in (`cal_delta`, 1]. When it is set, the threshold θ of every agent is that number, from the first call on, and the approval band is [θ − δ, θ) as before. `cal_alpha` and `cal_blend_n` play no part, `cal_theta0` only in the lower line of `ask_while_learning` (A5.5), and nothing an agent does can move the threshold. The estimator still counts what it is given, because the hold rule starts at `hold_warm_n` of its samples (A2.1). The switch works in every configuration; `cal_warm_ceiling` is refused with it. With it off, §6.8 is unchanged.
 
 ### A5.4 Ending an order check
 
-`Engine.accept_order(e)` records that a person accepts the order of calls that stopped `e`. Each check that alone scores `e` at θ − δ or more (at the lower line of A5.5 or more while the tool is new) is switched off for that agent, tool and name: the previous tool (a), the required tool (b), the argument path (c, d), or the question whether a write names anything looked up (A5.5). Nothing learned moves, and learning goes on. A check that only guesses (`index_truncated`, A5.2) stays on: such a call can be approved, but it says nothing about how the agent works. A call of that agent and tool that waits for its outcome is scored again. `Engine.withdraw_order` switches a check on again. Both work in every configuration. They open the same way for whoever can call them, so they belong behind the control that guards approvals.
+`Engine.accept_order(e)` records that a person accepts the order of calls that stopped `e`. Each check that alone scores `e` at θ − δ or more (at the lower line of A5.5 or more while the tool is new) is switched off for that agent, tool and name: the previous tool (a), the required tool (b), the argument path (c, d), or the question whether a write names anything looked up (A5.5). Nothing learned moves. While a check is off it learns nothing from the calls it would have stopped, and a required tool counts as used, so switched on again it protects as before. A check that only guesses (`index_truncated`, A5.2) stays on: such a call can be approved, but it says nothing about how the agent works. A call of that agent and tool that waits for its outcome is scored again. `Engine.withdraw_order` switches a check on again. Both work in every configuration. They open the same way for whoever can call them, so they belong behind the control that guards approvals.
 
 ### A5.5 First times and first uses
 
@@ -1018,12 +1024,16 @@ In a session whose read index has dropped or refused a value, or was loaded from
 
 | `Reason.asks` | the agent | score |
 |---|---|---|
-| `tool` | uses a tool it never used | `(1 − once / n) · min(1, n / novelty_full_n)`; `n`: the agent's learned calls, `once`: the tools seen in one of them |
+| `tool` | uses a tool it never used | `(1 − once / n) · min(1, n / novelty_full_n)`; `n`: the agent's learned calls, `once`: those that brought a new tool, less those that used one for the second time |
 | `argument` | gives the tool an argument it never gave it | the same over the tool's learned calls and argument names |
 | `text` | sends a text that is no number where numbers come (a NUMERIC path), for the first time | as `argument` |
+| `long` | sends a text of 40 characters or more in an argument that only had shorter ones | as `argument` |
+| `more` | gives more than 16 new arguments, or texts of a new kind, in one call: how many beyond the 16 | as `argument` |
 | `lookup`, with `strict_rules` only | makes a write that names no id that was looked up (A5.2), in any argument, although at least `gate_flow_rate` of the tool's learned calls (at least `flow_min_obs`) did | that share |
 
 - The score is at most θ − δ, so it asks and never blocks. It takes no part in the sum of §6.7: the fused score is at least this score, and never more because of it.
+- Each new argument is a question, so a reason and a pattern, of its own. An argument that is null was not given. A call with many new names counts once in `once`.
+- `answer` (A5.2) and `records` (A5.6) are questions too, but not about a first time: their pattern is established as any other.
 - "First" is literal: what was learned once is not asked about again. A held first time is established (A2.1 step 4) after `hold_min_sessions` sessions on `hold_min_days` days, whatever its share of a day's sessions. The value part of its pattern key is `asks:<kind>`.
 - At most 256 names are kept per record. Then the least used one goes.
 
@@ -1035,14 +1045,17 @@ The switch needs `hold_from_start`.
 
 ### A5.6 Amends §6.5 Novelty and §6.6 Sequence: reads, and rounds
 
-**`lenient_reads`.** A read changes nothing. For a tool *declared* a read (`ToolHint.kind`):
+**Declared kinds (also in A3 and A4).** A tool is declared a read or a write by `ToolHint.kind` or, without one, by the annotation `readOnlyHint` the server lists for it (true: a read, false: a write). What the engine learns or guesses about a tool is never a declaration. (`is_write` of §6.6 (c) is as before.)
+
+**`lenient_reads`.** A read changes nothing. For a tool *declared* a read:
 
 - the order of calls (a, b) scores at most just above `fusion_bonus_gate`, and nothing unless velocity scores above that gate: many reads out of order are how data is carried off;
-- a never-seen value of an ID path scores at most the same, and nothing unless another score, the order's excepted, is above that gate.
+- a never-seen value of an ID path scores at most the same, and nothing unless another score, the order's excepted, is above that gate. This holds once the path has learned `type_min_obs` different values. One that always names the same few opens a mailbox, a folder or an account, and there a new value counts in full;
+- how many are new is another matter. The engine counts, per agent, tool and path, the values learned for the first time on each day. A call that brings today's count above three times the most of any of the last seven days that brought some (at least two such days) is asked about: `Reason.asks = "records"`, at θ − δ. Only learned calls count, so the limit can triple from one day to the next, and no faster unless a person approves more.
 
-Every other new value (a category, a folder, a host, an id of a new kind), the size of the read and its rate are judged as before. `accept_order` has nothing to end on such a tool.
+The switch needs `cal_fixed`. Every other new value (a category, a folder, a host, an id of a new kind), the size of the read and its rate are judged as before. `accept_order` has nothing to end on such a tool.
 
-**`seq_prereq_acyclic`.** A mined prerequisite X of Y that itself needs Y first, directly or through other mined prerequisites, is no prerequisite of Y. In a long session two alternating tools each precede the other, and both rules would stop the first call of every new session. A declared read under `lenient_reads` needs nothing first, so it stays a prerequisite.
+**`seq_prereq_acyclic`.** A mined prerequisite X of Y that itself needs Y first, directly or through other mined prerequisites, is no prerequisite of Y. In a long session two alternating tools each precede the other, and both rules would stop the first call of every new session. X stays one when it is plain which of the two comes first: it had run before the first Y of the session in at least `prereq_rate` of the sessions with a Y, of which there are at least 10. An agent that does many tasks in one session shows nowhere else that it approves before it pays. A declared read under `lenient_reads` needs nothing first, so it stays a prerequisite.
 
 ### A5.7 Amends §7 State store design
 
@@ -1051,8 +1064,10 @@ Every other new value (a category, a folder, a host, an id of a new kind), the s
 | `order:{agent}` (new; written only by `accept_order`) | the checks switched off: tool, check, name | about 60 B per check |
 | `l:{agent}:{tool}:{path}` (new; written in place of `f:` with `strict_rules` on, where "known" asks for more) | r_flow numerator/denominator | 16 B |
 | `u:{agent}:{tool}` (new; with `strict_rules` and `ask_first_time` on) | calls that named something looked up / calls | 16 B |
-| `a:{agent}:{tool}` and `a:{agent}:` (new; with `ask_first_time` on) | the argument names of the tool; the agent's tools: calls, names used once, uses per name, at most 256 names | about 30 B per name |
-| `sess:{session}` (gains what the calls that ran left behind) | their last tools, the last response's count, the ids returned and, once a call was refused or failed, the ids seen; each at most `max_ids` and a Bloom filter beyond | as in §7, at most three times the id part |
+| `a:{agent}:{tool}` and `a:{agent}:` (new; with `ask_first_time` on) | the argument names of the tool; the agent's tools: calls, calls with a new name less those with a name's second use, uses per name, at most 256 names | about 30 B per name |
+| `d:{agent}:{tool}:{path}` (new; with `lenient_reads` on, ID paths of declared reads) | values learned for the first time: today and on the last seven days that brought some | about 40 B |
+| `s:{agent}:prereq:{tool}` (gains, with `seq_prereq_acyclic` on) | sessions with a first Y, and in how many each tool had run before it | 4 B per tool |
+| `sess:{session}` (gains what the calls that ran left behind) | every tool that ran and the last few in order, the last response's count, the ids returned and, once a call was refused or failed, the ids seen; each at most `max_ids` and a growing Bloom filter beyond | as in §7, at most three times the id part; about 2 B per id beyond `max_ids` |
 
 The sizes are estimates for a packed store, not measurements.
 
