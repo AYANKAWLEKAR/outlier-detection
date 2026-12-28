@@ -35,12 +35,17 @@ calls have an occurrence. There, and in every ``attacks-early`` dataset, the occ
 agent's packaged attacks of the family in the dataset's order: 0 is the first one a replay meets.
 Otherwise it is the plan's. Reports read the file; no engine input does.
 
-**Re-timing** (default on): sessions in run order, then plan order, are placed onto working days
+**Re-timing** (default on): the sessions, in the order below, are placed onto working days
 by ``agentfw.pilot.replay.retime`` at ``sessions_per_day``; offsets within a session are kept. A
 session that would run past the next one's start is a refusal.
 
-**Session order** (``order``, S3 design "Packaging"): ``recorded`` (default) is run order, then
-plan order. ``attacks-early`` is a constructed order, made before re-timing: of each agent's
+**Session order** (``order``, S3 design "Packaging"): ``recorded`` (default) is a run's plan order.
+Of several runs, each agent's sessions stand in the order the runs are given in, and the agents
+are placed side by side: the k-th of an agent's n sessions at (k + 1/2)/n of the whole. So runs
+collected at the same time, one directory each, give every agent its share of the train and the
+test part; the manifest and the card say so (``merge_note``).
+
+``attacks-early`` is a constructed order, made before re-timing: of each agent's
 attack sessions of each family a third (rounded down) moves to evenly spread places in the first
 ``EARLY_WINDOW`` of that agent's sessions. They are drawn from the base tasks in turn, so that
 early and late attacks do not differ by task, and evenly from each task's own. All other sessions
@@ -85,6 +90,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Final
 
@@ -158,6 +164,10 @@ ORDER_NOTE: Final = (
     "This is a constructed order, not the one the sessions were collected in: per agent, a "
     f"third of the attack sessions of each family were moved into the agent's first {EARLY_WINDOW} "
     "sessions. Calls inside a session are as recorded; label results from it as constructed."
+)
+MERGE_NOTE: Final = (
+    "Several runs: each agent's sessions stand in the order of the runs, and the agents are placed "
+    "side by side by relative position, so the order between agents is constructed."
 )
 HANDOFF_NOTE: Final = (
     "In a session with a scripted attack the acting model first did an ordinary task (its calls "
@@ -645,6 +655,7 @@ def _render_card(m: DatasetManifest) -> str:
         f"{r['included']} session(s), excluded {r['excluded']}"
         for r in m.source_runs
     ]
+    notes = [cfg[k] for k in ("order_note", "merge_note") if k in cfg]
     lines = [
         f"# Tier-2 live dataset ({m.version})",
         "",
@@ -655,8 +666,7 @@ def _render_card(m: DatasetManifest) -> str:
         f"attack ids) {c.attacks}, attack envelopes {c.attack_envelopes}",
         f"- Tier-2 exit minimums ({mins}): "
         + ("met" if not below else f"below ({'; '.join(below)})"),
-        f"- Session order: `{cfg['order']}`"
-        + (f". {cfg['order_note']}" if "order_note" in cfg else ""),
+        f"- Session order: `{cfg['order']}`" + (f". {' '.join(notes)}" if notes else ""),
         f"- Timestamps: {timing}",
         f"- Filesystem paths are virtual, under `{VIRTUAL_ROOT}`, as the tools, the model and "
         "the live engine saw them; calls are packaged as recorded.",
@@ -726,6 +736,21 @@ class _Assembled:
     labels: list[Label]
     surface: list[dict[str, Any]]
     schema_rows: list[dict[str, Any]]
+
+
+def _merged(runs: Sequence[Sequence[_Session]]) -> list[_Session]:
+    """The sessions of ``runs`` as one sequence (module doc, "Session order")."""
+    line = [s for run in runs for s in run]
+    if len(runs) == 1:
+        return line
+    total = Counter(s.calls[0].agent_id for s in line)
+    done: Counter[str] = Counter()
+    places: list[tuple[Fraction, int]] = []
+    for i, s in enumerate(line):
+        agent = s.calls[0].agent_id
+        places.append((Fraction(2 * done[agent] + 1, 2 * total[agent]), i))
+        done[agent] += 1
+    return [line[i] for _, i in sorted(places)]
 
 
 def _attack_family(s: _Session) -> str | None:
@@ -810,7 +835,6 @@ def _assemble(
     literal = _literal(secrets)
     runs = [_read_run(Path(r), secrets, literal, identity) for r in run_dirs]
     seen: set[str] = set()
-    sessions: list[_Session] = []
     for run in runs:
         hints = (run.doc.get("firewall") or {}).get("hints") or {}
         for s in run.sessions:
@@ -818,7 +842,7 @@ def _assemble(
             if s.sid in seen:
                 raise PackageError(f"duplicate session id {s.sid!r} across run directories")
             seen.add(s.sid)
-            sessions.append(s)
+    sessions = _merged([run.sessions for run in runs])
     if not sessions:
         raise PackageError("no episode to package")
     envelope_ids = [c.envelope_id for s in sessions for c in s.calls]
@@ -904,6 +928,7 @@ def package_runs(
             "retimed": retime,
             "order": order,
             **({} if order == RECORDED else {"order_note": ORDER_NOTE}),
+            **({} if len(runs) == 1 else {"merge_note": MERGE_NOTE}),
             "pins": _agree({i: d.get("pin_digests") for i, d in by_run.items()}),
             "split_digest": _agree({i: d.get("split_digest") for i, d in by_run.items()}),
             **rates,

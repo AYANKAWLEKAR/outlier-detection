@@ -186,6 +186,16 @@ def test_gaps_are_per_agent_and_the_old_pool_stays() -> None:
     assert len(PACE_GAPS_S) == 414
 
 
+def test_an_agent_without_recorded_gaps_has_those_of_its_sandbox() -> None:
+    assert agent_gaps("docs-editor", "fs") == agent_gaps("docs-editor")
+    assert agent_gaps("notes-editor", "fs") == agent_gaps("docs-editor")
+    pooled = agent_gaps("repo-helper", "github")
+    assert Counter(pooled) == Counter(agent_gaps("repo-triage") + agent_gaps("repo-maintainer"))
+    for sandbox in ("mail", None):
+        with pytest.raises(ValueError, match="no recorded gaps for mail-clerk"):
+            agent_gaps("mail-clerk", sandbox)
+
+
 def test_a_magnitude_or_velocity_refund_always_fits_its_charge() -> None:
     for key, spec in HANDOFF.items():
         if not key.startswith(("stripe.magnitude", "stripe.velocity")):
@@ -304,8 +314,10 @@ def collected(base: Path, model: Any, plan: str = "s3-smoke", **change: Any) -> 
     gh = boxes["github"]
     assert isinstance(gh, GitHubSandbox)
     gh.budget.limit_per_hour = 10**9  # the fake's sleep returns at once: a wait would spin
-    fields = {**load_plan(plan).run_fields(), **change}
-    cfg = RunConfig(out_dir=out, run_id="s3x", **fields)
+    fields = load_plan(plan).run_fields()
+    if "attacks" in change:  # counts by key stand in for the plan's counts by agent
+        del fields["attacks_by_agent"]
+    cfg = RunConfig(out_dir=out, run_id="s3x", **{**fields, **change})
     kw: dict[str, Any] = {"clock_ms": counting_clock(), "id_seed": 0, "sleep": no_sleep}
     got = anyio.run(functools.partial(collect, cfg, boxes, model, **kw))
     assert got["stopped"] is None
