@@ -106,6 +106,7 @@ A2_DEFAULTS: dict[str, object] = {
     "hold_cal": "theta",
     "hold_warm_n": 500,
     "hold_from_start": False,  # opt-in, 2026-12-27
+    "hold_each_reason": False,  # opt-in, 2026-12-28
     "hold_min_sessions": 3,
     "hold_min_days": 3,
     "hold_max_keys": 4096,

@@ -106,12 +106,18 @@ def _unread(per: Sequence[DetectorScore]) -> str | None:
     return None
 
 
-def pattern_key(e: ActionEnvelope, per: Sequence[DetectorScore], cfg: EngineConfig) -> str:
-    """Key of ``top_hit(per)``; `none` if nothing > 0. An unread path the ``read`` part found is
-    always in it, whatever is on top: a pattern accepted from calls that read their target must
-    not cover calls that did not. Without ``seq_read_index`` there is none and nothing is added."""
+def pattern_key(
+    e: ActionEnvelope,
+    per: Sequence[DetectorScore],
+    cfg: EngineConfig,
+    hit: DetectorScore | None = None,
+) -> str:
+    """Key of ``hit``, one of ``per``, by default ``top_hit(per)``; `none` if nothing > 0. An
+    unread path the ``read`` part found is always in it, whatever the hit is: a pattern accepted
+    from calls that read their target must not cover calls that did not. Without ``seq_read_index``
+    there is none and nothing is added."""
     del cfg  # interface stability only
-    top = top_hit(per)
+    top = top_hit(per) if hit is None else hit
     if top is None:
         return f"{_seg(e.tool_id)}|none||"
     key = _SEP.join((_seg(e.tool_id), top.detector, _seg(top.field), _value_key(e, top)))

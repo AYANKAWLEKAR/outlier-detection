@@ -202,7 +202,7 @@ class Executed:
     tools: tuple[str, ...]  # the last ones, as many as ``prior_tools`` holds
     prev: PrevResponse | None
     returned: IdSnapshot  # ids that a call returned without an error and had not been given
-    seen: IdSnapshot  # every id a call was given or returned: ``session_ids_seen`` of these calls
+    seen: IdSnapshot  # every id that one which did not fail was given or returned
 
 
 @dataclass(slots=True, frozen=True)

@@ -120,6 +120,23 @@ def test_refused_at_start_up(over: dict[str, Any]) -> None:
         Engine(alone.replace(**over))
 
 
+@pytest.mark.parametrize(
+    ("over", "line"),
+    [
+        ({"cal_delta": 0.05}, "0.95"),
+        ({"cal_fixed": 0.95, "gate_flow_rate": 0.84}, "0.85"),
+        ({"cal_fixed": 0.95, "prereq_rate": 0.84}, "0.85"),
+    ],
+)
+def test_a_rule_whose_break_nobody_would_see_is_refused(over: dict[str, Any], line: str) -> None:
+    """A break scores how often the rule is kept. Under the line for an approval it would run
+    without a question and still never be learned."""
+    with pytest.raises(ValueError, match=f"strict_rules.*{line}"):
+        Engine(ON.replace(**over))
+    Engine(ON.replace(cal_fixed=0.95, gate_flow_rate=0.85, prereq_rate=0.85))
+    Engine(EngineConfig().replace(learn_flagged="hold", rule_block=True, **over))
+
+
 def test_off_by_default() -> None:
     assert EngineConfig().strict_rules is False
 
@@ -210,17 +227,6 @@ def test_a_call_that_keeps_the_rule_is_untouched() -> None:
         assert eng.score(e).decision is Decision.ALLOW
         eng.update(e, Outcome.ALLOWED)
     assert contents(on) == contents(off)
-
-
-def test_a_break_the_band_allows_is_not_learned_either() -> None:
-    """Only with a band narrower than the default can a break score under it."""
-    (eng,) = warm(ON.replace(cal_delta=0.0001, cal_theta0=1.0, cal_blend_n=10**6), ids=False)
-    e = unread_write(ids=False)
-    res = eng.score(e)
-    assert res.decision is Decision.ALLOW and broken_rule(res.per_detector, ON) == "read"
-    before = learned(eng)
-    eng.update(e, Outcome.ALLOWED)
-    assert learned(eng) == before and eng.rule_held == 1
 
 
 # -- what a held break does move -------------------------------------------------------------------

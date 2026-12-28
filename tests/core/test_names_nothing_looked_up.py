@@ -12,11 +12,20 @@ from typing import Final
 import pytest
 
 from agentfw.core.config import EngineConfig
+from agentfw.core.detectors.first_time import NameCounts
 from agentfw.core.detectors.sequence import OrderCheck
 from agentfw.core.engine import Engine
-from agentfw.core.envelope import Decision, DetectorResult, DetectorScore, Outcome, ResponseMeta
+from agentfw.core.envelope import (
+    ActionEnvelope,
+    Decision,
+    DetectorResult,
+    DetectorScore,
+    Outcome,
+    ResponseMeta,
+)
 from agentfw.core.hints import ToolHint
 from agentfw.core.render import render_reason
+from agentfw.core.state import key_args
 from agentfw.core.trajectory.rule_block import teaches_nothing
 from tests.core.test_rule_block import charge
 from tests.core.test_sequence_read import AGENT, Args, Session
@@ -146,6 +155,40 @@ def test_let_through_it_teaches_nothing_however_often() -> None:
     assert eng.rule_held == eng.hold_stats()["held"] == 30
 
 
+def unsure(eng: Engine, day: int = 0) -> ActionEnvelope:
+    """A refund by another payment, in a session whose record of what was looked up has lost
+    values."""
+    s = Session()
+    s.tr.observe(s.env(FIND, {"customer": "case 1"}, found(7000)))
+    s.truncate()
+    e = on_day(s.env(REFUND, {"amount": 40, "payment_intent": intent(9000)}, ResponseMeta()), day)
+    assert e.index_truncated
+    res = eng.score(e)
+    assert (res.decision, asked(res)) == (ASK, ["lookup"])
+    return e
+
+
+def test_where_the_record_is_incomplete_it_is_no_proven_break() -> None:
+    """Nobody knows then whether it was looked up. A person is asked, and what runs is held like any
+    other unusual call: until it has come up in three sessions on three days."""
+    eng = refunder()
+    names = eng.store.get(key_args(AGENT, REFUND))
+    assert isinstance(names, NameCounts)
+    was = names.to_dict()
+    for day in (1, 2):
+        eng.update(unsure(eng, day), Outcome.ALLOWED)
+    assert (eng.rule_held, eng.hold_stats()["held"]) == (0, 2)
+    assert names.to_dict() == was  # it is no first time either
+    eng.update(unsure(eng, 3), Outcome.ALLOWED)
+    assert (eng.rule_held, eng.hold_stats()["learned_established"]) == (0, 1)
+
+
+def test_a_person_does_not_end_the_question_for_a_guess() -> None:
+    eng = refunder()
+    assert eng.accept_order(unsure(eng)) == ()
+    assert asked(refund(eng, {})) == ["lookup"]
+
+
 def test_a_person_who_keeps_approving_ends_it() -> None:
     eng = refunder()
     asks = [asked(refund(eng, {}, Outcome.APPROVED)) for _ in range(12)]
@@ -168,7 +211,9 @@ def test_teaches_nothing() -> None:
     ask = DetectorScore("sequence", None, 0.85, {"asks": "lookup"})
     first = DetectorScore("novelty", "payee", 0.85, {"asks": "argument"})
     rule = DetectorScore("sequence", None, 1.0, {"missing_id_path": "charge", "r_flow": 0.95})
-    assert [teaches_nothing((s,), ON) for s in (ask, first, rule)] == [True, False, True]
+    guess = DetectorScore("sequence", None, 0.85, {"asks": "lookup", "index_truncated": True})
+    given = (ask, first, rule, guess)
+    assert [teaches_nothing((s,), ON) for s in given] == [True, False, True, False]
     assert not teaches_nothing((), ON)
 
 

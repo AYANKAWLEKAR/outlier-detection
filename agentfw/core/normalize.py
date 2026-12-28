@@ -160,20 +160,24 @@ class _Ran:
     tools: deque[str]
     prev: PrevResponse | None = None
     returned: _Ids = field(default_factory=_Ids)
-    seen: _Ids | None = None  # None: the session's own, which are these until a call is refused
+    seen: _Ids | None = None  # None: the session's own, until a call is refused or fails
     snap: Executed | None = None  # cached until a call changes it
 
     def observe(self, e: ActionEnvelope, given: set[str], max_ids: int) -> None:
         rm = e.response_meta
         self.snap = None
-        if self.seen is not None:
-            for v in (*given, *(() if rm is None else rm.ids)):
-                self.seen.add(v, max_ids)
         self.tools.append(e.tool_id)
         self.prev = PrevResponse(e.tool_id, None if rm is None else rm.item_count)
-        if rm is not None and not rm.error:  # a failed call proves nothing
-            for v in rm.ids:
-                if v not in given:
+        if rm is not None and rm.error:
+            return  # a step that proves nothing
+        ids = () if rm is None else rm.ids
+        if self.seen is not None:
+            for v in (*given, *ids):
+                self.seen.add(v, max_ids)
+        if ids:  # not what it was given itself, whatever that looks like
+            own = {str(v) for vals in e.flat_args.values() for v in vals}
+            for v in ids:
+                if v not in own:
                     self.returned.add(v, max_ids)
 
     def snapshot(self, session_ids: _Ids) -> Executed:
@@ -278,7 +282,9 @@ class SessionTracker:
                 ran=_Ran(deque(maxlen=self.k)),
                 ledger=ArtifactLedger(self.max_ids, e.session_id),
             )
-        if outcome in REFUSED and s.ran is not None and s.ran.seen is None:
+        rm = e.response_meta
+        failed = rm is not None and rm.error
+        if (failed or outcome in REFUSED) and s.ran is not None and s.ran.seen is None:
             s.ran.seen = s.seen.copy()  # from here on the session knows ids that no call used
         s.ledger.seed_task(e.task_ids)
         created = s.ledger.record(e)
@@ -289,7 +295,6 @@ class SessionTracker:
                 if isinstance(v, str) and is_id_like(v):
                     given.add(v)
                     s.seen.add(v, self.max_ids)
-        rm = e.response_meta
         if rm is not None:
             for v in rm.ids:
                 s.seen.add(v, self.max_ids)
@@ -297,7 +302,7 @@ class SessionTracker:
             s.ran.observe(e, given, self.max_ids)
         s.prev = PrevResponse(e.tool_id, rm.item_count if rm is not None else None)
         # a failed or unanswered call proves nothing, and nobody got the answer to a refused one
-        if rm is not None and not rm.error and outcome not in REFUSED:
+        if rm is not None and not failed and outcome not in REFUSED:
             s.index.add(e.tool_id, value_hashes(e.args) if e.arg_hashes is None else e.arg_hashes)
         fp = rm.fp if rm is not None else None
         s.recent.append(
@@ -306,7 +311,7 @@ class SessionTracker:
                 tool_id=e.tool_id,
                 call_fp=call_fingerprint(e.tool_id, e.flat_args),
                 arg_tokens=arg_tokens(e.flat_args) if e.arg_tokens is None else e.arg_tokens,
-                error=rm is not None and rm.error,
+                error=failed,
                 delta_i=_delta_i(s.fps, fp),
                 new_artifacts=created,
             )

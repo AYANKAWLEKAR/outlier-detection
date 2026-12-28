@@ -6,9 +6,9 @@ threshold and decide (``core.trajectory.decide``: the §6.8 band, then the traje
 every switch off exactly ``Calibrator.decide``). The result carries ``field_types`` for every
 path. The engine remembers the fused score, threshold, trajectory and scores of the last score
 (keyed by ``envelope_id``) and, only with ``learn_flagged="hold"`` for a flagged call (decision
-``BLOCK`` or ``REQUIRE_APPROVAL``), ``key``, the A2 pattern key, and ``count_path``, the novelty
-path revision 2 would count (else ``None`` for both); that cache is not detector state (it is not
-in the store and never counted by ``state_bytes``).
+``BLOCK`` or ``REQUIRE_APPROVAL``), its patterns (``_Pattern``: the A2 key, and the novelty path
+revision 2 would count); that cache is not detector state (it is not in the store and never counted
+by ``state_bytes``).
 
 ``update(e, outcome)``: nothing moves unless the outcome is ``ALLOWED`` / ``APPROVED`` (a blocked
 or denied action never moves a baseline; two exceptions (Task 1.15): with the opt-in
@@ -59,11 +59,14 @@ lowered samples. From ``hold_warm_n`` on the rules above apply unchanged, so a f
 a score of its own is learned in full again (decision 011, open failure 13).
 
 The settings of the two opt-in profiles (``config.PROFILES``; spec A5, decision 020), all off by
-default. The first four need ``"hold"``:
+default. The first five need ``"hold"``:
 
 - ``hold_from_start`` (needs ``cal_fixed`` too): the hold rule applies from an agent's first call.
   Before ``hold_warm_n`` samples it leaves out a call that nothing but new values flags, which is
   learned in full (``_learns_flagged``).
+- ``hold_each_reason``: a held call waits until the pattern of every hit that alone would get it
+  flagged is established, not of the top hit only (``_patterns``). A call that breaks a rule
+  (``strict_rules``) still brings the table its top pattern only.
 - ``ask_first_time``: a person is asked about a tool, an argument or a text in place of a number
   that the agent uses for the first time (``core.detectors.first_time``), and with
   ``strict_rules`` about a write that names nothing looked up. Never a block for that alone.
@@ -74,7 +77,7 @@ default. The first four need ``"hold"``:
   the session as it was (``_judged``).
 - ``cal_fixed``: θ is that number for every agent from the first call. The calibrator still counts
   its samples, because ``hold_warm_n`` is a number of samples.
-- ``forget_refused_ids``: a refused call makes no id known (``_judged``).
+- ``forget_refused_ids``: a refused or failed call makes no id known (``_judged``).
 
 ``accept_order`` ends an order check for one agent, tool and name at a person's word, and
 ``withdraw_order`` starts it again. Both work in every configuration and move nothing learned.
@@ -210,7 +213,7 @@ import math
 from collections.abc import Mapping, Sequence
 from time import perf_counter_ns
 from types import MappingProxyType
-from typing import Any
+from typing import Any, NamedTuple
 
 from agentfw.core.blast import blast_radius, irreversible, regime_of
 from agentfw.core.calibration import Calibrator
@@ -337,8 +340,21 @@ def _finite_y(v: object) -> float | None:
     return signed_log1p(x) if x is not None and math.isfinite(x) else None
 
 
+class _Pattern(NamedTuple):
+    """One reason a flagged call is held for, until its pattern is established."""
+
+    key: str  # in the hold table
+    asks: object  # what the reason asks about, when it does no more than ask
+    count_path: str | None  # the path whose new values it counts among (revision 2)
+
+
 _Scored = tuple[
-    ActionEnvelope, float, float, TrajectoryInfo, tuple[DetectorScore, ...], str | None, str | None
+    ActionEnvelope,
+    float,
+    float,
+    TrajectoryInfo,
+    tuple[DetectorScore, ...],
+    tuple[_Pattern, ...],
 ]
 #: The detectors that say more of a call than that it brings a new value.
 _BEYOND_NEW = ALL_DETECTORS - {"novelty"}
@@ -388,6 +404,14 @@ class Engine:
                 raise ValueError(
                     f"gate_flow_rate must be in (0, 1] with {name}, got {cfg.gate_flow_rate}"
                 )
+        line = (1.0 if cfg.cal_fixed is None else cfg.cal_fixed) - cfg.cal_delta
+        if cfg.strict_rules and not min(cfg.gate_flow_rate, cfg.prereq_rate) >= line:
+            # a break scores how often its rule is kept: under the line it would run without a
+            # question and still never be learned
+            raise ValueError(
+                f"strict_rules needs gate_flow_rate and prereq_rate >= {line:.6g}, where an "
+                f"approval starts, got {cfg.gate_flow_rate} and {cfg.prereq_rate}"
+            )
         if cfg.escalate and not 0.0 <= cfg.judge_allow < cfg.judge_block <= 1.0:
             raise ValueError(
                 "need 0 <= judge_allow < judge_block <= 1, got "
@@ -434,6 +458,8 @@ class Engine:
             # a threshold that starts low and moves only on what stays under it stays low: the
             # ratchet of decision 008
             raise ValueError("hold_from_start needs learn_flagged='hold' and cal_fixed")
+        if cfg.hold_each_reason and cfg.learn_flagged != "hold":
+            raise ValueError("hold_each_reason needs learn_flagged='hold'")
         if cfg.ask_first_time and not cfg.hold_from_start:
             # an agent's first calls are the ones it would ask about, and they taught in full
             raise ValueError("ask_first_time needs hold_from_start")
@@ -538,8 +564,8 @@ class Engine:
         )
         self._hold = HoldTable(self.store, cfg) if cfg.learn_flagged == "hold" else None
         self._nov_count_types = _NOV_COUNT_TYPES[cfg.hold_nov_count]
-        # (the call as judged, fused, threshold, trajectory, scores, pattern key or None, path to
-        # count or None) of the last score; the last two only for a flagged call under "hold"
+        # (the call as judged, fused, threshold, trajectory, scores, patterns) of the last score;
+        # patterns only for a flagged call under "hold", that of its top hit first
         self._cache: _Scored | None = None
         self._hold_stats = dict.fromkeys(_HOLD_STATS, 0)  # process counters, not store state
         self.warm_capped = 0  # calibrator samples lowered to ``cal_warm_ceiling``; as above
@@ -594,8 +620,7 @@ class Engine:
         t0 = perf_counter_ns()
         e = self._judged(e)
         view, per, fr, theta, traj, decision = self._evaluate(e)
-        key: str | None = None
-        count_path: str | None = None
+        patterns: tuple[_Pattern, ...] = ()
         # Flagged as the replay's review loop sees it. Under "hold" only the switches of
         # ``_HOLD_LIFTED`` can be on (checked in ``__init__``) and none of them changes the
         # decision: ``br_mode="score"`` leaves θ_eff = θ, an escalation without a judge returns
@@ -603,11 +628,10 @@ class Engine:
         # ``decision`` is still the §6.8 band on the agent's own threshold
         # (``Calibrator.decide``), or a block in place of an approval (``rule_block``): flagged
         # either way; a NaN fused decides ALLOW and is never flagged.
-        # A call that is asked about only because its tool is new gets no key: learned as if not.
+        # A call that is asked about only because its tool is new gets none: learned as if not.
         if self._hold is not None and decision in _FLAGGED and not traj.asked_while_learning:
-            key = pattern_key(e, per, self.cfg)
-            count_path = self._nov_count_path(per, view)
-        self._cache = (e, fr.fused, theta, traj, per, key, count_path)
+            patterns = self._patterns(e, per, theta, view)
+        self._cache = (e, fr.fused, theta, traj, per, patterns)
         return DetectorResult(
             fused_score=fr.fused,
             per_detector=per,
@@ -640,12 +664,10 @@ class Engine:
         theta = math.nan
         traj: TrajectoryInfo | None = None
         per: tuple[DetectorScore, ...] = ()
-        key: str | None = None
-        count_path: str | None = None
+        patterns: tuple[_Pattern, ...] = ()
         if cached is not None and cached[0].envelope_id == e.envelope_id:
             self._cache = None
-            # key and count_path are set only for a flagged call under "hold"
-            _, fused, theta, traj, per, key, count_path = cached
+            _, fused, theta, traj, per, patterns = cached
         unscored = fused is None  # no score of this call's own (read before the book fills it)
         book = self._book
         if book is not None:  # first, for every outcome (blocked calls enter the window)
@@ -671,29 +693,30 @@ class Engine:
             if teaches_nothing(per, self.cfg):
                 self._hold_break(e, fused, theta, per)
                 return
-        if key is not None and outcome is Outcome.ALLOWED and self._hold is not None:
+        if patterns and outcome is Outcome.ALLOWED and self._hold is not None:
             agent, stats = e.agent_id, self._hold_stats
             if self._learns_flagged(agent, per, theta):
                 stats["learned_cold"] += 1
             else:
-                top = top_hit(per)
-                asks = None if top is None else top.evidence.get("asks")
-                share = asks is None  # a first time recurs on days, not in a share of them
-                t = self._hold.touch(agent, key, e.session_id, e.ts_unix_ms, share=share)
-                if not t.established:  # held: counted as an attempt, learned nowhere else
+                # a first time recurs on days, not in a share of them
+                touched = [
+                    self._hold.touch(agent, p.key, e.session_id, e.ts_unix_ms, share=p.asks is None)
+                    for p in patterns
+                ]
+                first = touched[0].first_in_session
+                if not all(t.established for t in touched):
+                    # held: counted as an attempt, learned nowhere else
                     stats["held"] += 1
-                    if t.new and asks is not None and self._first is not None:
-                        self._first.count_held(e, asks)
-                    elif t.new and count_path is not None and self._novelty is not None:
-                        self._novelty.count_unseen(agent, e.tool_id, count_path)
-                        stats["nov_counted"] += 1
+                    self._count_held(
+                        e, [p for p, t in zip(patterns, touched, strict=True) if t.new]
+                    )
                     if self._velocity is not None:
                         self._velocity.observe_refused(e)
-                    if self.cfg.hold_cal == "theta" and t.first_in_session:
+                    if self.cfg.hold_cal == "theta" and first:
                         self.calibrator.observe_censored(agent, theta)
                     return
                 stats["learned_established"] += 1
-                cal_once = t.first_in_session or self.cfg.hold_cal_est == "all"
+                cal_once = first or self.cfg.hold_cal_est == "all"
         censor = self.cfg.cal_censor
         if censor != "none" and self.calibrator.n_scored(e.agent_id) < self.cfg.cal_censor_min_n:
             censor = "none"  # still in shadow: learn like the spec
@@ -755,7 +778,8 @@ class Engine:
         order check that alone would flag ``e`` (required step, previous tool, lookup, read) is
         switched off for this agent, tool and name until ``withdraw_order``. Returns them, for the
         caller's audit log; empty when the order of the calls is not what stopped it. Nothing
-        learned moves.
+        learned moves. Where the session's index is incomplete, a missing read or look-up is only a
+        guess and stays switched on: approve such a call instead.
 
         An attacker gets the same opening, so keep this behind the control that guards approvals.
         The irreversible-call gate (``gate``) reads its own evidence and is not affected."""
@@ -951,20 +975,52 @@ class Engine:
         g = grade(per, regime, cfg, theta_eff)
         return TrajectoryInfo(regime, b, irr, theta_eff, maturity=g.maturity, maturity_n=g.n)
 
-    def _nov_count_path(self, per: tuple[DetectorScore, ...], view: _CallTypes) -> str | None:
-        """The path revision 2 counts if the call is held under a new key, else ``None``."""
-        if not self._nov_count_types:
-            return None
-        top = top_hit(per)
+    def _patterns(
+        self, e: ActionEnvelope, per: tuple[DetectorScore, ...], theta: float, view: _CallTypes
+    ) -> tuple[_Pattern, ...]:
+        """What a flagged call is held for: the pattern of its top hit and, with
+        ``hold_each_reason``, of every other hit that alone would get it flagged."""
+        hits: list[DetectorScore | None] = [top_hit(per)]
+        if self.cfg.hold_each_reason:
+            hits += [
+                d
+                for d in per
+                if d is not hits[0]
+                and d.detector in ALL_DETECTORS
+                and self.calibrator.decide(e.agent_id, d.score, theta) in _FLAGGED
+            ]
+        return tuple(
+            _Pattern(
+                pattern_key(e, per, self.cfg, d),
+                None if d is None else d.evidence.get("asks"),
+                self._nov_count_path(d, view),
+            )
+            for d in hits
+        )
+
+    def _count_held(self, e: ActionEnvelope, new: Sequence[_Pattern]) -> None:
+        """A held call and the patterns it is the first of: each counts as one more value or name
+        its field never had, though what it is stays unknown."""
+        if self._first is not None:
+            self._first.count_held(e, {p.asks for p in new})
+        for p in new:
+            if p.count_path is not None and self._novelty is not None:
+                self._novelty.count_unseen(e.agent_id, e.tool_id, p.count_path)
+                self._hold_stats["nov_counted"] += 1
+
+    def _nov_count_path(self, hit: DetectorScore | None, view: _CallTypes) -> str | None:
+        """The path revision 2 counts if the call is held for ``hit`` under a new key, else
+        ``None``."""
         if (
-            top is None
-            or top.detector != "novelty"
-            or top.field is None
-            or "type_violation" in top.evidence
-            or "asks" in top.evidence
+            hit is None
+            or not self._nov_count_types
+            or hit.detector != "novelty"
+            or hit.field is None
+            or "type_violation" in hit.evidence
+            or "asks" in hit.evidence
         ):
             return None
-        return top.field if view.types.get(top.field) in self._nov_count_types else None
+        return hit.field if view.types.get(hit.field) in self._nov_count_types else None
 
     def _view(self, e: ActionEnvelope) -> _CallTypes:
         base = TypeView(self.inference, e.agent_id, e.tool_id)

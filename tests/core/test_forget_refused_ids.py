@@ -1,6 +1,6 @@
-"""``forget_refused_ids``: an id becomes known in a session only through a call that ran. Without
-the switch a stopped call makes its own target known, so sending it again passes
-(``docs/decisions/020-opt-in-profiles.md``)."""
+"""``forget_refused_ids``: an id becomes known in a session only through a call that ran and did
+not fail. Without the switch a stopped call makes its own target known, so sending it again passes,
+and so does a look-up of an id that does not exist (``docs/decisions/020-opt-in-profiles.md``)."""
 
 from __future__ import annotations
 
@@ -65,6 +65,37 @@ def test_another_refused_call_does_not_make_it_known_either() -> None:
     s = after_a_look_up()
     step(eng, s, READ, FOREIGN, None, Outcome.DENIED)
     assert step(eng, s, WRITE, FOREIGN, None, Outcome.BLOCKED).decision in FLAGGED
+
+
+FAILED: Final = ResponseMeta(ids=(charge(7),), error=True)
+
+
+def test_a_failed_call_makes_no_id_known() -> None:
+    s = after_a_look_up()
+    s.tr.observe(s.env(READ, FOREIGN, FAILED))
+    assert [charge(i) in executed(s).seen for i in (9001, 9002, 7)] == [True, False, False]
+    assert all(charge(i) in s.env(WRITE, {}).session_ids_seen for i in (9001, 9002, 7))
+    assert s.env(WRITE, {}).prior_tools == (READ, READ)  # a step all the same
+
+
+@pytest.mark.parametrize(("cfg", "passes"), [(ON, False), (OFF, True)])
+def test_a_look_up_that_failed_vouches_for_nothing(cfg: EngineConfig, passes: bool) -> None:
+    (eng,) = warm(cfg, ids=True, n=200, broken=0)
+    s = after_a_look_up()
+    for _ in range(2):
+        step(eng, s, READ, FOREIGN, FAILED, Outcome.ALLOWED)
+        res = step(eng, s, WRITE, FOREIGN, None, Outcome.BLOCKED)
+        assert (res.decision is Decision.ALLOW) is passes
+        passes = passes or not cfg.forget_refused_ids
+    step(eng, s, READ, FOREIGN, ANSWER, Outcome.ALLOWED)  # the next try works
+    assert step(eng, s, WRITE, FOREIGN, ANSWER, Outcome.ALLOWED).decision is Decision.ALLOW
+
+
+def test_no_answer_is_not_a_failure() -> None:
+    """A log without answers: every id a call named still counts."""
+    s = after_a_look_up()
+    s.tr.observe(s.env(READ, FOREIGN, None))
+    assert charge(9002) in executed(s).seen
 
 
 def test_a_refused_call_stays_a_step() -> None:

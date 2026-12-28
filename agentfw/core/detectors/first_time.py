@@ -22,7 +22,7 @@ under a new pattern to ``count_held``: a first time as well, though its name sta
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, Self
 
@@ -131,9 +131,11 @@ class FirstTime:
                 self._store.put(key_args(e.agent_id, tool), rec)
             rec.push(used)
 
-    def count_held(self, e: ActionEnvelope, kind: object) -> None:
-        """A call asked about for ``kind`` is held back under a new pattern."""
-        rec = self._counts(e.agent_id, _TOOLS if kind == "tool" else e.tool_id)
-        if rec is not None:
-            rec.n += 1
-            rec.once += 1
+    def count_held(self, e: ActionEnvelope, kinds: Collection[object]) -> None:
+        """A call asked about for ``kinds`` is held back under patterns that are new."""
+        of_tool = len({"argument", "text"}.intersection(kinds))
+        for tool, new in ((_TOOLS, int("tool" in kinds)), (e.tool_id, of_tool)):
+            rec = self._counts(e.agent_id, tool)
+            if new and rec is not None:
+                rec.n += 1
+                rec.once += new

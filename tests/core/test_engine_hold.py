@@ -974,6 +974,7 @@ NOT_TRAJECTORY: Final = frozenset(
         "learn_flagged",
         "hold_cal",
         "hold_from_start",
+        "hold_each_reason",
         "hold_nov_count",
         "hold_cal_est",
     }

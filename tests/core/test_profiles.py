@@ -13,6 +13,7 @@ HOLD_FIXED = {
     "learn_flagged": "hold",
     "cal_fixed": 0.95,
     "hold_from_start": True,
+    "hold_each_reason": True,
     "ask_first_time": True,
     "ask_while_learning": True,
     "seq_prereq_acyclic": True,

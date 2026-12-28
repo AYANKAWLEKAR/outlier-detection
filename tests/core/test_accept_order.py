@@ -64,6 +64,26 @@ def test_one_word_covers_every_check_the_call_failed(ids: bool) -> None:
     assert eng.accept_order(later) == ()  # nothing left to accept
 
 
+@pytest.mark.parametrize("ids", [False, True])
+def test_what_is_only_a_guess_is_not_ended(ids: bool) -> None:
+    """Where the session's record has lost values, nobody knows whether the target was looked up.
+    The word of a person ends what is certain, the missing step, and not the rule for good."""
+    (eng,) = warm(cfg_of(STRICT, ids), ids=ids, n=200)
+    s = Session()
+    s.observe(READ, {"charge": charge(1)} if ids else target(1))
+    s.truncate()
+    e = s.env(WRITE, {"charge": charge(9001)} if ids else target(9001))
+    assert e.index_truncated and parts(eng, e)["flow" if ids else "read"] > 0.9
+    assert eng.accept_order(e) == () and eng.orders_accepted == 0
+    assert eng.score(unread_write(ids=ids)).decision is Decision.BLOCK
+
+    s = Session()
+    s.tr.observe(s.env("gh.search", {}))
+    s.truncate()
+    got = eng.accept_order(s.env(WRITE, {"charge": charge(9001)} if ids else target(9001)))
+    assert "prereq" in {c.check for c in got} <= {"prereq", "trans"}
+
+
 def test_nothing_else_moves() -> None:
     (eng,) = warm(cfg_of(STRICT, True), ids=True, n=200)
     e = straight_write(9001, ids=True)

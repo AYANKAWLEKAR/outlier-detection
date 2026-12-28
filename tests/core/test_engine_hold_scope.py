@@ -21,16 +21,21 @@ from typing import Any, Final
 import numpy as np
 import pytest
 
+from agentfw.core.config import PROFILES, EngineConfig, ProfileName, profile_config
+from agentfw.core.detectors.novelty import NoveltyRecord
+from agentfw.core.engine import Engine
 from agentfw.core.envelope import ActionEnvelope
 from agentfw.core.state import key_mag, key_nov
 from tests.core.hold_world import (
     AGENT,
     CUSTOMERS,
     FLAGGED,
+    FROZEN,
     HUGE,
     MAG_KEY,
     MIN,
     PREREQ_KEY,
+    REASONS,
     REFUND,
     World,
     accept,
@@ -99,8 +104,8 @@ def _burst(w: World, d: int, tag: str, x: dict[str, Any] | None = None) -> Actio
     return None
 
 
-def _rate_world() -> World:
-    w = warm_world()
+def _rate_world(cfg: EngineConfig) -> World:
+    w = warm_world(cfg)
     for d in (2, 3, 4):
         _burst(w, d, f"d{d}-")
     require(w.established(RATE_KEY), "call-rate key not accepted")
@@ -117,8 +122,8 @@ def _rate_x(w: World, x: dict[str, Any]) -> tuple[ActionEnvelope, World, ActionE
     return e, twin, _same_call(twin, e, e.ts_unix_ms + 30 * MIN)
 
 
-def _prereq_world() -> World:
-    w = warm_world()
+def _prereq_world(cfg: EngineConfig) -> World:
+    w = warm_world(cfg)
     accept(w, bare_refund, PREREQ_KEY)
     return w
 
@@ -138,7 +143,7 @@ def _same_call(w: World, e: ActionEnvelope, ts: int) -> ActionEnvelope:
     return w.env(e.tool_id, dict(e.args), e.session_id, ts)
 
 
-KINDS: Final[dict[str, tuple[Callable[[], World], Callable[..., Any], str]]] = {
+KINDS: Final[dict[str, tuple[Callable[[EngineConfig], World], Callable[..., Any], str]]] = {
     "call-rate": (_rate_world, _rate_x, RATE_KEY),
     "call-order": (_prereq_world, _prereq_x, PREREQ_KEY),
 }
@@ -147,23 +152,18 @@ KINDS: Final[dict[str, tuple[Callable[[], World], Callable[..., Any], str]]] = {
 _P3_RED: Final = pytest.mark.xfail(strict=True, raises=AssertionError, reason=P3_XFAIL)
 
 
-@pytest.mark.parametrize(
-    ("k_kind", "variant"),
-    [pytest.param(k, v, marks=_P3_RED, id=f"{k}-{v}") for k in KINDS for v in VARIANTS],
-)
-def test_b5_accepted_key_does_not_accept_another_flagged_hit(k_kind: str, variant: str) -> None:
-    """Enforces: P3 (new requirement, approved 2026-11-26)
-
-    K is an accepted call-rate or call-order key (no target or amount in it). X, on a twin in the
+def _what_an_accepted_key_lets_in(k_kind: str, variant: str, cfg: EngineConfig) -> list[str]:
+    """K is an accepted call-rate or call-order key (no target or amount in it). X, on a twin in the
     same state without K's pattern, is held with top key K2 (not accepted): a never-seen customer,
     a changed non-identifier value, or an amount outside the field's range. Presented with
-    K's pattern (K the top hit), X must still be held and K2's detector must not learn from it.
+    K's pattern (K the top hit), X must still be held and K2's detector must not learn from it:
+    what goes against that, in words.
     """
     build, make_x, k = KINDS[k_kind]
     x_kw, k2_hit, rec_key = VARIANTS[variant]
     if variant == "amount":
         x_kw = {"amount": OUT_OF_RANGE[k_kind]}
-    w = build()
+    w = build(cfg)
     x, twin, x2 = make_x(w, x_kw)
     r2 = twin.eng.score(x2)
     top2 = max(r2.per_detector, key=lambda s: s.score)
@@ -180,7 +180,74 @@ def test_b5_accepted_key_does_not_accept_another_flagged_hit(k_kind: str, varian
         violations.append(f"X was learned under its accepted key ({w.stats()})")
     if _learned_part(w, rec_key) != before:
         violations.append(f"K2's detector learned from X ({rec_key} moved)")
+    return violations
+
+
+@pytest.mark.parametrize(
+    ("k_kind", "variant"),
+    [pytest.param(k, v, marks=_P3_RED, id=f"{k}-{v}") for k in KINDS for v in VARIANTS],
+)
+def test_b5_accepted_key_does_not_accept_another_flagged_hit(k_kind: str, variant: str) -> None:
+    """Enforces: P3 (new requirement, approved 2026-11-26)"""
+    violations = _what_an_accepted_key_lets_in(k_kind, variant, FROZEN)
     assert not violations, "; ".join(violations)
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+@pytest.mark.parametrize("variant", VARIANTS)
+@pytest.mark.parametrize("k_kind", KINDS)
+def test_b5_under_the_profiles(k_kind: str, variant: str, profile: ProfileName) -> None:
+    """Enforces: P3, for the two opt-in profiles (``hold_each_reason``, decision 020)."""
+    violations = _what_an_accepted_key_lets_in(k_kind, variant, profile_config(profile))
+    assert not violations, "; ".join(violations)
+
+
+def _each(cfg: EngineConfig = FROZEN) -> EngineConfig:
+    return cfg.replace(hold_each_reason=True)
+
+
+def _new_customer_out_of_order(w: World, i: int, d: int) -> ActionEnvelope:
+    return w.refund(f"both{i}", day(d), "cus_both00000001", reason=REASONS[1])
+
+
+def test_b5_both_reasons_recurring_are_learned() -> None:
+    """The other side of it: a new way of working that is unusual for two reasons is learned once
+    both have come up in three sessions on three days."""
+    w = warm_world(_each())
+    seen = [w.held(_new_customer_out_of_order(w, i, d)) for i, d in enumerate((2, 3, 4, 5))]
+    assert seen == [True, True, False, False]
+    assert w.stats()["learned_established"] == 2
+
+
+def test_b5_a_reason_that_would_not_be_flagged_alone_is_not_waited_for() -> None:
+    """Under an accepted key a second score below the line for an approval holds nothing back."""
+    w = _prereq_world(_each())
+    x = w.refund("low", day(5), amount=80.0)
+    res = w.eng.score(x)
+    mag = [s.score for s in res.per_detector if s.detector == "magnitude"]
+    line = w.eng.calibrator.threshold(AGENT) - w.cfg.cal_delta
+    require(w.key(x) == PREREQ_KEY and 0.3 < max(mag) < line, f"not that call: {mag}")
+    assert not w.held(x)
+
+
+def test_b5_each_new_reason_is_counted_once_while_held() -> None:
+    """A held first sighting still counts as a new value of its field (``hold_nov_count``), also
+    when it is not the top hit."""
+    w = _prereq_world(_each())
+    nov = w.eng.store.get(key_nov(AGENT, REFUND, "customer_id"))
+    assert isinstance(nov, NoveltyRecord)
+    before = (nov.n_total, nov.n_singletons, w.stats()["nov_counted"])
+    for i in range(2):
+        x = w.refund(f"n{i}", day(5), FRESH)
+        require(w.key(x) == PREREQ_KEY, "the order is not on top")
+        assert w.held(x)
+    assert (nov.n_total, nov.n_singletons, w.stats()["nov_counted"]) == tuple(v + 1 for v in before)
+
+
+def test_b5_it_needs_hold() -> None:
+    assert EngineConfig().hold_each_reason is False
+    with pytest.raises(ValueError, match="hold_each_reason needs learn_flagged='hold'"):
+        Engine(EngineConfig(hold_each_reason=True))
 
 
 def _fresh_lookup(w: World, session: str, ts: int) -> ActionEnvelope:

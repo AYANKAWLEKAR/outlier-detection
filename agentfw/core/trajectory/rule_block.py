@@ -65,8 +65,11 @@ def broken_rule(per: Sequence[DetectorScore], cfg: EngineConfig) -> RuleBlock | 
 
 def teaches_nothing(per: Sequence[DetectorScore], cfg: EngineConfig) -> bool:
     """``strict_rules``: an allowed call with these scores moves no baseline. It breaks a rule, or
-    it is a write that names nothing that was looked up: the look-up rule's break without an id."""
-    return broken_rule(per, cfg) is not None or any(d.evidence.get("asks") == "lookup" for d in per)
+    it is a write that names nothing that was looked up: the look-up rule's break without an id,
+    unless the index is incomplete there too."""
+    return broken_rule(per, cfg) is not None or any(
+        d.evidence.get("asks") == "lookup" and "index_truncated" not in d.evidence for d in per
+    )
 
 
 def without_guess(

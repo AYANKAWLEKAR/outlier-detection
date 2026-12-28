@@ -704,17 +704,25 @@ class SequenceDetector:
         out = [DetectorScore(NAME, None, fired[1], evidence)]
         share, n = self._s_sought(e, types, self._off(e.agent_id))
         if share > 0.0:
-            asks = {"asks": "lookup", "r_sought": share, "n": n}
+            asks: dict[str, object] = {"asks": "lookup", "r_sought": share, "n": n}
+            if e.index_truncated:
+                asks["index_truncated"] = True
             out.append(DetectorScore(NAME, None, min(share, ask_line(self._cfg)), asks))
         return out
 
     def accept(self, e: ActionEnvelope, types: TypeView, line: float) -> tuple[OrderCheck, ...]:
-        """Switch off, for calls like ``e``, each check that scores it at or above ``line``."""
+        """Switch off, for calls like ``e``, each check that scores it at or above ``line``. Not
+        one that only guesses, because the session's index has lost values: whether the agent
+        works in another way now is then as unknown as whether the target was looked up."""
         if self._any_order(e.tool_id):
             return ()  # its order stopped nothing, whatever the line
+        guesses = set[str]()
+        if e.index_truncated:  # id flow asks the index under ``strict_rules`` only
+            guesses = {"read", "flow", _SOUGHT} if self._cfg.strict_rules else {"read"}
         out: list[OrderCheck] = []
         while True:
-            check, s, ev = max(self._parts(e, types), key=lambda p: p[1])
+            parts = (p for p in self._parts(e, types) if p[0] not in guesses)
+            check, s, ev = max(parts, key=lambda p: p[1])
             if s <= 0.0 or s < line:
                 break
             named, depth = _NAMES[check]
@@ -723,7 +731,7 @@ class SequenceDetector:
             assert isinstance(name, str) and isinstance(n, int)
             out.append(self._end(e, check, name, s, n))  # that part is 0 from here on
         s, n = self._s_sought(e, types, self._off(e.agent_id))
-        if s > 0.0 and s >= line:
+        if s > 0.0 and s >= line and _SOUGHT not in guesses:
             out.append(self._end(e, _SOUGHT, _ANY, s, n))
         return tuple(out)
 

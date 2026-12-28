@@ -109,7 +109,8 @@ def test_a2_configuration_table_lists_every_mode_the_code_accepts() -> None:
         others = ", ".join(f'`"{m}"`' for m in accepted if m != default)
         assert OTHER_VALUES[field] == others, field
     hold_fields = {f for f in EngineConfig.__dataclass_fields__ if f.startswith("hold_")}
-    assert hold_fields - {"hold_from_start"} | {"learn_flagged"} == set(OTHER_VALUES)  # that: A5
+    of_a5 = {"hold_from_start", "hold_each_reason"}
+    assert hold_fields - of_a5 | {"learn_flagged"} == set(OTHER_VALUES)
 
 
 def test_the_spec_describes_every_setting_of_the_profiles() -> None:

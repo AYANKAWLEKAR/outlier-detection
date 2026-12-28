@@ -69,6 +69,16 @@ def test_an_id_the_call_was_given_is_not_one_it_returned() -> None:
     assert returned(s) == {A, B}
 
 
+@pytest.mark.parametrize("own", ["4711", 4711, "ACME-WEST"])
+def test_nor_one_it_was_given_in_any_other_form(own: str | int) -> None:
+    """An answer can list ids that the normalizer does not take for ids in an argument."""
+    s = Session()
+    s.tr.observe(s.env(WRITE, {"account": own}, ResponseMeta(ids=(str(own), "4712"))))
+    e = s.env(WRITE, {})
+    assert e.executed is not None
+    assert [x in e.executed.returned for x in (str(own), "4712")] == [False, True]
+
+
 @pytest.mark.parametrize("rm", [None, ResponseMeta(ids=(A,), error=True)])
 def test_a_call_without_a_good_answer_returns_nothing(rm: ResponseMeta | None) -> None:
     s = Session()

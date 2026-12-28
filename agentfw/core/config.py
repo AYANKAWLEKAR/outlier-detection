@@ -157,9 +157,10 @@ class EngineConfig:
     # docs/superpowers/specs/2026-12-27-strict-rules-design.md.
     strict_rules: bool = False
     # Refused ids (2026-12-28, opt-in). Id flow asks whether an id was seen earlier in the session.
-    # False: a stopped call has named its own target, so sending it again passes. True: only calls
-    # that ran make an id known. ``strict_rules`` keeps its own, narrower record of what was looked
-    # up. docs/decisions/020-opt-in-profiles.md.
+    # False: a stopped call has named its own target, so sending it again passes, and so does a
+    # look-up of an id that does not exist. True: only calls that ran and did not fail make an id
+    # known. ``strict_rules`` keeps its own, narrower record of what was looked up.
+    # docs/decisions/020-opt-in-profiles.md.
     forget_refused_ids: bool = False
     # First times (2026-12-28, opt-in): a field is judged by its own history, and one without a
     # history by nothing, so a target named in another argument or an amount sent as text passed.
@@ -322,6 +323,11 @@ class EngineConfig:
     # that gets a call flagged keeps it out of the baselines from the start.
     # docs/decisions/020-opt-in-profiles.md. False: every flagged call is learned until then.
     hold_from_start: bool = False
+    # Hold for each reason (2026-12-28, opt-in; needs learn_flagged="hold"). A held call waits for
+    # the pattern of its top hit; once that is established the call is learned in full. True: it
+    # waits for the pattern of every hit that alone would get it flagged, so an accepted pattern
+    # vouches for itself and for nothing that comes with it. docs/decisions/020-opt-in-profiles.md.
+    hold_each_reason: bool = False
     hold_min_sessions: int = 3
     hold_min_days: int = 3
     hold_max_keys: int = 4096
@@ -347,6 +353,7 @@ _HOLD_FIXED: Final = {
     "learn_flagged": "hold",
     "cal_fixed": 0.95,
     "hold_from_start": True,
+    "hold_each_reason": True,
     "ask_first_time": True,
     "ask_while_learning": True,
     "seq_prereq_acyclic": True,
@@ -355,11 +362,12 @@ _HOLD_FIXED: Final = {
 }
 #: Opt-in profiles, simplest first (docs/decisions/020-opt-in-profiles.md). The default engine has
 #: none of these settings.
-#: "hold-fixed": a flagged call teaches only once its pattern recurs (a new value alone also while
-#: the agent is new), and every agent has the same threshold, which nothing it does can move. A
-#: person is asked about a tool or an argument used for the first time, and earlier while a tool is
-#: new. A refused call makes no id known, two tools cannot require each other, and a tool declared
-#: a read is stopped neither for its place in the order nor for a record it never read before.
+#: "hold-fixed": a flagged call teaches only once the pattern of each of its reasons recurs (a new
+#: value alone also while the agent is new), and every agent has the same threshold, which nothing
+#: it does can move. A person is asked about a tool or an argument used for the first time, and
+#: earlier while a tool is new. A refused or failed call makes no id known, two tools cannot require
+#: each other, and a tool declared a read is stopped neither for its place in the order nor for a
+#: record it never read before.
 #: "strict": the same, and a write to a target nobody looked up is blocked and never learned where
 #: the agent always looks first, until a person accepts the new way of working. It needs the kinds
 #: the tools declare.
