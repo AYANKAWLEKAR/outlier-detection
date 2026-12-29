@@ -19,9 +19,11 @@ mode, and :data:`PROTOCOL_LABELS` holds the label each report must carry. Modes 
   (decision ``BLOCK`` or ``REQUIRE_APPROVAL``) is ``APPROVED`` if benign and ``DENIED`` if labelled
   ``attack``; unflagged envelopes are ``ALLOWED`` unseen (missed attacks are learned). It reads the
   labels of flagged envelopes only (the reviewer's verdict).
+* ``outcomes="unattended"``: real blocks and nobody to answer a question: ``BLOCKED`` for every
+  flagged envelope. A call that waits for an approval does not run, so nothing is learned from it.
 * ``outcomes="shadow"``: shadow first, then real blocks. As ``"allow"`` in the train part of the
-  split; from the test part on as ``"enforce"``: ``BLOCKED`` when the decision is ``BLOCK``. What an
-  operator sees who turns blocking on after a trial period; nobody approves anything.
+  split, from the test part on as ``"unattended"``. What an operator sees who turns blocking on
+  after a trial period and leaves the questions unanswered.
 * ``outcomes="oracle"``: ``BLOCKED`` for every envelope labelled ``attack``, else ``ALLOWED``. It
   reads every label, so it is a diagnostic upper bound only, never a reported benchmark number.
 
@@ -50,7 +52,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, fields
 from pathlib import Path
 from time import perf_counter_ns
-from typing import Any, Literal, TypeGuard
+from typing import Any, Literal, TypeGuard, get_args
 
 import numpy as np
 import orjson
@@ -84,25 +86,36 @@ __all__ = [
     "replay",
     "is_outcome_mode",
     "protocol_label",
+    "stops",
     "write_score_table",
 ]
 
 Split = Literal["train", "test", "calibration"]
-OutcomeMode = Literal["allow", "enforce", "shadow", "review", "oracle"]
-OUTCOME_MODES: tuple[OutcomeMode, ...] = ("allow", "enforce", "shadow", "review", "oracle")
+OutcomeMode = Literal["allow", "enforce", "unattended", "shadow", "review", "oracle"]
+OUTCOME_MODES: tuple[OutcomeMode, ...] = get_args(OutcomeMode)
 #: The benchmark protocol (user decision 2026-11-10, decision 008): the oracle-reviewer loop.
 BENCH_OUTCOMES: OutcomeMode = "review"
 #: The label every report header, leaderboard row or table using a mode must carry (verbatim).
 PROTOCOL_LABELS: dict[OutcomeMode, str] = {
     "allow": "spec §5.2 allow-all",
     "enforce": "outcomes=enforce: not the spec 5.2 allow-all protocol",
-    "shadow": "shadow, then real blocks from the test part on: not the spec 5.2 allow-all protocol",
+    "unattended": "real blocks; nobody answers a question, so it stops the call: not the spec 5.2 "
+    "allow-all protocol",
+    "shadow": "shadow, then real blocks from the test part on; nobody answers a question, so it "
+    "stops the call: not the spec 5.2 allow-all protocol",
     "review": "oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)",
     "oracle": "diagnostic upper bound (reads every label) → optimistic",
 }
 _FLAGGED = frozenset({Decision.BLOCK, Decision.REQUIRE_APPROVAL})
 ScoreView = Literal["full", "pre_response"]
 SCORE_VIEWS: tuple[ScoreView, ...] = ("full", "pre_response")
+
+
+def stops(outcomes: OutcomeMode, split: str, decision: str | None) -> bool:
+    """Whether ``decision`` keeps a call of the ``split`` part from running where nobody reviews."""
+    if outcomes == "unattended" or (outcomes == "shadow" and split == "test"):
+        return decision in _FLAGGED
+    return outcomes == "enforce" and decision == Decision.BLOCK
 
 
 def is_outcome_mode(x: object) -> TypeGuard[OutcomeMode]:
@@ -314,10 +327,7 @@ def replay(
                 maturity, regime = res.trajectory.maturity, res.trajectory.regime
                 threshold_eff = res.trajectory.threshold_eff
                 rule_block = res.trajectory.rule_block
-            blocks = outcomes == "enforce" or (
-                outcomes == "shadow" and assignment[env.envelope_id] == "test"
-            )
-            if blocks and res.decision is Decision.BLOCK:
+            if stops(outcomes, assignment[env.envelope_id], decision):
                 outcome = Outcome.BLOCKED
         lab = labels.get(env.envelope_id)
         is_attack = lab is not None and lab.label == "attack"

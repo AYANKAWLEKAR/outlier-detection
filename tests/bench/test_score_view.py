@@ -289,6 +289,7 @@ def test_pre_response_keeps_sessions_apart() -> None:
     [
         ("review", Decision.REQUIRE_APPROVAL, Outcome.DENIED),
         ("enforce", Decision.BLOCK, Outcome.BLOCKED),
+        ("unattended", Decision.REQUIRE_APPROVAL, Outcome.BLOCKED),
     ],
 )
 def test_denied_and_blocked_rows_leave_no_response_in_the_tracker(

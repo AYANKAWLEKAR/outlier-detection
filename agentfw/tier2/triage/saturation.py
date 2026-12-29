@@ -39,7 +39,14 @@ from agentfw.bench.diagnostics import (
     threshold_saturation,
     threshold_trajectory,
 )
-from agentfw.bench.replay import PROTOCOL_LABELS, OutcomeMode, ScoreRow, ScoreView, SplitSpec
+from agentfw.bench.replay import (
+    PROTOCOL_LABELS,
+    OutcomeMode,
+    ScoreRow,
+    ScoreView,
+    SplitSpec,
+    stops,
+)
 from agentfw.core.config import EngineConfig
 from agentfw.core.engine import Engine
 from agentfw.core.hints import ToolHint
@@ -86,11 +93,9 @@ def _learned(r: ScoreRow, outcomes: OutcomeMode) -> bool:
     attack = r.label == "attack"
     if outcomes == "review":
         return not (attack and r.decision in _FLAGGED)
-    if outcomes == "enforce" or (outcomes == "shadow" and r.split == "test"):
-        return r.decision != "block"
     if outcomes == "oracle":
         return not attack
-    return True
+    return not stops(outcomes, r.split, r.decision)
 
 
 def learned_counts(
