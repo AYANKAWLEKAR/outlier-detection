@@ -376,7 +376,7 @@ def test_ids_and_number_in_place_of_a_result(tmp_path: Path) -> None:
 def test_a_list_is_an_mcp_answer_only_if_each_of_its_texts_is_one_of_it(tmp_path: Path) -> None:
     record = {"type": "text", "text": "bye", "id": charge(1)}
     assert answer(tmp_path, result=[{"type": "text", "text": "hello"}, record]).ids == (charge(1),)
-    assert answer(tmp_path, result=[{"type": "text"}]).ids == ()
+    assert answer(tmp_path, result=[{"type": "text"}]) == ResponseMeta(item_count=1)
 
 
 @pytest.mark.parametrize("ids", [[True], [charge(1), False], [None], [1.5], [{"id": 1}]])
@@ -444,6 +444,7 @@ def test_what_a_refused_call_returned_counts_nowhere(tmp_path: Path) -> None:
         ({"content": ROWS, "totalElements": 2}, True),  # no MCP answer, but a page of records
         ({"content": [{"type": "text", "text": "hello", "id": charge(1)}]}, True),
         ({"content": [{"type": {"name": "order"}}, {"type": ["order"]}]}, True),
+        ({"content": [{"type": "image", "name": "a.png"}, {"type": "folder", "name": "b"}]}, True),
         ({"case": {"id": 17, "notes": ROWS}}, False),
         ({"data": ROWS, "charges": ROWS}, False),
         ({"totalSize": 2, "charges": ROWS}, False),

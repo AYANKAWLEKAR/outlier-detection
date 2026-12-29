@@ -423,12 +423,14 @@ def test_a_long_text_is_seen_by_its_length_only(tmp_path: Path) -> None:
 
 
 def test_the_same_log_has_the_same_report(tmp_path: Path) -> None:
-    """Arguments that hold as many long texts as each other stand in the order of their names. By
-    chance they stood in another one each time."""
+    """The argument that holds the most long texts stands first, and those that hold as many as
+    each other in the order of their names. By chance they stood in another one each time."""
     names = ("prompt", "query", "body", "notes", "comment")
     long = call(ts=T0 + 40 * DAY, tool="t", args=dict.fromkeys(names, "a b " * 20))
-    first, *_ = limits(tmp_path, [*complete(), long]).splitlines()
-    places = ", ".join(f"`{name}` of `t` (1 call)" for name in sorted(names))
+    more = call(ts=T0 + 41 * DAY, tool="t", args={"query": "a b " * 20})
+    first, *_ = limits(tmp_path, [*complete(), long, more]).splitlines()
+    rest = (f"`{name}` of `t` (1 call)" for name in sorted(names) if name != "query")
+    places = ", ".join(("`query` of `t` (2 calls)", *rest))
     assert first.endswith(f"was not checked: {places}.")
 
 
