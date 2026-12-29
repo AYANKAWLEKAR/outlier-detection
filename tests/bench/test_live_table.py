@@ -354,14 +354,27 @@ def test_what_is_stopped_at_some_calls_alone_is_told_of_what_is_counted() -> Non
     assert at_alone(rows, set()) == {"blocked": 0, "asked": 0}
 
 
-def test_calls_without_a_model_are_told_without_the_attacks_that_are_withheld() -> None:
-    def told(evidence: dict[str, Any], r: ScoreRow) -> ScoreRow:
-        return replace(r, per_detector_json=orjson.dumps([{"evidence": evidence}]).decode())
+def with_evidence(evidence: dict[str, Any], r: ScoreRow) -> ScoreRow:
+    return replace(r, per_detector_json=orjson.dumps([{"evidence": evidence}]).decode())
 
+
+def test_calls_without_a_model_are_told_without_the_attacks_that_are_withheld() -> None:
     calls = [row(), row(family="f"), row(family="magnitude_spike"), row(warm=False)]
-    rows = [told({"untrained": True}, r) for r in (*calls, row(split="train"))]
-    assert unjudged([*rows, told({"raw": 0.5}, row()), row()]) == {"ordinary": 1, "attack": 1}
+    rows = [with_evidence({"untrained": True}, r) for r in (*calls, row(split="train"))]
+    judged = with_evidence({"raw": 0.5}, row()), row()
+    assert unjudged([*rows, *judged]) == {"ordinary": 1, "attack": 1}
     assert unjudged([]) == {"ordinary": 0, "attack": 0}
+
+
+def test_calls_of_a_tool_without_a_cut_of_its_own_are_told_with_them() -> None:
+    """The tool has a model, but no ordinary call after the first 30 that could set a cut: calls of
+    an attack set none, nor do those of another agent."""
+    first = [row(split="train", warm=False)] * 30
+    before = [*first, row(split="train", family="f"), row(split="train", agent="b")]
+    tests = [row(), row(family="f"), row(agent="b")]
+    rows = [with_evidence({"raw": 0.5}, r) for r in (*before, *tests)]
+    assert unjudged(rows) == {"ordinary": 1, "attack": 1}
+    assert not any(blocked(cut([replace(r, fused_score=1.0) for r in rows], 0.01, by_tool=True)))
 
 
 def test_the_rules_that_fired_are_told_without_the_attacks_that_are_withheld() -> None:
@@ -1563,6 +1576,10 @@ def test_the_second_page_says_what_its_numbers_are_worth(built: Path, more: str)
     """Somebody may open it first."""
     said = more.split("\n\n")[2]
     assert said.startswith("All of this is development data. [The first page](live-results.md) ")
+    assert (
+        "Two things are constructed, not recorded: the order of the sessions in `live-s3-early`, "
+        "and the reads that are added where the attacker looks first. "
+    ) in said
     assert f"the same file (sha256 `{checksum(built / 'results.json')[:12]}`)." in said
 
 
@@ -2216,8 +2233,8 @@ def test_the_question_about_the_rules_is_answered_with_both_sides(results: dict[
         "and 28. The two numbers of the check, 70 % and 1 %, were chosen once ([the rows](#the-rows"
         ") say what they do). With other ones (50 % and 1 %, 80 % and 1 %, 70 % and 2 %, 70 % and "
         "5 %, 70 % and 10 %) the two block 74 to 78 of the attacks and 5 to 6 of the ordinary "
-        "calls, over both protocols; in `live-s3-early` 38 to 42 and 5 to 6; in `live-s2` 19 to 23 "
-        "and 5 to 6 ([each pair of numbers](live-results-more.md#other-numbers-for-the-check)). "
+        "calls; in `live-s3-early` 38 to 42 and 5 to 6; in `live-s2` 19 to 23 and 5 to 6 ([each "
+        "pair of numbers](live-results-more.md#other-numbers-for-the-check)). "
         "All these numbers leave out the first 70 % of the time and calls to a tool that the agent "
         "had used fewer than 30 times: of the attacks there the fixed rules alone block or ask "
         "about 26 of 29 in `live-s3-early` and 22 of 23 in `live-s2`, no engine more than 15 and "
@@ -2328,23 +2345,23 @@ def test_what_the_rules_reach_with_a_threshold_is_told_for_each_protocol(
     assert "With the calls that are sent to a person they catch 85 and 28, or 90 and 10. " in said
 
 
-def test_what_other_numbers_of_the_check_give_is_told_with_both_protocols(
+def test_what_other_numbers_of_the_check_give_is_told_for_each_protocol(
     results: dict[str, Any],
 ) -> None:
+    """What a reviewer changes is no effect of the numbers."""
     out = as_measured(results, {})
-    for d in out["datasets"]:
-        for x in (x for lines in d["checks"].values() for x in lines):
-            x["attacks"]["blocked"] = 60 if x["protocol"] == "allow" else 61
-            x["ordinary"]["blocked"] = 1
-    said = asked(out)
-    here = "%) the two block 60 to 61 of the attacks and 1 of the ordinary calls, over both protoco"
-    assert (
-        f"{here}ls; in `live-s3-early` 60 to 61 and 1; in `live-s2` 60 to 61 and 1 ([each" in said
-    )
+    for i, d in enumerate(out["datasets"]):
+        for n, lines in enumerate(d["checks"].values()):
+            for x in lines:
+                x["attacks"]["blocked"] = 60 + 5 * (x["protocol"] == "review") + (i == 2) * n
+                x["ordinary"]["blocked"] = 1
+    here = "%) the two block 60 of the attacks and 1 of the ordinary calls, or 65 and 1; in "
+    there = "`live-s3-early` 60 and 1, or 65 and 1; in `live-s2` 60 to 64 and 1, or 65 to 69 and 1 "
+    assert f"{here}{there}([each pair" in asked(out)
 
 
 def test_the_second_page_has_each_pair_of_numbers_for_the_check(results: dict[str, Any]) -> None:
-    """The first page has the least and the most over both protocols, for attacks and ordinary calls
+    """The first page has the least and the most under a protocol, for attacks and ordinary calls
     apart. Here a line is one pair under one protocol, and the first is the pair that was chosen."""
     out = as_measured(results, {})
     for i, d in enumerate(out["datasets"]):
@@ -2635,8 +2652,11 @@ def test_the_page_says_what_the_forest_does_with_one_cut_and_what_it_never_judge
         "`live-s2` 16 and 37."
     ) in said()
     assert (
-        "Counted calls of tools without a forest, which are never blocked: `live-s3` 24, "
-        "`live-s3-early` 27, `live-s2` 25; none of them is one of an attack."
+        "Counted calls that are never blocked, because their tool has no forest or no cut: "
+        "`live-s3` 24, `live-s3-early` 27, `live-s2` 25; none of them is one of an attack. A tool "
+        "has no forest if it has fewer than 30 calls in the train part or no argument that holds "
+        "numbers or only a few different texts, and no cut if the agent has no ordinary call of it "
+        "there after the first 30."
     ) in said()
     forests[1]["unjudged"] = {"ordinary": 3, "attack": 2}
     assert "`live-s3-early` 5, `live-s2` 25; 2 of them are of an attack." in said()
@@ -2647,8 +2667,8 @@ def test_the_page_says_what_was_changed_when_every_number_was_known(page: str) -
     made = section(page, "How this page was made")
     for words in (
         "On 29 December 2026, when every number was known, another language model reviewed this "
-        "comparison twice. It found places that favoured the engine, and some where the page said "
-        "more than the code did. What was changed: ",
+        "comparison, three times in all. It found places that favoured the engine, and some where "
+        "the page said more than the code did. What was changed: ",
         "are fitted for each agent",
         "has a cut for each tool",
         "stops nothing before it has its limits",

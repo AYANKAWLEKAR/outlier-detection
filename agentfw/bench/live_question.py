@@ -7,7 +7,7 @@ page's JSON (:mod:`agentfw.bench.live_table`), and so is what the comparison doe
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 
 from agentfw.bench.live_compare import (
     COUNTED,
@@ -153,19 +153,26 @@ def _than(words: Sequence[str], name: str = "") -> str:
 def _other_checks(r: Line) -> str:
     """What the rules and the threshold block when its check has other numbers."""
     s = r["settings"]
-    found = {}
-    for d in r["datasets"]:
-        lines = [x for own in d["checks"].values() for x in own]
-        blocked = zip(*(caught(x, _BLOCKED) for x in lines), strict=True)
-        found[d["name"]] = [_from_to(numbers) for numbers in blocked]
-    (_, (attacks, calls)), *others = found.items()
-    elsewhere = "".join(f"; in `{name}` {' and '.join(two)}" for name, two in others)
+    first, *others = r["datasets"]
+    here = _with_others(first["checks"], "{} of the attacks and {} of the ordinary calls")
+    elsewhere = "".join(f"; in `{d['name']}` {_with_others(d['checks'])}" for d in others)
     return (
         f"The two numbers of the check, {s['check']}, were chosen once ([the rows](#the-rows) say "
-        f"what they do). With other ones ({', '.join(s['checks'])}) the two block {attacks} of the "
-        f"attacks and {calls} of the ordinary calls, over both protocols{elsewhere} "
-        "([each pair of numbers](live-results-more.md#other-numbers-for-the-check))."
+        f"what they do). With other ones ({', '.join(s['checks'])}) the two block {here}{elsewhere}"
+        " ([each pair of numbers](live-results-more.md#other-numbers-for-the-check))."
     )
+
+
+def _with_others(checks: Mapping[str, Sequence[Line]], words: str = "{} and {}") -> str:
+    """The least and the most over all pairs of numbers, of attacks and of ordinary calls that are
+    blocked. For each protocol, once if it is the same."""
+    found = []
+    for mode in ("allow", "review"):
+        lines = (x for own in checks.values() for x in own if x["protocol"] == mode)
+        blocked = zip(*(caught(x, _BLOCKED) for x in lines), strict=True)
+        found.append(tuple(map(_from_to, blocked)))
+    first, *other = dict.fromkeys(found)
+    return ", or ".join([words.format(*first), *map(" and ".join, other)])
 
 
 def _from_to(numbers: Sequence[float]) -> str:

@@ -74,6 +74,15 @@ def test_a_moved_session_about_an_old_issue_keeps_its_number() -> None:
     assert renumbered(raws, {"moved"}) == raws
 
 
+def test_a_moved_session_keeps_its_old_number_beside_a_new_one() -> None:
+    """A new issue can be the duplicate of an old one. A number between the two ends at 1 at the
+    lowest: no repository counts from below that."""
+    moved = [issue(1384, duplicate_of=12), issue(499), issue(700)]
+    out = renumbered(calls(("s1", [issue(499)]), ("moved", moved)), {"moved"})
+    lowered = [issue(499, duplicate_of=12), issue(499), issue(1)]
+    assert [r.args for r in out] == [issue(499), *lowered]
+
+
 def test_without_any_other_number_nothing_is_changed() -> None:
     raws = calls(("moved", [issue(1384)]), ("s1", [{"path": "a"}]))
     assert renumbered(raws, {"moved"}) == raws == renumbered(raws, set())

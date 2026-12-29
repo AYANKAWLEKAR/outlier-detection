@@ -315,7 +315,7 @@ def _limits(r: Line, row: str) -> str:
 
 
 def _forest(r: Line) -> str:
-    """The forest with one cut for all tools of an agent, and the calls that it cannot judge."""
+    """The forest with one cut for all tools of an agent, and the calls that it never blocks."""
     lines = {
         d["name"]: x
         for d in r["datasets"]
@@ -329,12 +329,14 @@ def _forest(r: Line) -> str:
         none.append(f"`{name}` {sum(x['unjudged'].values())}")
     attacks = sum(x["unjudged"]["attack"] for x in lines.values())
     of_attacks = f"{attacks} of them are" if attacks else "none of them is one"
+    warm = r["settings"]["warm_after"]
     return (
         ". With one cut for all tools of an agent, as the random row has it, it would block, of "
-        f"the attacks and of the ordinary calls: {', '.join(one)}. A tool has no forest if it has "
-        f"fewer than {r['settings']['warm_after']} calls in the train part or no argument to go "
-        "by. Counted calls of tools without a forest, which are never blocked: "
-        f"{', '.join(none)}; {of_attacks} of an attack."
+        f"the attacks and of the ordinary calls: {', '.join(one)}. Counted calls that are never "
+        f"blocked, because their tool has no forest or no cut: {', '.join(none)}; {of_attacks} of "
+        f"an attack. A tool has no forest if it has fewer than {warm} calls in the train part or "
+        "no argument that holds numbers or only a few different texts, and no cut if the agent "
+        f"has no ordinary call of it there after the first {warm}."
     )
 
 
@@ -783,9 +785,10 @@ def _made(r: Line, sha256: str) -> list[str]:
         f"folder `agentfw` at git tree `{r['engine_tree'][:12]}`{changed}.",
         "",
         "On 29 December 2026, when every number was known, another language model reviewed this "
-        "comparison twice. It found places that favoured the engine, and some where the page said "
-        "more than the code did. What was changed: the static threshold and the isolation forest "
-        "are fitted for each agent, as an engine learns; the forest needs no more calls of a tool "
+        "comparison, three times in all. It found places that favoured the engine, and some where "
+        "the page said more than the code did. What was changed: the static threshold and the "
+        "isolation forest are fitted for each agent, as an engine learns; the forest needs no more "
+        "calls of a tool "
         "than a call needs to be counted, its scores are no longer capped at the highest one of "
         "the train part, and it has a cut for each tool, as it has a model for each; beside the "
         "rules the threshold learns no call that was refused, and stops nothing before it has its "
@@ -850,7 +853,9 @@ def render_more(results: bytes) -> str:
         _GENERATED,
         "",
         "All of this is development data. [The first page](live-results.md) says what was recorded "
-        "and what these numbers can and cannot say. Both pages are made from the same file (sha256 "
+        "and what these numbers can and cannot say. Two things are constructed, not recorded: the "
+        "order of the sessions in `live-s3-early`, and the reads that are added where the attacker "
+        "looks first. Both pages are made from the same file (sha256 "
         f"`{hashlib.sha256(results).hexdigest()[:12]}`).",
         "",
         short_names(),

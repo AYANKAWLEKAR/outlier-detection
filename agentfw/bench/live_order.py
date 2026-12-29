@@ -37,9 +37,10 @@ def moved_sessions(
 
 
 def renumbered(raws: Sequence[RawCall], moved: Collection[str]) -> list[RawCall]:
-    """``raws``, in the order of time, with all numbers of a session in ``moved`` lowered alike, so
-    that its highest is the highest that any other session had before. Where none had one yet, it
-    is the first that another session has. A session whose highest is no higher stays as it is."""
+    """``raws``, in the order of time. The numbers of a session in ``moved`` that are above the
+    highest that any other session had before are lowered alike, so that its highest is that one,
+    and none falls below 1. Where no other session had one yet, the first that one has counts. A
+    number that is no higher stays as it is: its issue existed by then."""
     highest: dict[str, int] = {}  # of the moved sessions
     others: list[int] = []
     for r in raws:
@@ -51,14 +52,15 @@ def renumbered(raws: Sequence[RawCall], moved: Collection[str]) -> list[RawCall]
     if not others:
         return list(raws)
     before = others[0]
-    shift: dict[str, int] = {}
+    lowered: dict[str, tuple[int, int]] = {}  # the numbers above this, by how much
     out = []
     for r in raws:
         if numbers := _numbers(r):
             if r.session_id in moved:
-                by = shift.setdefault(r.session_id, min(0, before - highest[r.session_id]))
-                shifted = {k: n + by for k, n in numbers.items()}
-                r = r.model_copy(update={"args": {**r.args, **shifted}})
+                new = before, highest[r.session_id] - before
+                above, by = lowered.setdefault(r.session_id, new)
+                fitting = {k: max(1, n - by) for k, n in numbers.items() if n > above}
+                r = r.model_copy(update={"args": {**r.args, **fitting}})
             else:
                 before = max(*numbers.values(), before)
         out.append(r)

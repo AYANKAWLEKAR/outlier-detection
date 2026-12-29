@@ -53,7 +53,7 @@ Added last, on 2026-12-29, when every other number was known:
 * The attacks whose every write the service refused (``refused``).
 * The engines when no tool says what it does, or each one that it only reads (:data:`DECLARED`).
 
-Changed on the same day, after two reviews by another model had found places where the comparison
+Changed on the same day, after three reviews by another model had found places where the comparison
 favoured the engine, or where it was not what the page said. Every number was known then. Each
 change was made for the reason given here, and not for what it does to a number: they moved both
 ways.
@@ -65,8 +65,8 @@ ways.
   score there is, and nothing was above a cut that ended up there.
 * It has a model for each tool, so it has a cut for each. Scores of two models do not say which of
   two calls is the more unusual one. The numbers with one cut for all tools of an agent are kept
-  beside the others (``one_cut``), and so are those of the calls it has no model for
-  (:func:`unjudged`).
+  beside the others (``one_cut``), and so is how many calls it never blocks, for want of a model
+  or of a call that sets the cut (:func:`unjudged`).
 * With the reviewer the threshold beside the rules is not fitted on the attack calls of the train
   part that a rule stops (:func:`_refused`). An engine never learned a refused call. In the train
   part itself the threshold stops nothing (``together``).
