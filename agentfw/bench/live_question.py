@@ -163,7 +163,8 @@ def _other_checks(r: Line) -> str:
     return (
         f"The two numbers of the check, {s['check']}, were chosen once ([the rows](#the-rows) say "
         f"what they do). With other ones ({', '.join(s['checks'])}) the two block {attacks} of the "
-        f"attacks and {calls} of the ordinary calls{elsewhere}."
+        f"attacks and {calls} of the ordinary calls, over both protocols{elsewhere} "
+        "([each pair of numbers](live-results-more.md#other-numbers-for-the-check))."
     )
 
 
@@ -195,8 +196,8 @@ def _left_out(r: Line) -> list[str]:
     return [
         f"All these numbers leave out the first {100 * s['train_share']:g} % of the time and calls "
         f"to a tool that the agent had used fewer than {s['warm_after']} times: of the attacks "
-        f"there the rules block or ask about {conjoin(ours)}, no engine more than {conjoin(most)} "
-        "([more](#what-is-in-no-number))."
+        f"there the fixed rules alone block or ask about {conjoin(ours)}, no engine more than "
+        f"{conjoin(most)} ([more](#what-is-in-no-number))."
     ]
 
 
@@ -210,7 +211,7 @@ def _changed_late(r: Line) -> str:
         without, with_it = (
             _or(count(caught(x, _ASKED_TOO)[1]) for x in rows[row]) for rows in (then, now)
         )
-        now_it_is = "as now" if without == with_it else f"not {with_it}"
+        now_it_is = _instead(without, with_it)
         numbers = f"{without} ordinary call{'' if without == '1' else 's'}, {now_it_is}"
         calls.setdefault(numbers, []).append(named(row))
     each = [
@@ -218,17 +219,21 @@ def _changed_late(r: Line) -> str:
         for numbers, rows in calls.items()
     ]
     same = _attacks(before) == _attacks(r)
+    alone, both = ([_reached(x, profiles, row) for x in (before, r)] for row in (_RULES, _PAIR))
     return (
         "The engine was changed again when the results of the rules were known. Almost all that "
         "this did to the numbers here comes from one setting that its profiles got, "
         f"`{r['settings']['late']}`. Without it the counts of attacks are "
         f"{'' if same else 'not '}the same in every table that has the rules, "
         f"{', '.join(each)}, and the list below would have "
-        f"{some(_reached(before, profiles, _RULES), 'place')} where the rules alone do at least "
-        f"as well as one of them, not {_reached(r, profiles, _RULES)}, and "
-        f"{_reached(before, profiles, _PAIR)} where the rules with the checked threshold do, not "
-        f"{_reached(r, profiles, _PAIR)}.{_blocked_late(before, r, profiles)}"
+        f"{some(alone[0], 'place')} where the rules alone do at least as well as one of them, "
+        f"{_instead(*alone)}, and {both[0]} where the rules with the checked threshold do, "
+        f"{_instead(*both)}.{_blocked_late(before, r, profiles)}"
     )
+
+
+def _instead(then: object, now: object) -> str:
+    return "as now" if then == now else f"not {now}"
 
 
 def _blocked_late(before: Line, r: Line, profiles: Iterable[str]) -> str:

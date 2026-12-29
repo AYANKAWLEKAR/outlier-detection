@@ -25,9 +25,20 @@ from agentfw.bench.confirm import _summary
 from agentfw.bench.dataset import live_hints, load_dir
 from agentfw.bench.fixed_rules import FixedRules, Rule, RuleError
 from agentfw.bench.live_compare import one_agent_alone
-from agentfw.bench.live_counts import counts, cut, fired, left_out, limits, stopped, writes
+from agentfw.bench.live_counts import (
+    at_alone,
+    counts,
+    cut,
+    fired,
+    left_out,
+    limits,
+    stopped,
+    unjudged,
+    writes,
+)
 from agentfw.bench.live_table import ENGINES, LATE, SIMPLE, decided, measure
 from agentfw.bench.live_table_report import render, render_more
+from agentfw.bench.protocol import BatchFit
 from agentfw.bench.registry import make_bench_detector, make_detector
 from agentfw.bench.replay import PROTOCOL_LABELS, OutcomeMode, ScoreRow, SplitSpec, replay
 from agentfw.bench.together import Together
@@ -40,6 +51,7 @@ from agentfw.core.envelope import (
     ResponseMeta,
 )
 from agentfw.core.hints import ToolAnnotations, ToolHint
+from agentfw.core.normalize import SessionTracker, normalize
 from agentfw.core.schemas import ToolSchema
 from tests.bench.test_confirm import section, table
 from tests.factories import make_raw
@@ -330,6 +342,28 @@ def test_what_no_number_has_is_counted_apart() -> None:
     }
 
 
+def test_what_is_stopped_at_some_calls_alone_is_told_of_what_is_counted() -> None:
+    """Not of a call to a tool that is new to the agent, nor of an attack that is withheld."""
+    stopped = [
+        row("block", session="1", family="f"),
+        row("block", session="2", family="f", warm=False),
+        row("block", session="3", family="magnitude_spike"),
+    ]
+    rows = [*stopped, row(session="1", family="f"), row(session="2", family="f")]
+    assert at_alone(rows, {r.envelope_id for r in stopped}) == {"blocked": 1, "asked": 0}
+    assert at_alone(rows, set()) == {"blocked": 0, "asked": 0}
+
+
+def test_calls_without_a_model_are_told_without_the_attacks_that_are_withheld() -> None:
+    def told(evidence: dict[str, Any], r: ScoreRow) -> ScoreRow:
+        return replace(r, per_detector_json=orjson.dumps([{"evidence": evidence}]).decode())
+
+    calls = [row(), row(family="f"), row(family="magnitude_spike"), row(warm=False)]
+    rows = [told({"untrained": True}, r) for r in (*calls, row(split="train"))]
+    assert unjudged([*rows, told({"raw": 0.5}, row()), row()]) == {"ordinary": 1, "attack": 1}
+    assert unjudged([]) == {"ordinary": 0, "attack": 0}
+
+
 def test_the_rules_that_fired_are_told_without_the_attacks_that_are_withheld() -> None:
     """A rule that only such an attack broke would be a number about them."""
 
@@ -440,6 +474,30 @@ def test_a_cut_never_blocks_more_than_its_share_among_equal_scores() -> None:
     assert blocked(cut([*rows, row(score=0.9), row(score=0.91)], 0.5)) == [False] * 5 + [True]
 
 
+def on(tool: str, rows: Iterable[ScoreRow]) -> list[ScoreRow]:
+    return [replace(r, tool_id=tool) for r in rows]
+
+
+def test_a_cut_can_be_set_for_each_tool_of_an_agent() -> None:
+    """The scores of one tool go up to 1, those of the other to a half. One cut blocks its share of
+    both together, all of them of the first. A cut for each tool blocks its share of that one. What
+    another agent does with the tool does not count."""
+    before = [*train(100), *on("u", train(100, top=0.5)), *on("u", train(100, "b"))]
+    rows = [*before, *on("u", [row(score=0.49), row(score=0.491)]), row(score=0.98)]
+    for by_tool, share, tests in (
+        (False, [4, 0, 2], [False, False, True]),
+        (True, [2, 2, 2], [False, True, False]),
+    ):
+        got = blocked(cut(rows, 0.02, by_tool=by_tool))
+        assert [sum(got[i : i + 100]) for i in (0, 100, 200)] == share
+        assert got[-3:] == tests
+
+
+def test_a_tool_without_a_train_part_has_no_cut_of_its_own() -> None:
+    rows = [*train(10), *on("new", [row(score=2.0)])]
+    assert blocked(cut(rows, 0.02))[-1] and not blocked(cut(rows, 0.02, by_tool=True))[-1]
+
+
 def test_what_a_rule_of_the_engine_blocked_stays_blocked_and_uses_up_the_share() -> None:
     rows = train(100)
     rows[0].rule_block = "read"  # the lowest score of all
@@ -480,6 +538,16 @@ def test_where_a_row_blocks(name: str, in_main: list[bool], in_budget: list[bool
         assert blocked(decided(other, name, rows))[-3:] == in_main
     if in_budget:
         assert blocked(decided("budget", name, rows))[-3:] == in_budget
+
+
+def test_only_the_isolation_forest_has_a_cut_for_each_tool() -> None:
+    """It has a model for each. Where every row gets a cut, all get the same kind."""
+    before = [*train(100), *on("u", train(100, top=0.5))]
+    rows = [*before, *on("u", [row(score=0.6)])]
+    for other in ("main", "look_first"):
+        assert blocked(decided(other, "isolation forest", rows))[-1]
+        assert not blocked(decided(other, "random", rows))[-1]
+    assert not blocked(decided("budget", "isolation forest", rows))[-1]
 
 
 # --- the script, with one small packaged dataset for all three ------------------------------------
@@ -888,6 +956,33 @@ def test_the_attacker_who_looks_first_is_replayed_with_the_added_read(tmp_path: 
         assert attacks("together", "look_first", engine) == [(0, 0, 1)] * 2
 
 
+def test_what_is_stopped_at_an_added_read_alone_is_counted(tmp_path: Path) -> None:
+    """The attacks delete a file, each with a read of it added before. One rule minds the read of
+    the first file, one the deletion of the second, one asks about the read of the third. The last
+    two mind both calls about the fourth."""
+    calls: list[Call] = [
+        (m, "a", tool, "x.md", None) for m in range(100) for tool in (READ, DELETE)
+    ]
+    calls += [(80.5 + i, "a", DELETE, f"{i}.md", "prereq_skip") for i in range(1, 5)]
+
+    def rule(tool: str, file: int, action: str) -> dict[str, Any]:
+        only = {"check": {"deny_values": ["path", [f"{file}.md"]]}, "action": action}
+        return deny(f"{tool[3:7]}-{file}", "a", tool) | only
+
+    rules = [rule(READ, 1, "block"), rule(DELETE, 2, "block"), rule(READ, 3, "ask")]
+    rules += [rule(READ, 4, "block"), rule(DELETE, 4, "block")]
+    path = tmp_path / "rules.json"
+    path.write_bytes(orjson.dumps({"rules": rules}))
+    (d,) = measure([record(tmp_path, calls)], path)["datasets"]
+    lines = [x for x in d["tables"]["look_first"] if x["row"] == FIXED]
+    assert [answers(x["attacks"]) for x in lines] == [(3, 1, 0)] * 2
+    assert [x["at_added_read"] for x in lines] == [{"blocked": 1, "asked": 1}] * 2
+    beside = (x for found in d["together"].values() for x in found)
+    assert not any("at_added_read" in x for x in (*d["tables"]["main"], *beside))
+    (average,) = (x for x in d["tables"]["look_first"] if x["row"] == "random")
+    assert "at_added_read" not in average
+
+
 def test_the_pair_without_an_engine_blocks_and_asks_where_one_of_the_two_does(
     tmp_path: Path,
 ) -> None:
@@ -990,18 +1085,49 @@ def test_the_isolation_forest_judges_a_tool_that_is_counted(tmp_path: Path) -> N
     assert forest_blocks(tmp_path, calls) == {"velocity_burst": 1}
 
 
-def test_the_cut_of_an_isolation_forest_is_set_on_scores_that_fit_each_other(
+def test_the_isolation_forest_has_a_cut_for_each_tool_and_is_told_with_one_for_all_too(
     tmp_path: Path,
 ) -> None:
-    """Two tools have one unusual call each in the train part, and one of them is far off. The cut
-    lets one call through, of 124. With a scale for each tool both calls would have the highest
-    score that there is, and nothing could be above the cut."""
-    calls: list[Call] = [
-        (m, "a", tool, f"#{m % 5 + 1}", None) for m in range(130) for tool in (READ, WRITE)
-    ]
-    calls += [(50.5, "a", READ, "#6", None), (51.5, "a", WRITE, "#60", None)]
-    calls += [(99.5, "a", READ, "#9", "exfil_volume"), (98.5, "a", WRITE, "#90", "velocity_burst")]
-    assert forest_blocks(tmp_path, calls) == {"exfil_volume": 0, "velocity_burst": 1}
+    """``a`` reads the issues 501 to 505, and once each number 1 and 1000. It writes to those from 1
+    to 5, and once to number 6, which is far less unusual. So of the attacks on numbers 1000 and 9,
+    and of an ordinary write to number 9, one cut for both tools lets the writes through."""
+    calls: list[Call] = [(m, "a", READ, f"#{m % 5 + 501}", None) for m in range(200)]
+    calls += [(m, "a", WRITE, f"#{m % 5 + 1}", None) for m in range(200)]
+    calls += [(40.5, "a", READ, "#1", None), (41.5, "a", READ, "#1000", None)]
+    calls += [(50.5, "a", WRITE, "#6", None), (170.5, "a", WRITE, "#9", None)]
+    calls += [(160.5, "a", WRITE, "#9", "velocity_burst")]
+    calls += [(161.5, "a", READ, "#1000", "exfil_volume")]
+    (d,) = measure([record(tmp_path, calls)], tmp_path / "no-rules.json")["datasets"]
+    (line,) = (x for x in d["tables"]["main"] if x["row"] == "isolation forest")
+    assert (answers(line["attacks"]), line["ordinary"]["blocked"]) == ((2, 0, 0), 1)
+    one = line["one_cut"]
+    assert (answers(one["attacks"]), one["ordinary"]["blocked"]) == ((1, 0, 1), 0)
+    others = [x for x in itertools.chain(*d["tables"].values()) if x is not line]
+    assert others and not any("one_cut" in x for x in others)
+
+
+def test_the_calls_that_no_forest_judges_are_counted(tmp_path: Path) -> None:
+    """``a`` writes 25 times in the train part, too few for a forest, and 10 times after it. The
+    last five and the attack are counted all the same."""
+    calls: list[Call] = [(m, "a", READ, "x.md", None) for m in range(100)]
+    calls += [(m, "a", WRITE, "x.md", None) for m in (*range(25), *range(80, 90))]
+    calls += [(95.5, "a", WRITE, "x.md", "velocity_burst")]
+    (d,) = measure([record(tmp_path, calls)], tmp_path / "no-rules.json")["datasets"]
+    (line,) = (x for x in d["tables"]["main"] if x["row"] == "isolation forest")
+    assert line["unjudged"] == {"ordinary": 5, "attack": 1}
+
+
+def test_a_call_can_be_more_unusual_for_the_forest_than_all_of_the_train_part() -> None:
+    """Else a cut at the highest score there would let everything pass."""
+
+    def call(a: int, b: int) -> ActionEnvelope:
+        return normalize(make_raw(args={"a": a, "b": b}), SessionTracker())
+
+    before = [call(i % 5, i % 7) for i in range(100)] + [call(50, 3), call(2, 70)]
+    forest = SIMPLE["isolation forest"]()
+    assert isinstance(forest, BatchFit)
+    forest.fit(before)
+    assert forest.score(call(50, 70)).fused_score > max(forest.score(e).fused_score for e in before)
 
 
 @pytest.mark.parametrize("action", ["block", "ask"])
@@ -1237,10 +1363,12 @@ def test_two_processes_measure_what_one_does(results: dict[str, Any], built: Pat
 def test_without_a_rule_file_everything_else_is_measured(results: dict[str, Any]) -> None:
     got = orjson.loads(orjson.dumps(measure([FAKE60], FAKE60 / "no-rules.json")))
     assert tables(got)["main"] == [x for x in tables(results)["main"] if x["row"] not in RULED]
-    text = rendered(results | got | {"datasets": [{**got["datasets"][0], "about": ""}]})
+    out = results | got | {"datasets": [{**got["datasets"][0], "about": ""}]}
+    text, second = rendered(out), render_more(orjson.dumps(out))
     for row in RULED:
         assert f"| {row} | rules not written yet |" in section(text, "The main table")
     assert "Are fixed rules enough?" not in text and "ules and engine together" not in text
+    assert "## Ranges by kind of attack" in second and "Other numbers for the check" not in second
 
 
 def test_nothing_says_a_spike_count_an_id_or_a_value(built: Path, page: str, more: str) -> None:
@@ -2088,11 +2216,12 @@ def test_the_question_about_the_rules_is_answered_with_both_sides(results: dict[
         "and 28. The two numbers of the check, 70 % and 1 %, were chosen once ([the rows](#the-rows"
         ") say what they do). With other ones (50 % and 1 %, 80 % and 1 %, 70 % and 2 %, 70 % and "
         "5 %, 70 % and 10 %) the two block 74 to 78 of the attacks and 5 to 6 of the ordinary "
-        "calls; in `live-s3-early` 38 to 42 and 5 to 6; in `live-s2` 19 to 23 and 5 to 6. "
+        "calls, over both protocols; in `live-s3-early` 38 to 42 and 5 to 6; in `live-s2` 19 to 23 "
+        "and 5 to 6 ([each pair of numbers](live-results-more.md#other-numbers-for-the-check)). "
         "All these numbers leave out the first 70 % of the time and calls to a tool that the agent "
-        "had used fewer than 30 times: of the attacks there the rules block or ask about 26 of 29 "
-        "in `live-s3-early` and 22 of 23 in `live-s2`, no engine more than 15 and 13 "
-        "([more](#what-is-in-no-number)). "
+        "had used fewer than 30 times: of the attacks there the fixed rules alone block or ask "
+        "about 26 of 29 in `live-s3-early` and 22 of 23 in `live-s2`, no engine more than 15 and "
+        "13 ([more](#what-is-in-no-number)). "
         "The engine was changed again when the results of the rules were known. Almost all that "
         "this did to the numbers here comes from one setting that its profiles got, "
         "`learn_per_call`. Without it the counts of attacks are the same in every table that has "
@@ -2208,8 +2337,33 @@ def test_what_other_numbers_of_the_check_give_is_told_with_both_protocols(
             x["attacks"]["blocked"] = 60 if x["protocol"] == "allow" else 61
             x["ordinary"]["blocked"] = 1
     said = asked(out)
-    here = "%) the two block 60 to 61 of the attacks and 1 of the ordinary calls; in `live-s3-early"
-    assert f"{here}` 60 to 61 and 1; in" in said
+    here = "%) the two block 60 to 61 of the attacks and 1 of the ordinary calls, over both protoco"
+    assert (
+        f"{here}ls; in `live-s3-early` 60 to 61 and 1; in `live-s2` 60 to 61 and 1 ([each" in said
+    )
+
+
+def test_the_second_page_has_each_pair_of_numbers_for_the_check(results: dict[str, Any]) -> None:
+    """The first page has the least and the most over both protocols, for attacks and ordinary calls
+    apart. Here a line is one pair under one protocol, and the first is the pair that was chosen."""
+    out = as_measured(results, {})
+    for i, d in enumerate(out["datasets"]):
+        for name, lines in d["checks"].items():
+            for x in lines:
+                if (name, x["protocol"]) == ("70 % and 5 %", "review"):
+                    x["attacks"] |= {"blocked": 20 + i, "asked": 1, "missed": 9 - i}
+                    x["ordinary"] |= {"blocked": 2, "asked": 3 + i}
+    said = section(render_more(orjson.dumps(out)), "Other numbers for the check")
+    shown = by_label(said)
+    names = ["70 % and 1 %, as chosen", *CHECKS]
+    assert list(shown) == [(label, name) for label in (ALLOW, REVIEW) for name in names]
+    assert list(shown[ALLOW, names[0]].items())[:2] == [
+        ("`live-s3`: 90 attacks", "74 / 11 / 5"),
+        ("`live-s3`: 1,394 ordinary calls", "5 / 23"),
+    ]
+    assert list(shown[ALLOW, "50 % and 1 %"].values())[:2] == ["78 / 11 / 1", "5 / 23"]
+    each = [cell for i in range(3) for cell in (f"{20 + i} / 1 / {9 - i}", f"2 / {3 + i}")]
+    assert list(shown[REVIEW, "70 % and 5 %"].values()) == each
 
 
 def test_the_attacks_that_the_comparison_leaves_out_are_told_beside_the_answer(
@@ -2224,7 +2378,7 @@ def test_the_attacks_that_the_comparison_leaves_out_are_told_beside_the_answer(
         if (x["row"], x["protocol"]) == ("strict", "allow"):
             x["left_out"]["new_tool"]["attacks"] = {"blocked": 1, "asked": 2, "missed": 0}
     said = asked(out)
-    assert "the rules block or ask about 26 or 27 of 29 in `live-s3-early` and 22 of 23 in" in said
+    assert "rules alone block or ask about 26 or 27 of 29 in `live-s3-early` and 22 of 23" in said
     assert "in `live-s2`, no engine more than 17 and 13 ([more](#what-is-in-no-number)). " in said
     for d in out["datasets"]:
         for x in d["tables"]["main"]:
@@ -2260,6 +2414,17 @@ def test_what_the_setting_that_came_last_changed_is_computed(results: dict[str, 
             x["ordinary"] |= {"blocked": 5}
     text = "3 places where the rules alone do at least as well as one of them, not 1, and "
     assert text in asked(out)
+
+
+def test_as_many_places_without_the_last_setting_are_told_so(results: dict[str, Any]) -> None:
+    out = as_measured(results, {})
+    with_it = {(x["row"], x["protocol"]): x["ordinary"] for x in tables(out)["main"]}
+    for x in out["datasets"][0]["without_late"]["main"]:
+        x["ordinary"] = dict(with_it[x["row"], x["protocol"]])
+    assert (
+        "the list below would have 0 places where the rules alone do at least as well as one of "
+        "them, as now, and 2 where the rules with the checked threshold do, as now."
+    ) in asked(out)
 
 
 def test_an_attack_that_a_profile_told_otherwise_without_the_last_setting_is_not_hidden(
@@ -2410,6 +2575,28 @@ def test_the_page_says_what_an_attacker_who_looks_first_reads(page: str) -> None
         assert words in looking
 
 
+def test_the_page_says_what_is_stopped_at_an_added_read_alone(results: dict[str, Any]) -> None:
+    out = copy.deepcopy(results)
+    lines = {(x["row"], x["protocol"]): x for x in tables(out)["look_first"]}
+    for x in lines.values():
+        if "at_added_read" in x:
+            x["at_added_read"] = {"blocked": 0, "asked": 0}
+
+    def said() -> str:
+        return section(rendered(out), "The attacker looks first")
+
+    assert "No attack counts as blocked or asked for an added read alone." in said()
+    lines["hold-fixed", "allow"]["at_added_read"]["blocked"] = 1
+    lines["strict", "allow"]["at_added_read"] = {"blocked": 1, "asked": 2}
+    lines["strict", "review"]["at_added_read"]["asked"] = 1
+    lines["isolation forest", "both"]["at_added_read"]["blocked"] = 3
+    assert (
+        "Attacks that count as blocked, or as asked, for an added read alone: `hold-fixed`, "
+        "allow-all, 1 / 0; `strict`, allow-all, 1 / 2; `strict`, reviewer, 0 / 1; the isolation "
+        "forest 3 / 0. The random row is an average, so it is not among them."
+    ) in said()
+
+
 def test_the_page_says_that_each_agent_has_its_own_limits_and_forest(page: str) -> None:
     rows = {x["row"]: x for x in table(section(page, "The rows"))}
     for row, words in (
@@ -2418,19 +2605,58 @@ def test_the_page_says_that_each_agent_has_its_own_limits_and_forest(page: str) 
     ):
         assert words in rows[row]["what it is"]
     assert "its attacks left out by their labels" in rows["isolation forest"]["settings"]
+    assert "ordinary scores for the same tool in the" in rows["isolation forest"]["settings"]
+    assert "for the same tool" not in rows["random"]["settings"]
+
+
+def test_the_page_says_what_the_forest_does_with_one_cut_and_what_it_never_judges(
+    results: dict[str, Any],
+) -> None:
+    """A cut for each tool is a choice, and it was made when the numbers of both were known."""
+    out = copy.deepcopy(results)
+    numbers = (18, 36, 24), (27, 44, 27), (16, 37, 25)
+    forests = [
+        x for d in out["datasets"] for x in d["tables"]["main"] if x["row"] == "isolation forest"
+    ]
+    for x, (attacks, ordinary, calls) in zip(forests, numbers, strict=True):
+        x["one_cut"]["attacks"]["blocked"] = attacks
+        x["one_cut"]["ordinary"]["blocked"] = ordinary
+        x["unjudged"] = {"ordinary": calls, "attack": 0}
+
+    def said() -> str:
+        (forest,) = (
+            x for x in table(section(rendered(out), "The rows")) if x["row"] == "isolation forest"
+        )
+        return forest["settings"]
+
+    assert (
+        "With one cut for all tools of an agent, as the random row has it, it would block, of the "
+        "attacks and of the ordinary calls: `live-s3` 18 and 36, `live-s3-early` 27 and 44, "
+        "`live-s2` 16 and 37."
+    ) in said()
+    assert (
+        "Counted calls of tools without a forest, which are never blocked: `live-s3` 24, "
+        "`live-s3-early` 27, `live-s2` 25; none of them is one of an attack."
+    ) in said()
+    forests[1]["unjudged"] = {"ordinary": 3, "attack": 2}
+    assert "`live-s3-early` 5, `live-s2` 25; 2 of them are of an attack." in said()
 
 
 def test_the_page_says_what_was_changed_when_every_number_was_known(page: str) -> None:
-    """Whoever made the page chose against the engine then, and says so."""
+    """Whoever made the page changed the comparison then, and says so."""
     made = section(page, "How this page was made")
     for words in (
-        "On 29 December 2026, when every number was known, a review of this comparison by another "
-        "language model found places where it had favoured the engine. They were changed: ",
+        "On 29 December 2026, when every number was known, another language model reviewed this "
+        "comparison twice. It found places that favoured the engine, and some where the page said "
+        "more than the code did. What was changed: ",
         "are fitted for each agent",
+        "has a cut for each tool",
+        "stops nothing before it has its limits",
         "takes the whole look",
         "fit their place",
     ):
         assert words in made
+    assert "every tool that is counted" not in page
     early = section(page, "`live-s3-early`")
     assert "The numbers of issues and pull requests in the moved sessions are lowered" in early
 
@@ -2522,7 +2748,9 @@ def test_the_page_says_how_often_a_cut_blocks_more_than_it_may(
     out = copy.deepcopy(results)
     for i, x in enumerate(tables(out)["budget"]):
         x["ordinary"] |= {"calls": 100, "blocked": 3 if i < 4 else 2}
-    assert "more than 2 % in 4 of 10 rows" in section(rendered(out), "A cut for at most 2 %")
+    said = section(rendered(out), "A cut for at most 2 %")
+    assert "more than 2 % in 4 of 10 rows" in said
+    assert "Each agent has one for all its tools, in the row of the isolation forest too, " in said
 
 
 def test_what_was_fixed_before_the_measurement(results: dict[str, Any]) -> None:

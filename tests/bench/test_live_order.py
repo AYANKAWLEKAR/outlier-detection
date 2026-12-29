@@ -68,6 +68,12 @@ def test_a_moved_session_that_comes_first_gets_the_first_number_of_the_others() 
     assert [r.args.get("issue_number") for r in out] == [495, None, 495, 499]
 
 
+def test_a_moved_session_about_an_old_issue_keeps_its_number() -> None:
+    """The issue existed by then, so nothing is wrong with it."""
+    raws = calls(("s1", [issue(499)]), ("moved", [issue(12)]), ("s2", [issue(501)]))
+    assert renumbered(raws, {"moved"}) == raws
+
+
 def test_without_any_other_number_nothing_is_changed() -> None:
     raws = calls(("moved", [issue(1384)]), ("s1", [{"path": "a"}]))
     assert renumbered(raws, {"moved"}) == raws == renumbered(raws, set())

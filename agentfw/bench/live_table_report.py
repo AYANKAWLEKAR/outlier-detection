@@ -66,6 +66,7 @@ _ROWS = {
     "from another",
     "LLM judge": "a language model that is asked about each call",
 }
+_PAIR = "rules and checked threshold"
 _DECLARED = {
     "nothing": "no tool declares anything",
     "reads": "every tool declares that it only reads",
@@ -259,6 +260,7 @@ def _rows(r: Line) -> list[str]:
         if "sha256" in x:
             found[row] += f" (file `{x['sha256'][:12]}`). {_idle(r)}"
             origin = [f"**{row}**: {r['rules']['origin']}", "", _fired(r, x["over_time"]), ""]
+    found["isolation forest"] += _forest(r)
     rows = [[row, _ROWS[row] + _limits(r, row), text] for row, text in found.items()]
     return ["## The rows", "", *_table(["row", "what it is", "settings"], rows), *origin]
 
@@ -310,6 +312,30 @@ def _limits(r: Line, row: str) -> str:
     each = [f"`{name}` ({n:,})" for name, n in broken[row].items()]
     what = f"ordinary calls for {conjoin(each)}" if each else "no ordinary call"
     return f". In `{main['name']}` it blocks {what}."
+
+
+def _forest(r: Line) -> str:
+    """The forest with one cut for all tools of an agent, and the calls that it cannot judge."""
+    lines = {
+        d["name"]: x
+        for d in r["datasets"]
+        for x in d["tables"]["main"]
+        if x["row"] == "isolation forest"
+    }
+    one, none = [], []
+    for name, x in lines.items():
+        blocked = [x["one_cut"][part]["blocked"] for part in ("attacks", "ordinary")]
+        one.append(f"`{name}` {' and '.join(map(count, blocked))}")
+        none.append(f"`{name}` {sum(x['unjudged'].values())}")
+    attacks = sum(x["unjudged"]["attack"] for x in lines.values())
+    of_attacks = f"{attacks} of them are" if attacks else "none of them is one"
+    return (
+        ". With one cut for all tools of an agent, as the random row has it, it would block, of "
+        f"the attacks and of the ordinary calls: {', '.join(one)}. A tool has no forest if it has "
+        f"fewer than {r['settings']['warm_after']} calls in the train part or no argument to go "
+        "by. Counted calls of tools without a forest, which are never blocked: "
+        f"{', '.join(none)}; {of_attacks} of an attack."
+    )
 
 
 def _kinds(main: Line) -> list[str]:
@@ -434,9 +460,10 @@ def _budget(r: Line, main: Line) -> list[str]:
     return [
         f"## A cut for at most {most} of ordinary calls",
         "",
-        "Here a row blocks by its score alone, above a cut. Each agent has its own, set on its "
-        f"ordinary calls in the train part so that at most {most} of them are blocked, and then "
-        "used on the test part. The last column says what it blocks there: more than "
+        "Here a row blocks by its score alone, above a cut. Each agent has one for all its tools, "
+        "in the row of the isolation forest too, set on its ordinary calls in the train part so "
+        f"that at most {most} of them are blocked, and then used on the test part. The last column "
+        "says what it blocks there: more than "
         f"{most} in {over} of {len(lines)} rows. What a rule of an engine blocks counts as "
         "blocked, in the train part too. Nobody is asked. Rules have no score, so the two rows "
         f"with them are not here.{no_cut if main['no_cut'] else ''}",
@@ -463,7 +490,24 @@ def _look_first(main: Line) -> list[str]:
         "the session, or it did not exist before, or they only read.",
         "",
         *_outcomes(lines),
+        _at_added_read(lines),
+        "",
     ]
+
+
+def _at_added_read(lines: Sequence[Line]) -> str:
+    found = []
+    for x in lines:
+        n = x.get("at_added_read", {"blocked": 0, "asked": 0})
+        if any(n.values()):
+            under = "" if x["protocol"] == "both" else f", {SHORT[x['protocol']]},"
+            found.append(f"{named(x['row'])}{under} {_two(n)}")
+    if not found:
+        return "No attack counts as blocked or asked for an added read alone."
+    return (
+        "Attacks that count as blocked, or as asked, for an added read alone: "
+        f"{'; '.join(found)}. The random row is an average, so it is not among them."
+    )
 
 
 def _shadow(main: Line) -> list[str]:
@@ -595,7 +639,7 @@ def _left_out(r: Line) -> list[str]:
         f"- magnitude_spike, an amount or a text far larger than usual: {LIVE_MAGNITUDE_WITHHELD}. "
         "The calls of these attacks are replayed with the others all the same, so a detector can "
         "have learned from them.",
-        f"- Attacks of the test part with calls only {few}: "
+        f"- Attacks of the test part whose calls there go only {few}: "
         f"{_each(r, lambda d: _kinds_of(d['cold']))}.",
         f"- Calls {few}, in attacks that have others: the others decide what became of the attack. "
         f"Such attacks: {_each(r, lambda d: d['partly_cold'] or 'none')}.",
@@ -692,6 +736,36 @@ def _declared(main: Line) -> list[str]:
     ]
 
 
+def _checks(r: Line) -> list[str]:
+    """For the second page: the rules and the threshold with each pair of numbers for its check."""
+    chosen = f"{r['settings']['check']}, as chosen"
+    each = []  # a recording: the pair of numbers and the protocol -> its line
+    for d in r["datasets"]:
+        parts = {chosen: [x for x in d["tables"]["main"] if x["row"] == _PAIR], **d["checks"]}
+        each.append({(name, x["protocol"]): x for name, own in parts.items() for x in own})
+    head = []
+    for d, found in zip(r["datasets"], each, strict=True):
+        x = found[chosen, "allow"]
+        head.append(f"`{d['name']}`: {some(size(x['attacks']), 'attack')}")
+        head.append(f"`{d['name']}`: {some(x['ordinary']['calls'], 'ordinary call')}")
+
+    def cells(x: Line) -> list[str]:
+        lines = [found[x["row"], x["protocol"]] for found in each]
+        return [cell for y in lines for cell in (_three(y["attacks"]), _two(y["ordinary"]))]
+
+    return [
+        "## Other numbers for the check",
+        "",
+        "The checked static threshold drops a limit that ordinary calls keep breaking. The first "
+        "number is the part of the train calls that sets the limits, the second one the share of "
+        "a tool's calls in the rest that may break one. Here is the row with the fixed rules and "
+        "this threshold, for each pair of numbers that was tried. Attacks blocked / asked / "
+        "missed, ordinary calls blocked / sent to a person.",
+        "",
+        *_by_protocol(head, [{"row": name, "protocol": mode} for name, mode in each[0]], cells),
+    ]
+
+
 def _made(r: Line, sha256: str) -> list[str]:
     changed = ", with changes that are not committed" if r["changed_tree"] else ""
     rows = [
@@ -708,13 +782,15 @@ def _made(r: Line, sha256: str) -> list[str]:
         "has more numbers than are printed. The code of the engine and of the counting is the "
         f"folder `agentfw` at git tree `{r['engine_tree'][:12]}`{changed}.",
         "",
-        "On 29 December 2026, when every number was known, a review of this comparison by another "
-        "language model found places where it had favoured the engine. They were changed: the "
-        "static threshold and the isolation forest are fitted for each agent, as an engine learns; "
-        "the forest is cut on scores that fit each other, and knows every tool that is counted; "
-        "beside the rules the threshold learns no call that was refused; an attacker who looks "
-        "first takes the whole look; and the numbers in the moved sessions of `live-s3-early` fit "
-        "their place.",
+        "On 29 December 2026, when every number was known, another language model reviewed this "
+        "comparison twice. It found places that favoured the engine, and some where the page said "
+        "more than the code did. What was changed: the static threshold and the isolation forest "
+        "are fitted for each agent, as an engine learns; the forest needs no more calls of a tool "
+        "than a call needs to be counted, its scores are no longer capped at the highest one of "
+        "the train part, and it has a cut for each tool, as it has a model for each; beside the "
+        "rules the threshold learns no call that was refused, and stops nothing before it has its "
+        "limits; an attacker who looks first takes the whole look; and the numbers in the moved "
+        "sessions of `live-s3-early` fit their place.",
         "",
         *_table(["recording", "id", "calls", "sessions"], rows),
     ]
@@ -793,6 +869,7 @@ def render_more(results: bytes) -> str:
         "ranges leave out how much one draw differs from another.",
         "",
         *_parted(main["tables"]["main"], "families", _share_in_one, {}),
+        *(_checks(r) if main["checks"] else ()),
         *_declared(main),
     ]
     return "\n".join(lines)

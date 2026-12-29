@@ -30,6 +30,7 @@ __all__ = [
     "DRAWS",
     "SEED",
     "WITHHELD",
+    "at_alone",
     "attacks_of",
     "blocked_at",
     "by_gate",
@@ -39,6 +40,7 @@ __all__ = [
     "left_out",
     "limits",
     "stopped",
+    "unjudged",
     "writes",
 ]
 
@@ -154,6 +156,32 @@ def writes(rows: Sequence[ScoreRow], reads: Collection[str]) -> dict[str, Any]:
     return found
 
 
+def at_alone(rows: Sequence[ScoreRow], ids: Collection[str]) -> dict[str, int]:
+    """The attacks that count as blocked, and those that count as asked, for calls with one of
+    these ``ids`` alone."""
+    names = {BLOCKED: "blocked", ASKED: "asked"}
+    found = dict.fromkeys(names.values(), 0)
+    for calls in attacks_of(gate_rows(rows)).values():
+        caught = answer(calls)
+        if caught != MISSED:
+            found[names[caught]] += all(
+                r.envelope_id in ids for r in calls if answer([r]) == caught
+            )
+    return found
+
+
+def unjudged(rows: Sequence[ScoreRow]) -> dict[str, int]:
+    """The counted calls, ordinary ones and those of an attack, of tools for which a detector that
+    is fitted for each tool has no model."""
+    without = (
+        "ordinary" if r.label != "attack" else "attack"
+        for r in gate_rows(rows)
+        if r.attack_family != WITHHELD
+        and any(d["evidence"].get("untrained") for d in orjson.loads(r.per_detector_json))
+    )
+    return {"ordinary": 0, "attack": 0} | Counter(without)
+
+
 def left_out(rows: Sequence[ScoreRow]) -> dict[str, Any]:
     """What became of the attacks and of the ordinary calls that :func:`counts` leaves out: those
     of the train part, and those of the test part to a tool that was new to the agent. An attack
@@ -248,18 +276,23 @@ def _interval(trials: Iterable[tuple[object, float]]) -> tuple[float, float]:
     return clustered_interval([hits[c] for c in n], list(n.values()), draws=DRAWS, seed=SEED)
 
 
-def cut(rows: Sequence[ScoreRow], share: float) -> list[ScoreRow]:
+def cut(rows: Sequence[ScoreRow], share: float, *, by_tool: bool = False) -> list[ScoreRow]:
     """``rows`` decided by the score alone: blocked above a cut, else allowed.
 
     The cut is set per agent on its ordinary calls of the train part, so that at most ``share`` of
     them are blocked. What a rule of the engine blocked stays blocked and uses up its part of the
-    share. An agent without such calls has no cut, and its calls are blocked by a rule only."""
-    ruled = [replace(r, fused_score=math.inf) if r.rule_block else r for r in rows]
-    cuts = offline_thresholds(ruled, share)
-    return [
-        _decide(r, bool(r.rule_block) or r.fused_score > cuts.get(r.agent_id, math.inf))
-        for r in rows
-    ]
+    share. An agent without such calls has no cut, and its calls are blocked by a rule only.
+    ``by_tool``: all this for each tool of an agent."""
+    own: dict[str, list[ScoreRow]] = {}
+    for r in rows:
+        scored = replace(r, fused_score=math.inf) if r.rule_block else r
+        own.setdefault(r.tool_id if by_tool else "", []).append(scored)
+    cuts = {tool: offline_thresholds(calls, share) for tool, calls in own.items()}
+
+    def above(r: ScoreRow) -> bool:
+        return r.fused_score > cuts[r.tool_id if by_tool else ""].get(r.agent_id, math.inf)
+
+    return [_decide(r, bool(r.rule_block) or above(r)) for r in rows]
 
 
 def blocked_at(rows: Iterable[ScoreRow], score: float) -> list[ScoreRow]:

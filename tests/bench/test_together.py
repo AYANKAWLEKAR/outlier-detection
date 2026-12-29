@@ -9,6 +9,7 @@ from typing import Any
 import orjson
 import pytest
 
+from agentfw.bench.baselines.static_threshold import CheckedThreshold
 from agentfw.bench.dataset import live_hints, load_dir
 from agentfw.bench.fixed_rules import FixedRules, load_rules
 from agentfw.bench.protocol import Detector
@@ -95,6 +96,19 @@ def test_a_part_that_only_scores_is_fitted_and_blocks_at_one(ruled: Ruled) -> No
     for order in (parts, parts[::-1]):
         rows = run(Together(*order), calls, "allow")
         assert [r.decision for r in rows[-3:]] == ["block", "require_approval", "allow"]
+
+
+def test_a_part_that_is_fitted_stops_nothing_before_it_has_its_limits(ruled: Ruled) -> None:
+    """It gets them from the whole train part, so nobody has them before that ends. The other part
+    needs no such thing and answers from the start."""
+    calls = [call(i, amount=99 if i in (5, 28) else 10) for i in range(30)] + [call(30, LOOK)]
+    looks = [call(6, LOOK), call(29, LOOK)]
+    parts: list[Detector] = [CheckedThreshold(quantile=0.9, may_break=1), ruled(no(LOOK, "block"))]
+    ordered = sorted([*calls, *looks], key=lambda c: c.ts_unix_ms)
+    for order in (parts, parts[::-1]):
+        rows = run(Together(*order), ordered, "allow")
+        stopped = [(r.split, r.tool_id) for r in rows if r.decision == "block"]
+        assert stopped == [("train", LOOK), ("test", PAY), ("test", LOOK), ("test", LOOK)]
 
 
 def test_both_learn_what_became_of_a_call_whoever_stopped_it(ruled: Ruled) -> None:

@@ -6,9 +6,9 @@ paths with at most ``max_onehot`` train values. The score is ``-score_samples`` 
 the train scores and clipped to [0, 1]. Tools with fewer than ``min_train`` train rows score 0.0.
 ``update`` is a no-op (frozen fit). sklearn is allowed here only (never in ``agentfw.core``).
 
-``scaled=False`` leaves ``-score_samples`` as it comes: between 0 and 1, and alike for every tool.
-That is for one cut over all tools of an agent. Scaled, the most unusual train calls of each tool
-score 1, also where they are hardly unusual, and nothing is above a cut that ends up there.
+``scaled=False`` leaves ``-score_samples`` as it comes, between 0 and 1. That is for a cut that is
+set on the train scores. Scaled, the most unusual train call of a tool scores 1, also where it is
+hardly unusual, and nothing is above a cut that ends up there.
 """
 
 from __future__ import annotations

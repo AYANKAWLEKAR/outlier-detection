@@ -17,6 +17,7 @@ Fixed on 2026-12-28, before anything was measured:
   train part: one line holds for both.
 * **Where a score blocks.** The static threshold knows 0 and 1 and blocks at 1. Isolation forest
   and random block above the 99th percentile of the agent's own ordinary scores in the train part.
+  Since the 29th the forest has such a cut for each tool of the agent (below).
 * **Spikes are withheld** (spec A1.5 rule 4). Attacks of ``magnitude_spike`` are in no number, in
   the JSON neither. Their calls are replayed with the others, so a detector can learn from them.
 * **Two ranges for a share of attacks.** Attacks of one session go together, and so do the repeats
@@ -52,18 +53,27 @@ Added last, on 2026-12-29, when every other number was known:
 * The attacks whose every write the service refused (``refused``).
 * The engines when no tool says what it does, or each one that it only reads (:data:`DECLARED`).
 
-Changed on the same day, after a review by another model had found places where the comparison
-favoured the engine. Every number was known then, so each change is one that can only help an
-alternative or hurt an engine:
+Changed on the same day, after two reviews by another model had found places where the comparison
+favoured the engine, or where it was not what the page said. Every number was known then. Each
+change was made for the reason given here, and not for what it does to a number: they moved both
+ways.
 
 * The static threshold and the isolation forest are fitted for each agent (``per_agent``). An engine
   learns each agent apart, they had one limit for all agents that share a tool.
-* The isolation forest gives its scores as they are, and knows a tool from :data:`WARM` calls on.
-  Scaled for each tool, many scores were the highest there is, and nothing was above the cut.
+* The isolation forest gives its scores as they are, and knows a tool from :data:`WARM` calls on:
+  a counted call needs as many. Scaled, the most unusual call of the train part had the highest
+  score there is, and nothing was above a cut that ended up there.
+* It has a model for each tool, so it has a cut for each. Scores of two models do not say which of
+  two calls is the more unusual one. The numbers with one cut for all tools of an agent are kept
+  beside the others (``one_cut``), and so are those of the calls it has no model for
+  (:func:`unjudged`).
 * With the reviewer the threshold beside the rules is not fitted on the attack calls of the train
-  part that a rule stops (:func:`_refused`). An engine never learned a refused call.
+  part that a rule stops (:func:`_refused`). An engine never learned a refused call. In the train
+  part itself the threshold stops nothing (``together``).
 * Where attacks were moved to the start, their issue numbers fit that place (``live_order``).
-* An attacker who looks first takes the whole look, before a payout too (``look_first``).
+* An attacker who looks first takes the whole look, before a payout too (``look_first``). An added
+  read is one more call that can be stopped, so what is stopped there alone is told
+  (:func:`at_alone`).
 * The pair with other numbers for its check (:data:`CHECKS`).
 * An attack with calls in both parts and none that is counted is told once (:func:`left_out`).
 """
@@ -99,6 +109,7 @@ from agentfw.bench.live_counts import (
     DRAWS,
     SEED,
     WITHHELD,
+    at_alone,
     attacks_of,
     blocked_at,
     by_gate,
@@ -108,6 +119,7 @@ from agentfw.bench.live_counts import (
     left_out,
     limits,
     stopped,
+    unjudged,
     writes,
 )
 from agentfw.bench.live_order import ATTACKS_EARLY, moved_sessions, renumbered
@@ -137,17 +149,16 @@ FIXED = "fixed rules"
 PAIR = "rules and checked threshold"
 RULED = (FIXED, PAIR)
 CHECKED = "checked static threshold"
+FOREST = "isolation forest"
 WARM = 30
 #: Row -> what makes its detector.
 SIMPLE: Final[dict[str, Callable[[], Detector]]] = {
     "static threshold": partial(PerAgent, StaticThreshold),
     CHECKED: partial(PerAgent, CheckedThreshold),
-    "isolation forest": partial(
-        PerAgent, partial(IsolationForestBaseline, min_train=WARM, scaled=False)
-    ),
+    FOREST: partial(PerAgent, partial(IsolationForestBaseline, min_train=WARM, scaled=False)),
     "random": RandomDetector,
 }
-CUT = ("isolation forest", "random")  # the others score 0 or 1
+CUT = (FOREST, "random")  # the others score 0 or 1
 
 
 def _check(first: float, broken: float) -> str:
@@ -240,9 +251,10 @@ def _replay(
 def _measure(job: _Job, rules: Sequence[Rule]) -> dict[str, dict[str, Any]]:
     raws, labels = _recording(job.data)
     occurrences = _occurrences(job.data, labels)
+    recorded = {r.envelope_id for r in raws}
     if job.tables == ("look_first",):
         raws, labels, _ = look_first(raws, labels)
-    # The threshold gets its limits after the train part, so only the rules refuse something there.
+    # The threshold says nothing in the train part, so only the rules refuse something there.
     pair_learns = job.row == PAIR and job.mode == "review"
     refused = _refused(raws, labels, rules) if pair_learns else set()
     rows = _replay(raws, labels, _detector(job, rules, refused), job.mode)
@@ -253,6 +265,9 @@ def _measure(job: _Job, rules: Sequence[Rule]) -> dict[str, dict[str, Any]]:
         lines[table] = head | counts(found, occurrences, at_random=job.row == "random")
         if table == "main" and job.part == "tables":
             lines[table] |= _details(job, found, _failed(raws))
+        if table == "look_first" and job.part == "tables" and job.row != "random":
+            added = {r.envelope_id for r in raws} - recorded
+            lines[table]["at_added_read"] = at_alone(found, added)
     return lines
 
 
@@ -284,6 +299,10 @@ def _details(job: _Job, rows: Sequence[ScoreRow], failed: Collection[str]) -> di
         found["stopped"] = stopped(rows, failed)
         if job.row != PAIR:  # it has limits from the train part
             found["left_out"] = left_out(rows)
+    elif job.row == FOREST:
+        one = counts(cut(rows, CUT_SHARE), {})
+        found["one_cut"] = {part: one[part] for part in ("attacks", "ordinary")}
+        found["unjudged"] = unjudged(rows)
     elif job.row not in CUT:
         found["limits"] = limits(rows)
     return found
@@ -315,7 +334,7 @@ def decided(table: str, row: str, rows: Sequence[ScoreRow]) -> Sequence[ScoreRow
     if table == "budget":
         return cut(rows, BUDGET)
     if row in CUT:
-        return cut(rows, CUT_SHARE)
+        return cut(rows, CUT_SHARE, by_tool=row == FOREST)
     return blocked_at(rows, 1.0) if row in SIMPLE else rows
 
 
@@ -387,7 +406,7 @@ def _settings(rules: Sequence[Rule] | None, rules_file: Path) -> dict[str, Any]:
         }
     above = (
         f"blocks above the {100 * (1 - CUT_SHARE):g}th percentile of the agent's own ordinary "
-        "scores in the train part, its attacks left out by their labels"
+        "scores{} in the train part, its attacks left out by their labels"
     )
     return {
         "train_share": SPLIT.train_frac,
@@ -408,11 +427,11 @@ def _settings(rules: Sequence[Rule] | None, rules_file: Path) -> dict[str, Any]:
                 f"{100 * CHECKED_FROM:g} % of the calls of the train part is dropped when more "
                 f"than {100 * MAY_BREAK:g} % of the tool's calls in the rest break it"
             },
-            "isolation forest": {
-                "decides": f"{above}. The forest was fitted on all calls there and finds new ones "
-                "more unusual, so more of those are above the cut"
+            FOREST: {
+                "decides": f"{above.format(' for the same tool')}. The forest was fitted on all "
+                "calls there and finds new ones more unusual, so more of those are above the cut"
             },
-            "random": {"decides": above},
+            "random": {"decides": above.format("")},
             "LLM judge": {"missing": "not run (paid)"},
         },
     }
