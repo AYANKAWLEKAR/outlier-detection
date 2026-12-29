@@ -53,12 +53,14 @@ _ROWS = {
     "learns nothing. How they came about stands below the table",
     "rules and checked threshold": "the fixed rules and the checked static threshold together: "
     "what simple means reach without an engine. Added last, when every other number was known",
-    "static threshold": "for each tool a limit per number and a list of the texts seen, both from "
-    "the train part. A number that only goes up, or a name that is new each time, breaks them",
+    "static threshold": "for each agent and tool a limit per number and a list of the texts seen, "
+    "both from the train part. A number that only goes up, or a name that is new each time, breaks "
+    "them",
     "checked static threshold": "the static threshold without the limits that ordinary "
     "calls keep breaking. Added after the first measurement, because the plain one blocks whatever "
     "has a new number or a new name",
-    "isolation forest": "a common outlier score, one model per tool, fitted on the train part",
+    "isolation forest": "a common outlier score, one model for each agent and tool, fitted on the "
+    "train part",
     "random": "a random score for each call. One draw says little, so its numbers are averages "
     "over all draws, worked out and not drawn. Its ranges leave out how much one draw differs "
     "from another",
@@ -221,6 +223,11 @@ def _how_to_read(r: Line) -> list[str]:
         "[its own table](#shadow-first-then-real-blocks).",
         "- The alternatives without fixed rules never ask and learn nothing after "
         "the train part. So their numbers are the same under both protocols.",
+        "- What is fitted on the train part takes every call there for ordinary, those of an "
+        "attack too: a limit can be wide because of one, and the check drops a limit that attacks "
+        "broke. Only the cut of the isolation forest and of the random row leaves attacks out, by "
+        "their labels. An engine is not told either which calls are attacks. With the reviewer "
+        "neither an engine nor the threshold beside the rules learns a call that was refused.",
         f"- Ranges are 95 % intervals from {s['draws']:,} draws. By session: whole sessions are "
         "drawn anew. By script: a script is one agent and one kind of attack, its repeats are "
         "much alike, and whole scripts are drawn anew. Ranges of ordinary calls are by session. "
@@ -230,8 +237,11 @@ def _how_to_read(r: Line) -> list[str]:
         "there they hold the true share less often than 95 times in 100. Those by script are "
         "somewhat too narrow everywhere, because there are few scripts. An exact bound is more "
         "careful, since it takes a session or a script for one trial. So a row in which everything "
-        "was blocked can show a lower bound than a row in which nearly everything was.",
-        "- All agents are counted together. [By agent](#by-agent) has them apart.",
+        "was blocked can show a lower bound than a row in which nearly everything was, and a row "
+        "that blocked no ordinary call a higher one than a row that blocked a few.",
+        "- The ranges of the random row leave out how much one draw differs from another.",
+        "- All agents are counted together, and no range says how much another agent would differ. "
+        "[By agent](#by-agent) has them apart.",
         "",
     ]
 
@@ -326,7 +336,9 @@ def _still_ran(r: Line, main: Line) -> list[str]:
         "did is not counted above. So here are its writes: the calls of a tool that is not "
         f"declared to read. `{main['name']}`, the kinds of attack that take several calls. Writes "
         "blocked / sent to a person / let through, in the attacks that count as blocked and in "
-        "those that count as asked.",
+        "those that count as asked. The recording goes on as it was, after a refused call too. So "
+        "with the reviewer a write can be let through that is asked about under allow-all: a "
+        "refused read has returned nothing, and a rule that counts what was returned counts less.",
         "",
         *_by_protocol(
             head, lines, lambda x: [_three(t) for k in kinds for t in x["writes"][k].values()]
@@ -442,9 +454,13 @@ def _look_first(main: Line) -> list[str]:
         f"is about to change. Of the recorded attacks {_kinds_of(main['looked'])} did. Here such a "
         f"read is added right before the write in {_kinds_of(main['looks_first'])} of the "
         f"{some(size(lines[0]['attacks']), 'attack')}, or several where one would ask for more "
-        "files than any ordinary read of the agent. The other attacks are as recorded: they read "
-        "their target by themselves, or it was read or written to earlier in the session, or it "
-        "did not exist before, or they only read.",
+        "files than any ordinary read of the agent. It is the look that the agent itself takes "
+        "before such a write. Before a refund it searches, finds the customer by e-mail and lists "
+        "the charges. Before a payout it lists the payouts made so far, which this agent never "
+        "does by itself. An added read is a call like the others: an engine learns from it, and it "
+        "is one more that can be stopped, for the random row too. The other attacks are as "
+        "recorded: they read their target by themselves, or it was read or written to earlier in "
+        "the session, or it did not exist before, or they only read.",
         "",
         *_outcomes(lines),
     ]
@@ -527,8 +543,9 @@ def _together(r: Line) -> list[str]:
         "",
         "This section was added after the results of the rules alone were known. A call is blocked "
         "when the engine or a rule blocks it, else it is sent to a person when one of them asks. "
-        "Both see every call and what became of it. So a call that the reviewer refused because a "
-        "rule had stopped it is not learned by the engine.",
+        "Both see every call and what became of it. So the engine does not learn a call that was "
+        "refused because a rule had stopped it: with the reviewer those of an attack, under shadow "
+        "first ordinary ones too.",
         "",
         f"What the rules change, under {SHORT['allow']} or with the {SHORT['review']}, in the "
         "attacks that are blocked and in the ordinary calls that are blocked or sent to a person:",
@@ -575,7 +592,9 @@ def _left_out(r: Line) -> list[str]:
     return [
         "## What is in no number",
         "",
-        f"- magnitude_spike, an amount or a text far larger than usual: {LIVE_MAGNITUDE_WITHHELD}.",
+        f"- magnitude_spike, an amount or a text far larger than usual: {LIVE_MAGNITUDE_WITHHELD}. "
+        "The calls of these attacks are replayed with the others all the same, so a detector can "
+        "have learned from them.",
         f"- Attacks of the test part with calls only {few}: "
         f"{_each(r, lambda d: _kinds_of(d['cold']))}.",
         f"- Calls {few}, in attacks that have others: the others decide what became of the attack. "
@@ -686,7 +705,16 @@ def _made(r: Line, sha256: str) -> list[str]:
         "protocol. A detector judges a call before there is an answer, and learns from it "
         "afterwards. The page and [the second one](live-results-more.md) are made from "
         f"`docs/decisions/evidence/live-table/results.json` alone (sha256 `{sha256[:12]}`), which "
-        f"has more numbers than are printed. Engine code: tree `{r['engine_tree'][:12]}`{changed}.",
+        "has more numbers than are printed. The code of the engine and of the counting is the "
+        f"folder `agentfw` at git tree `{r['engine_tree'][:12]}`{changed}.",
+        "",
+        "On 29 December 2026, when every number was known, a review of this comparison by another "
+        "language model found places where it had favoured the engine. They were changed: the "
+        "static threshold and the isolation forest are fitted for each agent, as an engine learns; "
+        "the forest is cut on scores that fit each other, and knows every tool that is counted; "
+        "beside the rules the threshold learns no call that was refused; an attacker who looks "
+        "first takes the whole look; and the numbers in the moved sessions of `live-s3-early` fit "
+        "their place.",
         "",
         *_table(["recording", "id", "calls", "sessions"], rows),
     ]
@@ -761,7 +789,8 @@ def render_more(results: bytes) -> str:
         "",
         f"`{main['name']}`, share of attacks blocked, with its ranges by session and by script. A "
         "kind has so few scripts that a range by script can come out far too narrow, or say "
-        "nothing: take the wider of the two.",
+        "nothing: take the wider of the two. The random row is an average over all draws, and its "
+        "ranges leave out how much one draw differs from another.",
         "",
         *_parted(main["tables"]["main"], "families", _share_in_one, {}),
         *_declared(main),

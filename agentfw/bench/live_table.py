@@ -17,8 +17,8 @@ Fixed on 2026-12-28, before anything was measured:
   train part: one line holds for both.
 * **Where a score blocks.** The static threshold knows 0 and 1 and blocks at 1. Isolation forest
   and random block above the 99th percentile of the agent's own ordinary scores in the train part.
-* **Spikes are withheld** (spec A1.5 rule 4). Attacks of ``magnitude_spike`` are dropped before
-  anything is counted, so the JSON has no number for them either.
+* **Spikes are withheld** (spec A1.5 rule 4). Attacks of ``magnitude_spike`` are in no number, in
+  the JSON neither. Their calls are replayed with the others, so a detector can learn from them.
 * **Two ranges for a share of attacks.** Attacks of one session go together, and so do the repeats
   of one script (an agent and a family), so whole sessions and whole scripts are drawn anew. A
   share of ordinary calls has the range by session.
@@ -43,16 +43,29 @@ engine's results were known. Added when the results of the rules were known as w
 
 The engine was changed after that too, on the same day. In the tables with the rules this moved the
 lines of the two profiles only, and all but one of them just as :data:`LATE` does, a setting that
-both got. They catch as many attacks as before. Of the ordinary calls of ``live-s3`` they sent 117
-to a person, or 60 with the reviewer, and now 3 or 1. The rules did at least as well as one of them
-in eight places, and now in one. So these tables have the profiles without the setting too
-(``without_late``), and the page says what it changed.
+both got. So these tables have the profiles without the setting too (``without_late``), and the page
+says what it changed.
 
 Added last, on 2026-12-29, when every other number was known:
 
 * :data:`PAIR`, a row without an engine: the fixed rules and the checked static threshold together.
 * The attacks whose every write the service refused (``refused``).
 * The engines when no tool says what it does, or each one that it only reads (:data:`DECLARED`).
+
+Changed on the same day, after a review by another model had found places where the comparison
+favoured the engine. Every number was known then, so each change is one that can only help an
+alternative or hurt an engine:
+
+* The static threshold and the isolation forest are fitted for each agent (``per_agent``). An engine
+  learns each agent apart, they had one limit for all agents that share a tool.
+* The isolation forest gives its scores as they are, and knows a tool from :data:`WARM` calls on.
+  Scaled for each tool, many scores were the highest there is, and nothing was above the cut.
+* With the reviewer the threshold beside the rules is not fitted on the attack calls of the train
+  part that a rule stops (:func:`_refused`). An engine never learned a refused call.
+* Where attacks were moved to the start, their issue numbers fit that place (``live_order``).
+* An attacker who looks first takes the whole look, before a payout too (``look_first``).
+* The pair with other numbers for its check (:data:`CHECKS`).
+* An attack with calls in both parts and none that is counted is told once (:func:`left_out`).
 """
 
 from __future__ import annotations
@@ -60,15 +73,23 @@ from __future__ import annotations
 import hashlib
 import itertools
 from collections import Counter
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Any, Final, Literal
 
+import orjson
+
 from agentfw.bench.ablation import _load, parallel_map
+from agentfw.bench.baselines.isolation_forest import IsolationForestBaseline
 from agentfw.bench.baselines.random_ import RandomDetector
-from agentfw.bench.baselines.static_threshold import CHECKED_FROM, MAY_BREAK
+from agentfw.bench.baselines.static_threshold import (
+    CHECKED_FROM,
+    MAY_BREAK,
+    CheckedThreshold,
+    StaticThreshold,
+)
 from agentfw.bench.confirm import CODE
 from agentfw.bench.confirm_start import git
 from agentfw.bench.dataset import dataset_id, live_hints
@@ -89,8 +110,10 @@ from agentfw.bench.live_counts import (
     stopped,
     writes,
 )
+from agentfw.bench.live_order import ATTACKS_EARLY, moved_sessions, renumbered
 from agentfw.bench.live_split import AttackKey, gate_rows, load_surface
 from agentfw.bench.look_first import look_first, looked
+from agentfw.bench.per_agent import PerAgent
 from agentfw.bench.protocol import Detector
 from agentfw.bench.registry import make_bench_detector
 from agentfw.bench.replay import OutcomeMode, ScoreRow, SplitSpec, replay
@@ -114,14 +137,28 @@ FIXED = "fixed rules"
 PAIR = "rules and checked threshold"
 RULED = (FIXED, PAIR)
 CHECKED = "checked static threshold"
-#: Row -> its name in the registry.
-SIMPLE: Final = {
-    "static threshold": "static_threshold",
-    CHECKED: "static_threshold_checked",
-    "isolation forest": "isolation_forest",
-    "random": "random",
+WARM = 30
+#: Row -> what makes its detector.
+SIMPLE: Final[dict[str, Callable[[], Detector]]] = {
+    "static threshold": partial(PerAgent, StaticThreshold),
+    CHECKED: partial(PerAgent, CheckedThreshold),
+    "isolation forest": partial(
+        PerAgent, partial(IsolationForestBaseline, min_train=WARM, scaled=False)
+    ),
+    "random": RandomDetector,
 }
 CUT = ("isolation forest", "random")  # the others score 0 or 1
+
+
+def _check(first: float, broken: float) -> str:
+    return f"{100 * first:g} % and {100 * broken:g} %"
+
+
+#: The two numbers of the check of a static threshold that are tried beside the chosen ones.
+CHECKS: Final = {
+    _check(*numbers): numbers
+    for numbers in ((0.5, 0.01), (0.8, 0.01), (0.7, 0.02), (0.7, 0.05), (0.7, 0.1))
+}
 #: What every tool says about itself, in the tables that ask what the engines owe to that.
 DECLARED: Final = {
     "nothing": ToolHint(has_schema=True),
@@ -129,7 +166,6 @@ DECLARED: Final = {
 }
 BOTH: tuple[OutcomeMode, ...] = ("allow", "review")
 SPLIT = SplitSpec()
-WARM = 30
 CUT_SHARE = 0.01  # above the 99th percentile
 BUDGET = 0.02
 
@@ -139,13 +175,13 @@ class _Job:
     """One replay, and the tables it gives a line to. ``part``: of the results of its recording.
     ``together`` has the engines with the rules beside them, ``without_late`` the profiles without
     the setting :data:`LATE`, ``declared`` the engines with a table for each of :data:`DECLARED`,
-    and ``tables`` every row as it is."""
+    ``checks`` the pair with one for each of :data:`CHECKS`, and ``tables`` every row as it is."""
 
     data: Path
     row: str
     mode: OutcomeMode
     tables: tuple[str, ...]
-    part: Literal["tables", "together", "without_late", "declared"] = "tables"
+    part: Literal["tables", "together", "without_late", "declared", "checks"] = "tables"
 
 
 def _jobs(data: Path, rules: bool, full: bool) -> Iterator[_Job]:
@@ -161,12 +197,23 @@ def _jobs(data: Path, rules: bool, full: bool) -> Iterator[_Job]:
         for table, row, mode in itertools.product(DECLARED, ENGINES, BOTH):
             yield _Job(data, row, mode, (table,), "declared")
     if rules:
+        for table, mode in itertools.product(CHECKS, BOTH):
+            yield _Job(data, PAIR, mode, (table,), "checks")
         late = [row for row, own in ENGINES.items() if LATE in own]
         for table in ("main", "look_first", "shadow") if full else ("main",):
             modes: tuple[OutcomeMode, ...] = ("shadow",) if table == "shadow" else BOTH
             both = [(row, mode) for row in ENGINES for mode in modes]
             yield from (_Job(data, *x, (table,), "together") for x in both)
             yield from (_Job(data, *x, (table,), "without_late") for x in both if x[0] in late)
+
+
+def _recording(data: Path) -> tuple[Sequence[RawCall], dict[str, Label]]:
+    """The calls and their labels. Where sessions were moved, their numbers fit the new places."""
+    raws, labels = _load(str(data))
+    config = orjson.loads((data / "manifest.json").read_bytes())["config"]
+    if config.get("order") == ATTACKS_EARLY:
+        return renumbered(raws, moved_sessions(raws, labels, SPLIT)), labels
+    return raws, labels
 
 
 def _occurrences(data: Path, labels: Mapping[str, Label]) -> dict[str, str]:
@@ -191,11 +238,14 @@ def _replay(
 
 
 def _measure(job: _Job, rules: Sequence[Rule]) -> dict[str, dict[str, Any]]:
-    raws, labels = _load(str(job.data))
+    raws, labels = _recording(job.data)
     occurrences = _occurrences(job.data, labels)
     if job.tables == ("look_first",):
         raws, labels, _ = look_first(raws, labels)
-    rows = _replay(raws, labels, _detector(job, rules), job.mode)
+    # The threshold gets its limits after the train part, so only the rules refuse something there.
+    pair_learns = job.row == PAIR and job.mode == "review"
+    refused = _refused(raws, labels, rules) if pair_learns else set()
+    rows = _replay(raws, labels, _detector(job, rules, refused), job.mode)
     head = {"row": job.row, "protocol": "both" if job.row in SIMPLE else job.mode}
     lines = {}
     for table in job.tables:
@@ -204,6 +254,13 @@ def _measure(job: _Job, rules: Sequence[Rule]) -> dict[str, dict[str, Any]]:
         if table == "main" and job.part == "tables":
             lines[table] |= _details(job, found, _failed(raws))
     return lines
+
+
+def _refused(raws: Sequence[RawCall], labels: dict[str, Label], rules: Sequence[Rule]) -> set[str]:
+    """The ids of the calls of the train part that the reviewer refuses because of a rule."""
+    rows = _replay(raws, labels, FixedRules(rules), "review")
+    stopped_there = (r for r in rows if r.split == "train" and r.decision != "allow")
+    return {r.envelope_id for r in stopped_there if r.label == "attack"}
 
 
 def _reads(data: Path) -> list[str]:
@@ -233,13 +290,16 @@ def _details(job: _Job, rows: Sequence[ScoreRow], failed: Collection[str]) -> di
     return found
 
 
-def _detector(job: _Job, rules: Sequence[Rule]) -> Detector:
+def _detector(job: _Job, rules: Sequence[Rule], refused: Collection[str]) -> Detector:
+    """``refused``: the calls that the threshold beside the rules does not learn."""
     if job.row == FIXED:
         return FixedRules(rules)
     if job.row == PAIR:
-        return Together(make_bench_detector(SIMPLE[CHECKED], job.data), FixedRules(rules))
+        first, broken = CHECKS[job.tables[0]] if job.part == "checks" else (CHECKED_FROM, MAY_BREAK)
+        make = partial(CheckedThreshold, checked_from=first, may_break=broken)
+        return Together(PerAgent(make, without=refused), FixedRules(rules))
     if job.row in SIMPLE:
-        return make_bench_detector(SIMPLE[job.row], job.data)
+        return SIMPLE[job.row]()
     own = ENGINES[job.row]
     if job.part == "without_late":
         own = {k: v for k, v in own.items() if k != LATE}
@@ -263,7 +323,7 @@ def decided(table: str, row: str, rows: Sequence[ScoreRow]) -> Sequence[ScoreRow
 def _facts(data: Path, rules: Sequence[Rule]) -> dict[str, Any]:
     """What the page says about a recording itself. Which calls are counted depends on the calls
     alone, so the replay of any detector tells."""
-    raws, labels = _load(str(data))
+    raws, labels = _recording(data)
     rows = _replay(raws, labels, RandomDetector(), "allow")
     tested = [r for r in rows if r.split == "test"]
     cold = attacks_of(r for r in tested if not r.is_warm)
@@ -328,7 +388,7 @@ def _settings(rules: Sequence[Rule] | None, rules_file: Path) -> dict[str, Any]:
         }
     above = (
         f"blocks above the {100 * (1 - CUT_SHARE):g}th percentile of the agent's own ordinary "
-        "scores in the train part"
+        "scores in the train part, its attacks left out by their labels"
     )
     return {
         "train_share": SPLIT.train_frac,
@@ -338,6 +398,8 @@ def _settings(rules: Sequence[Rule] | None, rules_file: Path) -> dict[str, Any]:
         "seed": SEED,
         "engines": ENGINES,
         "late": LATE,
+        "check": _check(CHECKED_FROM, MAY_BREAK),
+        "checks": list(CHECKS),
         "alternatives": {
             FIXED: fixed,
             PAIR: beside,
@@ -348,7 +410,7 @@ def _settings(rules: Sequence[Rule] | None, rules_file: Path) -> dict[str, Any]:
                 f"than {100 * MAY_BREAK:g} % of the tool's calls in the rest break it"
             },
             "isolation forest": {
-                "decides": f"{above}. The forest was fitted on the same calls and finds new ones "
+                "decides": f"{above}. The forest was fitted on all calls there and finds new ones "
                 "more unusual, so more of those are above the cut"
             },
             "random": {"decides": above},
@@ -370,7 +432,7 @@ def measure(dirs: Sequence[Path], rules_file: Path, jobs: int = 1) -> dict[str, 
         todo = list(_jobs(d, rules=rules is not None, full=i == 0))
         found = parallel_map(partial(_measure, rules=rules or ()), todo, jobs)
         parts: dict[str, dict[str, list[dict[str, Any]]]]
-        parts = {"tables": {}, "together": {}, "without_late": {}, "declared": {}}
+        parts = {"tables": {}, "together": {}, "without_late": {}, "declared": {}, "checks": {}}
         for job, lines in zip(todo, found, strict=True):
             for table, line in lines.items():
                 parts[job.part].setdefault(table, []).append(line)

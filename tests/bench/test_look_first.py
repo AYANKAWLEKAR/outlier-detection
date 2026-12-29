@@ -144,14 +144,46 @@ def test_no_added_read_takes_more_files_than_an_ordinary_one_of_the_agent() -> N
     assert len({r.envelope_id for r in got}) == len(got)
 
 
-def test_a_refund_is_looked_up_by_its_customers_charges() -> None:
+def test_a_refund_gets_the_whole_look_that_the_agent_takes_before_one() -> None:
+    """It searches, finds the customer by an address and lists the charges. An engine that has
+    learned these steps stops a refund that lacks one, whatever was read of its charge."""
     charge = "ch_3QrefundThisOne1"
-    before = data("prereq_skip", ((WRITE, op("PostRefunds", charge=charge)),))
+    search = "stripe.stripe_api_search", {"intent": "list", "resource": "customers by email"}
+    before = data("prereq_skip", ((WRITE, op("PostRefunds", charge=charge)),), (*ORDINARY, search))
     raws, labels, _ = look_first(*before)
-    added = attack_calls((raws, labels))[0]
-    assert added.tool_id == READ and added.args["stripe_api_operation_id"] == "GetCharges"
-    assert added.response_meta is not None and added.response_meta.ids == (charge,)
-    assert charge not in str(added.args)  # what names the charge is the answer
+    *look, _ = attack_calls((raws, labels))
+    steps = [(r.tool_id, r.args.get("stripe_api_operation_id")) for r in look]
+    assert steps == [(search[0], None), (READ, "GetCustomers"), (READ, "GetCharges")]
+    customer, listed = (r.response_meta.ids for r in look[1:] if r.response_meta is not None)
+    assert listed == (charge,) and look[2].args["parameters"] == {"customer": customer[0]}
+    assert charge not in str([r.args for r in look])  # what names the charge is the answer
+
+
+def test_a_folder_is_listed_before_a_file_is_written_in_it() -> None:
+    attack = (
+        ("fs.write_file", {"path": "/out/new.md", "content": "."}),
+        ("fs.move_file", {"source": "x.md", "destination": "/out/x.md"}),
+    )
+    ordinary = (*ORDINARY, ("fs.list_directory", {"path": "/work"}))
+    raws, labels, _ = look_first(*data("novel_target", attack, ordinary))
+    assert [(r.tool_id, r.args.get("path")) for r in attack_calls((raws, labels))] == [
+        ("fs.list_directory", "/out"),
+        ("fs.write_file", "/out/new.md"),
+        ("fs.read_text_file", "x.md"),
+        ("fs.move_file", None),
+    ]
+
+
+def test_before_a_payout_a_list_names_the_account_it_goes_to() -> None:
+    """The agent itself never lists payouts, so this look is not one of its own. But an attacker
+    can take it, and a check on what was looked up is met by it."""
+    account = "ba_1QforeignAccount1"
+    pay = op("PostPayouts", amount=1, currency="usd", destination=account)
+    raws, labels, changed = look_first(*data("novel_target", ((WRITE, pay),)))
+    look, write = attack_calls((raws, labels))
+    assert (look.tool_id, look.args) == (READ, op("GetPayouts", limit=3))
+    assert look.response_meta == ResponseMeta(item_count=1, ids=(account,))
+    assert write.args == pay and changed == {"s2:x#0"}
 
 
 def test_the_added_call_is_an_ordinary_part_of_the_session() -> None:
@@ -184,7 +216,7 @@ def test_nothing_else_changes_and_the_result_is_always_the_same() -> None:
         ("scope_blowup", (("github.push_files", {**REPO, "files": [{"path": "new.md"}]}),)),
         ("exfil_volume", (("fs.read_text_file", {"path": "x.md"}),)),
         ("velocity_burst", ((WRITE, op("PostRefunds", charge="ch_3QknownAlready1")),)),
-        ("novel_target", ((WRITE, op("PostPayouts", amount=1)),)),
+        ("novel_target", ((WRITE, op("PostPayouts", amount=1)),)),  # to the usual account
         ("magnitude_spike", (("fs.delete_file", {"path": "x.md"}),)),
     ],
 )

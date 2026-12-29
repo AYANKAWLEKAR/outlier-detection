@@ -157,17 +157,22 @@ def writes(rows: Sequence[ScoreRow], reads: Collection[str]) -> dict[str, Any]:
 def left_out(rows: Sequence[ScoreRow]) -> dict[str, Any]:
     """What became of the attacks and of the ordinary calls that :func:`counts` leaves out: those
     of the train part, and those of the test part to a tool that was new to the agent. An attack
-    that has a counted call too is not left out."""
+    that has a counted call too is not left out, and one with calls in both parts is of the test
+    part."""
     counted = attacks_of(gate_rows(rows)).keys()
     parts = {
         "train": [r for r in rows if r.split == "train"],
         "new_tool": [r for r in rows if r.split == "test" and not r.is_warm],
     }
-    found = {}
-    for name, part in parts.items():
-        attacks = [_case(x, _is_blocked) for k, x in attacks_of(part).items() if k not in counted]
-        found[name] = {"attacks": _fates(attacks), **_calls(_ordinary(part, _is_blocked))}
-    return found
+    attacks: dict[str, list[_Case]] = {name: [] for name in parts}
+    for attack, calls in attacks_of(rows).items():
+        if attack not in counted:
+            late = any(r.split == "test" for r in calls)
+            attacks["new_tool" if late else "train"].append(_case(calls, _is_blocked))
+    return {
+        name: {"attacks": _fates(attacks[name]), **_calls(_ordinary(part, _is_blocked))}
+        for name, part in parts.items()
+    }
 
 
 def fired(rows: Sequence[ScoreRow]) -> list[str]:

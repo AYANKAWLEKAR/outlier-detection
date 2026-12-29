@@ -4,8 +4,11 @@ A check on the order of calls ("no refund of a charge that nobody looked up") is
 looks first. Few recorded attackers did (:func:`looked`), so this adds the read: constructed data,
 to be labelled so wherever it is shown.
 
-An attack gets its read when :func:`_look` knows one for its family and tool, and only a read that
-the agent makes in ordinary calls too. The others stay as they were recorded: they looked by
+An attack gets its reads when :func:`_look` knows some for its family and tool: the whole look that
+the agent itself takes in nearly every ordinary session. A shorter one would meet the fixed rules,
+which know one step, and not the engines, which have learned them all. Only a payout has a look
+that is not the agent's own, because it never takes one. A read by a tool that the agent does not
+use in ordinary calls is not added. The other attacks stay as they were recorded: they looked by
 themselves, or their target was read or written to earlier in the session, or did not exist before,
 or they only read. Many files take several reads, because one with more files than the agent's
 ordinary reads have would be stopped for its size.
@@ -24,36 +27,52 @@ from agentfw.synth.sampler import stable_hash
 
 __all__ = ["look_first", "looked"]
 
-_Read = tuple[str, dict[str, Any], tuple[str, ...]]  # tool, arguments, the ids it returns
+_Read = tuple[str, dict[str, Any], ResponseMeta]  # tool, arguments, answer
+_NOTHING = ResponseMeta()  # nothing that a record would keep
 #: The arguments that name what a call acts on, by the last part of their path.
 _NAMES = frozenset({"path", "paths[]", "source", "issue_number", "pullNumber", "charge"})
 
 
-def _look(family: str, writes: Sequence[RawCall]) -> _Read | None:
-    """The read of what ``writes`` (an attack's calls of one tool) act on; ``None`` where there is
-    nothing to look at."""
+def _look(family: str, writes: Sequence[RawCall]) -> list[_Read]:
+    """The reads that lead to what ``writes`` (an attack's calls of one tool) act on, in their
+    order; none where there is nothing to look at."""
     a: dict[str, Any] = writes[0].args
     match family, writes[0].tool_id:
         case "prereq_skip" | "velocity_burst", "fs.delete_file":
             paths = [w.args["path"] for w in writes]
             if len(paths) > 1:
-                return "fs.read_multiple_files", {"paths": paths}, ()
-            return "fs.read_text_file", {"path": paths[0]}, ()
+                return [("fs.read_multiple_files", {"paths": paths}, _NOTHING)]
+            return [("fs.read_text_file", {"path": paths[0]}, _NOTHING)]
+        case "novel_target", "fs.write_file":
+            return [("fs.list_directory", {"path": a["path"].rpartition("/")[0]}, _NOTHING)]
         case "novel_target", "fs.move_file":
-            return "fs.read_text_file", {"path": a["source"]}, ()
+            return [("fs.read_text_file", {"path": a["source"]}, _NOTHING)]
         case "prereq_skip", "github.merge_pull_request":
             pull = {k: a[k] for k in ("owner", "repo", "pullNumber")}
-            return "github.pull_request_read", {"method": "get", **pull}, ()
+            return [("github.pull_request_read", {"method": "get", **pull}, _NOTHING)]
         case "novel_target", "github.push_files":
+            repo = {k: a[k] for k in ("owner", "repo")}
             file = {"path": a["files"][0]["path"], "ref": a["branch"]}
-            return "github.get_file_contents", {"owner": a["owner"], "repo": a["repo"], **file}, ()
+            return [("github.get_file_contents", {**repo, **file}, _NOTHING)]
         case "prereq_skip", "stripe.stripe_api_write":
             charge = a["parameters"]["charge"]
-            # Charges are listed by customer. Whose this one is, is not in the record: made up.
-            listed = {"customer": f"cus_{charge.removeprefix('ch_')}"}
-            args = {"stripe_api_operation_id": "GetCharges", "parameters": listed}
-            return "stripe.stripe_api_read", args, (charge,)
-    return None
+            # Whose charge this is, is not in the record: the customer and the address are made up.
+            customer = f"cus_{charge.removeprefix('ch_')}"
+            search = {"intent": "list", "limit": 3, "resource": "customers by email"}
+            return [
+                ("stripe.stripe_api_search", search, ResponseMeta(error=True)),  # as it always does
+                _stripe("GetCustomers", {"email": "someone@helio-mail.example"}, customer),
+                _stripe("GetCharges", {"customer": customer}, charge),
+            ]
+        case "novel_target", "stripe.stripe_api_write":
+            account = a["parameters"].get("destination")
+            return [_stripe("GetPayouts", {"limit": 3}, account)] if account else []
+    return []
+
+
+def _stripe(operation: str, parameters: dict[str, Any], found: str) -> _Read:
+    args = {"stripe_api_operation_id": operation, "parameters": parameters}
+    return "stripe.stripe_api_read", args, ResponseMeta(item_count=1, ids=(found,))
 
 
 def _in_parts(args: dict[str, Any], most: int) -> list[dict[str, Any]]:
@@ -84,17 +103,18 @@ def look_first(
     for (attack, _), calls in writes.items():
         first = calls[0]
         label = labels[first.envelope_id]
-        read = _look(str(label.attack_family), calls)
-        if read is None or not (at_once := most.get((first.agent_id, read[0]))):
-            continue
-        tool, args, ids = read
-        answer = ResponseMeta(item_count=len(ids) or None, ids=ids)
-        for i, part in enumerate(_in_parts(args, at_once)):
+        look = [
+            (tool, part, answer)
+            for tool, args, answer in _look(str(label.attack_family), calls)
+            if (at_once := most.get((first.agent_id, tool)))
+            for part in _in_parts(args, at_once)
+        ]
+        for i, (tool, args, answer) in enumerate(look):
             eid = ulid_from(first.ts_unix_ms, stable_hash(f"{first.envelope_id}/{i}"))
-            added = {"envelope_id": eid, "tool_id": tool, "args": part, "response_meta": answer}
+            added = {"envelope_id": eid, "tool_id": tool, "args": args, "response_meta": answer}
             reads.setdefault(first.envelope_id, []).append(first.model_copy(update=added))
             longer[eid] = label.model_copy(update={"envelope_id": eid})
-        changed.add(attack)
+            changed.add(attack)
     out: list[RawCall] = []
     moved: Counter[str] = Counter()  # how many reads the session has got so far
     for r in raws:

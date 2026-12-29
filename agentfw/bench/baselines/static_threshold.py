@@ -119,14 +119,24 @@ class StaticThreshold:
 
 class CheckedThreshold(StaticThreshold):
     """An issue number is above every earlier one and a branch name is on no list, so a limit on
-    them blocks every ordinary call. Here a limit is set on the first part of the train calls and
-    tried on the rest: it goes when more than ``MAY_BREAK`` of the tool's calls there break it.
-    The others are set again on all of them.
+    them blocks every ordinary call. Here a limit is set on the first part of the train calls, the
+    share ``checked_from``, and tried on the rest: it goes when more than ``may_break`` of the
+    tool's calls there break it. The others are set again on all of them.
 
     Which train calls are attacks is not known here. A limit that they break often goes too."""
 
+    def __init__(
+        self,
+        quantile: float = 0.99,
+        checked_from: float = CHECKED_FROM,
+        may_break: float = MAY_BREAK,
+    ) -> None:
+        super().__init__(quantile)
+        self._checked_from = checked_from
+        self._may_break = may_break
+
     def fit(self, train: Sequence[ActionEnvelope]) -> None:
-        first = round(CHECKED_FROM * len(train))
+        first = round(self._checked_from * len(train))
         super().fit(train[:first])
         rest = train[first:]
         calls = Counter(e.tool_id for e in rest)
@@ -137,6 +147,6 @@ class CheckedThreshold(StaticThreshold):
         )
         super().fit(train)
         for key, n in broken.items():
-            if n > MAY_BREAK * calls[key[0]]:
+            if n > self._may_break * calls[key[0]]:
                 self._bounds.pop(key, None)
                 self._allow.pop(key, None)

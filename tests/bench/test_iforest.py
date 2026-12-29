@@ -95,3 +95,33 @@ def test_high_cardinality_categorical_ignored_and_missing_filled() -> None:
 
 def test_registry_entry() -> None:
     assert isinstance(make_detector("isolation_forest", seed=1), IsolationForestBaseline)
+
+
+def test_a_score_as_it_comes_leaves_room_above_a_cut_for_all_tools_of_an_agent() -> None:
+    """A quarter of the deletions is of a rarer kind. Scaled for each tool, they score 1 like the
+    most unusual payment, so a cut that lets 99 % of all calls pass ends up there, and nothing is
+    above it. As they come, the scores of both tools can be compared."""
+    pays = [make_env(tool_id="s.pay", args={"amount": 100.0 + i % 23 + i % 7}) for i in range(300)]
+    deletes = [
+        make_env(tool_id="s.delete", args={"mode": "one" if i % 4 else "all"}) for i in range(60)
+    ]
+    far = make_env(tool_id="s.pay", args={"amount": 5000.0})
+
+    def room(scaled: bool) -> float:
+        det = IsolationForestBaseline(scaled=scaled)
+        det.fit([*pays, *deletes])
+        scores = sorted(det.score(e).fused_score for e in (*pays, *deletes))
+        return det.score(far).fused_score - scores[int(0.99 * len(scores)) - 1]
+
+    assert room(scaled=True) == 0 < room(scaled=False)
+
+
+def test_a_score_as_it_comes_is_the_one_told_beside_the_scaled_one() -> None:
+    calls = [make_env(args={"amount": float(i % 17)}) for i in range(60)]
+    raw, scaled = IsolationForestBaseline(scaled=False), IsolationForestBaseline()
+    raw.fit(calls)
+    scaled.fit(calls)
+    for e in (calls[0], make_env(args={"amount": 400.0})):
+        got = raw.score(e)
+        assert got.fused_score == got.per_detector[0].score
+        assert got.fused_score == scaled.score(e).per_detector[0].evidence["raw"]

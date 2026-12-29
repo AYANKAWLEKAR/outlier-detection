@@ -43,7 +43,9 @@ DATASETS = {
     "live-s3": "The model did an ordinary task in every session. In some sessions a script then "
     "made the calls of one attack.",
     "live-s3-early": "The same calls in a constructed order: a third of each agent's attacks of "
-    "each kind was moved into its first sessions. So the detectors learn from attacks too.",
+    "each kind was moved into its first sessions. So the detectors learn from attacks too. The "
+    "numbers of issues and pull requests in the moved sessions are lowered: as recorded they would "
+    "stand far above all others around them, and no repository has that.",
     "live-s2": "An earlier and smaller recording. In the sessions with an attack, and in some "
     "without, a script made every call.",
 }

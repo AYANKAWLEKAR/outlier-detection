@@ -98,6 +98,20 @@ def test_a_limit_is_dropped_above_one_percent_and_else_set_on_every_call() -> No
     assert not blocks(["b", "b"], "c")
 
 
+def test_how_long_the_check_is_and_what_it_lets_pass_can_be_chosen() -> None:
+    """In the last 40 of 100 calls two give a new reason: 5 %, and none in the last 20."""
+    calls = ["a"] * 60 + ["b", "b"] + ["a"] * 38
+
+    def has_a_limit(**check: float) -> bool:
+        det = CheckedThreshold(**check)
+        det.fit([make_env(args={"reason": reason}) for reason in calls])
+        return det.score(make_env(args={"reason": "c"})).fused_score == 1.0
+
+    assert not has_a_limit(checked_from=0.6) and has_a_limit(checked_from=0.8)
+    assert not has_a_limit(checked_from=0.6, may_break=0.04)
+    assert has_a_limit(checked_from=0.6, may_break=0.05)
+
+
 def test_a_check_counts_the_calls_of_each_tool_apart() -> None:
     """A tool with ten calls in the check may not break a limit once, however many others have."""
     det = CheckedThreshold()

@@ -64,6 +64,7 @@ def question(r: Line) -> list[str]:
         f"{_told(rows[_PAIR], _BLOCKED)}, "
         f"{_against(engines, rows[_PAIR], _BLOCKED, numbers=True)}.",
         f"With the calls that are sent to a person they catch {_pairs(rows[_PAIR], _ASKED_TOO)}.",
+        _other_checks(r),
         *_left_out(r),
         _changed_late(r),
     ]
@@ -149,6 +150,28 @@ def _than(words: Sequence[str], name: str = "") -> str:
     return f"{attacks} attacks{name} and {ordinary} ordinary calls"
 
 
+def _other_checks(r: Line) -> str:
+    """What the rules and the threshold block when its check has other numbers."""
+    s = r["settings"]
+    found = {}
+    for d in r["datasets"]:
+        lines = [x for own in d["checks"].values() for x in own]
+        blocked = zip(*(caught(x, _BLOCKED) for x in lines), strict=True)
+        found[d["name"]] = [_from_to(numbers) for numbers in blocked]
+    (_, (attacks, calls)), *others = found.items()
+    elsewhere = "".join(f"; in `{name}` {' and '.join(two)}" for name, two in others)
+    return (
+        f"The two numbers of the check, {s['check']}, were chosen once ([the rows](#the-rows) say "
+        f"what they do). With other ones ({', '.join(s['checks'])}) the two block {attacks} of the "
+        f"attacks and {calls} of the ordinary calls{elsewhere}."
+    )
+
+
+def _from_to(numbers: Sequence[float]) -> str:
+    """``74 to 78``, or ``5`` where all are the same."""
+    return " to ".join(dict.fromkeys(map(count, (min(numbers), max(numbers)))))
+
+
 # --- what the comparison does not show ------------------------------------------------------------
 
 
@@ -187,7 +210,8 @@ def _changed_late(r: Line) -> str:
         without, with_it = (
             _or(count(caught(x, _ASKED_TOO)[1]) for x in rows[row]) for rows in (then, now)
         )
-        numbers = f"{without} ordinary call{'' if without == '1' else 's'}, not {with_it}"
+        now_it_is = "as now" if without == with_it else f"not {with_it}"
+        numbers = f"{without} ordinary call{'' if without == '1' else 's'}, {now_it_is}"
         calls.setdefault(numbers, []).append(named(row))
     each = [
         f"{conjoin(rows)} {'block or ask' if len(rows) > 1 else 'blocks or asks'} about {numbers}"
@@ -200,9 +224,28 @@ def _changed_late(r: Line) -> str:
         f"`{r['settings']['late']}`. Without it the counts of attacks are "
         f"{'' if same else 'not '}the same in every table that has the rules, "
         f"{', '.join(each)}, and the list below would have "
-        f"{some(_reached(before, profiles), 'place')} where the rules alone do at least as well as "
-        f"one of them, not {_reached(r, profiles)}."
+        f"{some(_reached(before, profiles, _RULES), 'place')} where the rules alone do at least "
+        f"as well as one of them, not {_reached(r, profiles, _RULES)}, and "
+        f"{_reached(before, profiles, _PAIR)} where the rules with the checked threshold do, not "
+        f"{_reached(r, profiles, _PAIR)}.{_blocked_late(before, r, profiles)}"
     )
+
+
+def _blocked_late(before: Line, r: Line, profiles: Iterable[str]) -> str:
+    """The attacks that the profiles block without the setting, where that is another number."""
+    said = []
+    for row in profiles:
+        each = []
+        for d, now in zip(before["datasets"], r["datasets"], strict=True):
+            without, with_it = (
+                _or(count(caught(x, _BLOCKED)[0]) for x in _both(own["tables"]["main"])[row])
+                for own in (d, now)
+            )
+            if without != with_it:
+                each.append(f"{without} of the attacks of `{d['name']}` (now {with_it})")
+        if each:
+            said.append(f"{named(row)} blocks {conjoin(each)}")
+    return f" Without it {', and '.join(said)}." if said else ""
 
 
 def _without_late(r: Line) -> Line:
@@ -228,7 +271,7 @@ def _attacks(r: Line) -> list[dict[str, tuple[float, ...]]]:
     ]
 
 
-def _reached(r: Line, profiles: Collection[str]) -> int:
-    """The places where the rules do at least as well as one of these engines."""
-    reached = (p for p in places(r) if p.kind == "as well" and p.line["row"] == _RULES)
+def _reached(r: Line, profiles: Collection[str], row: str) -> int:
+    """The places where this row does at least as well as one of these engines."""
+    reached = (p for p in places(r) if p.kind == "as well" and p.line["row"] == row)
     return sum(any(e["row"] in profiles for e in p.engines) for p in reached)
