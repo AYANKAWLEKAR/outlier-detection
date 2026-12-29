@@ -118,6 +118,21 @@ def test_a_refused_call_is_no_step(o: Outcome, restart: bool, tmp_path: Path) ->
     assert rec.c2[f"{B}|{C}"] == {A: 1} and D not in rec.tools
 
 
+@pytest.mark.parametrize("o", [Outcome.BLOCKED, Outcome.DENIED])
+def test_where_a_refused_call_is_a_step_a_round_with_one_counts_once_too(o: Outcome) -> None:
+    """Without ``forget_refused`` the next call comes after the refused one, every time."""
+    eng, s = Engine(ON), Session()
+    for tool in (A, B, C, D) * 5:
+        step(eng, s, tool, {}, ResponseMeta(), o if tool == C else Outcome.APPROVED)
+    assert record(eng).c2 == {
+        "<s>|<s>": {A: 1},
+        f"<s>|{A}": {B: 1},
+        f"{B}|{C}": {D: 1},
+        f"{C}|{D}": {A: 1},
+        f"{D}|{A}": {B: 1},
+    }
+
+
 def test_a_step_that_failed_was_taken() -> None:
     """A round done again because something in it failed says nothing new either."""
     eng = Engine(ON)

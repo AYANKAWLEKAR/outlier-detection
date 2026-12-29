@@ -396,7 +396,8 @@ class FirstTime:
         args = self._counts(e.agent_id, e.tool_id)
         if args is not None and ("argument" in kinds or "more" in kinds):
             new = [x for x, holds in argument_names(e).items() if args.is_new(x, holds)]
-            args.count(set(chain.from_iterable(args.places(new).values())), self._session(e))
+            if new:  # the further ones can all be texts in known arguments
+                args.count(set(chain.from_iterable(args.places(new).values())), self._session(e))
 
     def _session(self, e: ActionEnvelope) -> str | None:
         return session_day(e.session_id, e.ts_unix_ms) if self._cfg.learn_per_call else None

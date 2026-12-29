@@ -666,6 +666,15 @@ def test_names_past_those_a_person_reads_count_as_well() -> None:
     assert (counts(eng).n, round(counts(eng).fresh[""][0])) == (61, 1)
 
 
+def test_more_than_a_person_reads_and_no_new_name_counts_nothing() -> None:
+    """Else each held call of that kind makes a new name look rarer than it is."""
+    eng, usual = Engine(EACH, hints=HINTS), [f"part_{i:02d}" for i in range(ASKED_MAX + 2)]
+    for i in range(60):
+        send(eng, dict.fromkeys(usual, i % 50 + 40), Outcome.APPROVED)
+    assert asked(send(eng, dict.fromkeys(usual, "90_000")))[-1] == ("more", None)
+    assert counts(eng).n == 60
+
+
 # -- a tool ----------------------------------------------------------------------------------------
 
 

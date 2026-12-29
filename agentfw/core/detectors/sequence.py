@@ -1087,11 +1087,13 @@ class SequenceDetector:
 
     def _again(self, e: ActionEnvelope) -> bool:
         """Did the session take this step before, the tool after the same two, as far as it
-        remembers the calls that ran? Then it says nothing new (``learn_per_call``)."""
-        if not self._cfg.learn_per_call:
+        remembers its calls? Then it says nothing new (``learn_per_call``)."""
+        cfg = self._cfg
+        if not cfg.learn_per_call:
             return False
-        ran = [r.tool_id for r in e.recent if r.ran]
-        steps = list(zip(ran, ran[1:], ran[2:], strict=False))
+        no_step = cfg.forget_refused or cfg.strict_rules  # a refused call, as in ``Engine._judged``
+        before = [r.tool_id for r in e.recent if r.ran or not no_step]
+        steps = list(zip(before, before[1:], before[2:], strict=False))
         return (*e.prior_tools[-2:], e.tool_id) in steps
 
     def _validate(self, e: ActionEnvelope) -> None:
