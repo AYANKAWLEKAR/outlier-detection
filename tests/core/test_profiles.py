@@ -18,7 +18,8 @@ HOLD_FIXED = {
     "ask_while_learning": True,
     "seq_prereq_acyclic": True,
     "lenient_reads": True,
-    "forget_refused_ids": True,
+    "forget_refused": True,
+    "learn_per_call": True,
 }
 
 

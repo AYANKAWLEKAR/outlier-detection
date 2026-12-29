@@ -131,11 +131,18 @@ class EngineConfig:
     # Lenient reads (2026-12-28, opt-in; needs cal_fixed and the kinds the tools declare). A read
     # changes nothing, but one in an unusual order, or of a record never read before, was stopped
     # like a write, and with it the look-up a write asks for. True: for a declared read the order
-    # only adds to a burst of calls, and a new record id only backs up another reason, once the
-    # argument has brought ``type_min_obs`` different ones; far more new ones in a day than on any
-    # recent day are a question of their own. Every other new value, how much is read and how fast
-    # is judged as before. docs/decisions/020-opt-in-profiles.md.
+    # only adds to a burst of calls, and a new record id only backs up another reason, once
+    # ``type_min_obs`` calls each brought a new one; far more new ones in a day than on any recent
+    # day are a question of their own, also where a record has a number for a name. Every other new
+    # value, how much is read and how fast is judged as before.
+    # docs/decisions/020-opt-in-profiles.md.
     lenient_reads: bool = False
+    # Learn per call (2026-12-28, opt-in). False: every element of a list is learned as if it were a
+    # call, and a value used twice by one task as a value used again, so one approved list of fifty
+    # new files makes new files ordinary, and an agent whose every task has its own branch looks as
+    # if it kept to a few. True: one call is one example, and what counts as used again is what a
+    # second session used. docs/decisions/020-opt-in-profiles.md.
+    learn_per_call: bool = False
     # Age discount (F6, Task 2.3): ``s_trans`` of a tool this agent has used fewer than ``age_h``
     # times is scaled by ``ω = c0[tool] / age_h`` (0 at first use, 1 from the ``age_h``-th
     # earlier use on), or by 1 once an irreversible call named it a producer (``ValidatedRecord``).
@@ -158,17 +165,18 @@ class EngineConfig:
     # approval or ``Engine.accept_order`` lets the new way in. False = no change at all.
     # docs/superpowers/specs/2026-12-27-strict-rules-design.md.
     strict_rules: bool = False
-    # Refused ids (2026-12-28, opt-in). Id flow asks whether an id was seen earlier in the session.
-    # False: a stopped call has named its own target, so sending it again passes, and so does a
-    # look-up of an id that does not exist. True: only calls that ran and did not fail make an id
-    # known. ``strict_rules`` keeps its own, narrower record of what was looked up.
-    # docs/decisions/020-opt-in-profiles.md.
-    forget_refused_ids: bool = False
+    # Refused calls (2026-12-28, opt-in). False: a stopped call counts as a step that was made and
+    # has named its own target, so sending it again passes, and so does a look-up of an id that does
+    # not exist. True: a refused call leaves the session as it was, and only calls that did not fail
+    # make an id known. ``strict_rules`` does the first by itself and keeps its own, narrower record
+    # of what was looked up. docs/decisions/020-opt-in-profiles.md.
+    forget_refused: bool = False
     # First times (2026-12-28, opt-in): a field is judged by its own history, and one without a
     # history by nothing, so a target named in another argument or an amount sent as text passed.
-    # True: a person is asked when an agent uses a tool or an argument for the first time, or sends
-    # a text where a number belongs; with ``strict_rules`` also when a write names nothing that was
-    # looked up although its tool's calls do. Never more than asked. Needs ``hold_from_start``.
+    # True: a person is asked when an agent uses a tool or an argument for the first time, turns a
+    # switch it always left as it was, or sends a text where numbers, ids, addresses or links are
+    # usual; with ``strict_rules`` also when a write names nothing that was looked up although its
+    # tool's calls do. Never more than asked. Needs ``hold_from_start``.
     # docs/decisions/020-opt-in-profiles.md.
     ask_first_time: bool = False
     # An agent's first uses of a tool (2026-12-28, opt-in): a score is worth as much as is known, so
@@ -361,7 +369,8 @@ _HOLD_FIXED: Final = {
     "ask_while_learning": True,
     "seq_prereq_acyclic": True,
     "lenient_reads": True,
-    "forget_refused_ids": True,
+    "forget_refused": True,
+    "learn_per_call": True,
 }
 #: Opt-in profiles, simplest first (docs/decisions/020-opt-in-profiles.md). The default engine has
 #: none of these settings.

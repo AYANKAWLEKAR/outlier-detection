@@ -5,11 +5,13 @@ Session context per ``session_id`` (``SessionTracker``): the last ``k`` tools, t
 the recent-call ring of the vital signs (F2).
 
 Tools, ids seen and the previous response count every call, whatever became of it.
-``ActionEnvelope.executed`` holds what the calls that ran left behind, for ``strict_rules``: a
+``ActionEnvelope.executed`` holds what the calls that ran left behind, for the opt-in profiles: a
 blocked or denied call moves nothing there (``SessionTracker.observe`` is told the outcome, as
-``Engine.update`` is), and an id is in it only when a call returned it without having been given
-it, so no call makes its own target known. ``Executed.used`` names every tool that ran in the
-session, beyond the last ``k``.
+``Engine.update`` is). ``tools``, ``prev`` and ``seen`` take the place of the three above
+(``forget_refused``; the first two also with ``strict_rules``). ``returned`` holds an id only when a
+call returned it without having been given it, so that no call makes its own target known
+(``strict_rules``). ``used`` names every tool that ran in the session, beyond the last ``k``
+(``seq_prereq_acyclic``).
 
 Read index (``core.read_index``): which tools' successful calls named each value. ``normalize``
 looks the call's values up in it (``ActionEnvelope.named_by``); ``observe`` adds them to it.
@@ -47,7 +49,7 @@ from agentfw.core.envelope import (
 from agentfw.core.fingerprint import arg_tokens, call_fingerprint
 from agentfw.core.ledger import ArtifactLedger
 from agentfw.core.patterns import MAX_DEPTH, address_domains, id_prefix, is_id_like, url_host
-from agentfw.core.read_index import ReadIndex, value_hashes
+from agentfw.core.read_index import ReadIndex, value_hashes, value_text
 from agentfw.core.sketch.bloom import BloomFilter
 from agentfw.core.state import json_line
 
@@ -63,12 +65,13 @@ _NO_CALLS = Executed((), None, _NO_IDS, _NO_IDS, frozenset())
 _Out = dict[str, list[Scalar]]
 
 
-def _emit_scalar(path: str, v: object, flat: _Out, derived: _Out) -> None:
+def _emit_scalar(path: str, v: object, flat: _Out, derived: _Out, unread: set[str]) -> None:
     if v is None or isinstance(v, bool | int | float):
         flat.setdefault(path, []).append(v)
         return
     s = v if isinstance(v, str) else str(v)
-    if len(s) >= FREETEXT_MIN_LEN:
+    long = len(s) >= FREETEXT_MIN_LEN
+    if long:
         derived.setdefault(f"{path}.__strlen__", []).append(len(s))
     else:
         flat.setdefault(path, []).append(s)
@@ -76,35 +79,39 @@ def _emit_scalar(path: str, v: object, flat: _Out, derived: _Out) -> None:
         derived.setdefault(f"{path}.__domain__", []).extend(doms)
     if (host := url_host(s)) is not None:
         derived.setdefault(f"{path}.__host__", []).append(host)
-    if len(s) < FREETEXT_MIN_LEN and (pre := id_prefix(s)) is not None:
+    if long:
+        if not doms and host is None:
+            unread.add(path)
+    elif (pre := id_prefix(s)) is not None:
         derived.setdefault(f"{path}.__prefix__", []).append(pre)
 
 
-def _walk(path: str, v: object, depth: int, flat: _Out, derived: _Out) -> None:
+def _walk(path: str, v: object, depth: int, flat: _Out, derived: _Out, unread: set[str]) -> None:
     if isinstance(v, Mapping):
         if depth >= MAX_DEPTH:
             derived.setdefault(f"{path}.__truncated__", []).append(1)
             return
         for k, child in v.items():
-            _walk(f"{path}.{k}" if path else str(k), child, depth + 1, flat, derived)
+            _walk(f"{path}.{k}" if path else str(k), child, depth + 1, flat, derived, unread)
     elif isinstance(v, list | tuple):
         if depth >= MAX_DEPTH:
             derived.setdefault(f"{path}.__truncated__", []).append(1)
             return
         derived.setdefault(f"{path}.__len__", []).append(len(v))
         for child in v:
-            _walk(f"{path}[]", child, depth + 1, flat, derived)
+            _walk(f"{path}[]", child, depth + 1, flat, derived, unread)
     else:
-        _emit_scalar(path, v, flat, derived)
+        _emit_scalar(path, v, flat, derived, unread)
 
 
 def flatten(
-    args: Mapping[str, object],
+    args: Mapping[str, object], unread: set[str] | None = None
 ) -> tuple[dict[str, tuple[Scalar, ...]], dict[str, tuple[Scalar, ...]]]:
-    """Return (flat_args, derived). Never raises on odd shapes."""
+    """Return (flat_args, derived), and add to ``unread`` the paths of long texts that name no
+    address and no link. Never raises on odd shapes."""
     flat: _Out = {}
     derived: _Out = {}
-    _walk("", args, 0, flat, derived)
+    _walk("", args, 0, flat, derived, set() if unread is None else unread)
     return (
         {k: tuple(v) for k, v in flat.items()},
         {k: tuple(v) for k, v in derived.items()},
@@ -184,7 +191,7 @@ class _Ran:
             for v in (*given, *ids):
                 self.seen.add(v, max_ids)
         if ids:  # not what it was given itself, whatever that looks like
-            own = {str(v) for vals in e.flat_args.values() for v in vals}
+            own = {value_text(v) for vals in e.flat_args.values() for v in vals}
             for v in ids:
                 if v not in own:
                     self.returned.add(v, max_ids)
@@ -299,8 +306,7 @@ class SessionTracker:
 
     def observe(self, e: ActionEnvelope, outcome: Outcome = Outcome.ALLOWED) -> None:
         """Record a call. ``outcome`` is what ``Engine.update`` was given: say so when a call was
-        blocked or denied, or ``strict_rules`` takes it for a step that was made and
-        ``forget_refused_ids`` takes its ids for known."""
+        blocked or denied, or ``forget_refused`` and ``strict_rules`` take it for one that ran."""
         s = self._sessions.get(e.session_id)
         if s is None:
             s = self._sessions[e.session_id] = _Session(
@@ -414,7 +420,8 @@ class SessionTracker:
 
 def normalize(raw: RawCall, tracker: SessionTracker) -> ActionEnvelope:
     """Build an envelope from a raw call. Reads the tracker; never observes."""
-    flat, derived = flatten(raw.args)
+    unread: set[str] = set()
+    flat, derived = flatten(raw.args, unread)
     prior_tools, ids_seen, prev = tracker.snapshot(raw.session_id)
     ledger = tracker.ledger(raw.session_id)
     refs = (_EMPTY_LEDGER if ledger is None else ledger).refs_for(flat, raw.task_ids)
@@ -446,5 +453,6 @@ def normalize(raw: RawCall, tracker: SessionTracker) -> ActionEnvelope:
         arg_hashes=hashes,
         named_by=index.named_by(hashes),
         index_truncated=index.truncated,
+        unread=frozenset(unread),
         executed=tracker.executed(raw.session_id),
     )

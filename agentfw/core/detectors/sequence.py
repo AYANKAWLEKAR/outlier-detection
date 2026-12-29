@@ -21,8 +21,9 @@ found before the other, and both rules would stop the first call of every new se
 plain which comes first: X stays one when it had run before the session's first Y in at least
 ``prereq_rate`` of ``_FIRST_MIN`` or more sessions (``ActionEnvelope.executed.used``; the record's
 ``first``). An agent that does many tasks in one session shows nowhere else that it approves before
-it pays. And where those sessions show that Y's first call comes without X, X is not asked of a
-session's first Y, only of later ones.
+it pays. A session's first Y is itself judged by those sessions: a missing X scores the share of
+them that had it, where that is less than its share of all Y. ``prereq_missing`` is then the first
+of those that reach ``prereq_rate``, else the one with the highest share.
 With ``lenient_reads`` a tool declared a read may be called in any order: (a) and (b) then score
 at most just above ``fusion_bonus_gate``, the evidence says ``supports: "velocity"``, the engine
 counts the score only together with a burst of calls (``rule_block.backed_up``), and
@@ -94,11 +95,11 @@ from typing import Any, ClassVar, Self
 import xxhash
 
 from agentfw.core.config import EngineConfig
-from agentfw.core.envelope import ActionEnvelope, DetectorScore, FieldType, LedgerRef
+from agentfw.core.envelope import ActionEnvelope, DetectorScore, FieldType, LedgerRef, Scalar
 from agentfw.core.fusion import ask_line, support_line
 from agentfw.core.hints import ToolHint, ToolKind, declared
 from agentfw.core.patterns import is_id_like
-from agentfw.core.read_index import text_hash
+from agentfw.core.read_index import text_hash, value_text
 from agentfw.core.schema_infer import TypeView
 from agentfw.core.state import (
     StateStore,
@@ -335,6 +336,11 @@ class OrderRecord:
         return cls({(str(t), str(c), str(n)) for t, c, n in d["off"]})
 
 
+def _targets(values: tuple[Scalar, ...]) -> list[str]:
+    """What an ID argument names, as texts: a number there names something as well."""
+    return [value_text(v) for v in values if v is not None]
+
+
 def _contexts(prior: tuple[str, ...]) -> tuple[str, str]:
     """(k=2 key ``"a|b"``, k=1 key) from the last two prior tools, padded with ``<s>``."""
     last = prior[-2:]
@@ -435,24 +441,28 @@ class SequenceDetector:
         no |= done
         return False
 
-    def _comes_first(self, rec: PrereqRecord, step: str) -> bool | None:
-        """Had ``step`` nearly always run before a session's first call of ``rec``'s tool? ``None``:
-        too few sessions to tell."""
-        n = rec.first_n
-        return None if n < _FIRST_MIN else rec.first.get(step, 0) / n >= self._cfg.prereq_rate
-
-    def _required(self, e: ActionEnvelope, rec: PrereqRecord, missing: list[str]) -> list[str]:
-        """Those of the missing steps that really come before the call (``seq_prereq_acyclic``)."""
+    def _required(
+        self, e: ActionEnvelope, rec: PrereqRecord, rates: dict[str, float]
+    ) -> dict[str, float]:
+        """Those of the missing steps that really come before the call, with how often
+        (``seq_prereq_acyclic``): what nearly all sessions had done before their first call of the
+        tool (known from ``_FIRST_MIN`` of them on), and what is in no round with it. Another first
+        call goes by the share of those sessions where that is the smaller one: what all the later
+        calls have behind them says nothing about it."""
         used = None if e.executed is None else e.executed.used
         begins = used is not None and e.tool_id not in used  # the session's first call of the tool
+        known = rec.first_n >= _FIRST_MIN
+        least = self._cfg.prereq_rate
         no = set[str]()
-        out = []
-        for x in missing:
-            first = self._comes_first(rec, x)
-            if first is False and begins:
+        out: dict[str, float] = {}
+        for x, rate in rates.items():
+            first = rec.first.get(x, 0) / rec.first_n if known else 0.0
+            if first < least and self._needs(e.agent_id, x, e.tool_id, no):
                 continue
-            if first or not self._needs(e.agent_id, x, e.tool_id, no):
-                out.append(x)
+            if known and begins:
+                rate = min(rate, first)
+            if rate > 0.0 and (rate >= least or self._cfg.seq_prereq_graded):
+                out[x] = rate
         return out
 
     def _s_prereq(self, e: ActionEnvelope, off: Off = _NONE_OFF) -> tuple[float, dict[str, object]]:
@@ -460,16 +470,18 @@ class SequenceDetector:
         if not isinstance(rec, PrereqRecord):
             return 0.0, {"prereq_missing": None, "n_prereq": 0}
         missing = sorted(self._mined(rec) - set(e.prior_tools))
-        if missing and self._cfg.seq_prereq_acyclic:
-            missing = self._required(e, rec, missing)
+        rates = {x: rec.cnt[x] / rec.n_y for x in missing}
+        if rates and self._cfg.seq_prereq_acyclic:
+            rates = self._required(e, rec, rates)
         if off:
-            missing = [x for x in missing if (e.tool_id, "prereq", x) not in off]
-        if not missing:
+            rates = {x: r for x, r in rates.items() if (e.tool_id, "prereq", x) not in off}
+        if not rates:
             return 0.0, {"prereq_missing": None, "n_prereq": rec.n_y}
-        s = 1.0
-        if self._cfg.seq_prereq_graded:  # decision 008: strongest missing rule
-            s = max(rec.cnt[x] / rec.n_y for x in missing)
-        return s, {"prereq_missing": missing[0], "n_prereq": rec.n_y}
+        s = max(rates.values())
+        named = next(x for x, r in rates.items() if r >= min(s, self._cfg.prereq_rate))
+        if not self._cfg.seq_prereq_graded:  # decision 008: graded, the strongest missing rule
+            s = 1.0
+        return s, {"prereq_missing": named, "n_prereq": rec.n_y}
 
     # --- id flow -----------------------------------------------------------------------
 
@@ -578,7 +590,7 @@ class SequenceDetector:
                 continue
             ids = frozenset(r.artifact_id for r in prefs) if refs is not None else None
             known = self._known_ids(e, path, ids)
-            if all(known(v) for v in e.flat_args[path] if isinstance(v, str)):
+            if all(map(known, _targets(e.flat_args[path]))):
                 continue
             r = 0.0
             n = 0
@@ -601,7 +613,10 @@ class SequenceDetector:
         flat = e.flat_args
         typed = {p for p in flat if types(p) is FieldType.ID}
         for path in sorted(flat, key=lambda p: p not in typed):  # those first: nearly always enough
-            ids = [v for v in flat[path] if isinstance(v, str) and (path in typed or is_id_like(v))]
+            if path in typed:
+                ids = _targets(flat[path])
+            else:
+                ids = [v for v in flat[path] if isinstance(v, str) and is_id_like(v)]
             if ids and any(map(self._known_ids(e, path, None), ids)):
                 return True
         return False
@@ -883,7 +898,7 @@ class SequenceDetector:
         for path, vals in e.flat_args.items():
             if types(path) != FieldType.ID:
                 continue
-            strs = [v for v in vals if isinstance(v, str)]
+            strs = _targets(vals)
             if not strs:
                 continue
             krec.has_id_arg = True
@@ -902,10 +917,12 @@ class SequenceDetector:
                 by_id = {r.artifact_id: r for r in refs.get(path, [])}
                 ids = frozenset(by_id)
             known = self._known_ids(e, path, ids)
+            found = [known(v) for v in strs]
+            if self._cfg.learn_per_call:  # one unknown id is what a call is stopped for
+                found = [all(found)]
+            frec.total += len(found)
+            frec.present += sum(found)
             for v in strs:
-                frec.total += 1
-                if known(v):
-                    frec.present += 1
                 ref = by_id.get(v)
                 if ref is not None and ref.producer_tool is not None:
                     frec.producers[ref.producer_tool] = frec.producers.get(ref.producer_tool, 0) + 1

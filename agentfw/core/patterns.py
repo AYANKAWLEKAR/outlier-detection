@@ -37,6 +37,10 @@ _PARTS = re.compile(
     r'"(?:[^"\\]++|\\.)*+"(?:@[^\s"(<,;]++)?|\([^()]*+\)|<[^<>]*+>|[,;]+|[^"(<,;]+|["(<]', re.DOTALL
 )
 _BOX = re.compile(r'"(?:[^"\\]++|\\.)*+"(?=@)', re.DOTALL)  # a mailbox in quotes
+_SKIPPED = r"[\t\n\r]*+"  # what browsers drop wherever it stands in a link
+_LINK = re.compile(
+    rf"[\x00-\x20]*+{_SKIPPED.join('http')}{_SKIPPED}s?{_SKIPPED}:[\t\n\r/\\]*+", re.IGNORECASE
+)
 _MARKS = re.compile(r'["(<,;]')  # of all but plain text
 _OPEN = frozenset('"(<')
 _MAX_HOST = 253  # characters of a host name
@@ -93,14 +97,16 @@ def _listed(s: str) -> list[str]:
     out: list[str] = []
     named: list[str] = []  # in the present entry: the domains of the addresses in <>,
     bare: list[str] = []  # of those without,
-    words = False  # anything else
+    loose: list[str] = []  # and of those of them that are not in quotes,
+    words = stray = False  # anything else, and such of it as is not in quotes
     for m in _PARTS.finditer(s + ","):
         part = m[0]
         if part[0] in ",;":
             if words and not named:
                 return []
-            out += named or bare
-            named, bare, words = [], [], False
+            before = bare if stray else loose  # quotes make a name if nothing else is said
+            out += [*named, *(d for d in before if d not in named)] if named else bare
+            named, bare, loose, words, stray = [], [], [], False, False
         elif part in _OPEN:
             return []
         elif part[0] == "(" or part.isspace():
@@ -113,19 +119,28 @@ def _listed(s: str) -> list[str]:
             return []
         else:
             mailbox = part[0] == '"' and part[-1] != '"'
+            quoted = part[0] == '"' and not mailbox
             for said in [part] if mailbox else part.strip('"').split():
                 if (domain := _domain(said)) is None:
                     words = True
-                else:
+                    if quoted:
+                        continue
+                    stray = True
+                    domain = _idna(said.partition("@")[2])  # no address, but some send to it
+                if domain:
                     bare.append(domain)
+                    if not quoted:
+                        loose.append(domain)
     return out
 
 
 def address_domains(s: str) -> list[str]:
     """The domain of each address in a text that is nothing but addresses, written as in the header
     of a mail: with a name (``AP <ap@acme.example>``), a comment, quotes or blanks around it, or
-    several in one text. A text that says anything else has none, also when it mentions an address,
-    unless it reads as one on the whole (``x,ap@acme.example``)."""
+    several in one text. An address in front of the one in ``<>`` counts as well, since some send to
+    it, unless nothing but a name in quotes stands there. A text that says anything else has none,
+    also when it mentions an address, unless it reads as one on the whole
+    (``x,ap@acme.example``)."""
     if "@" not in s:
         return []
     whole = email_domain(s)
@@ -135,14 +150,16 @@ def address_domains(s: str) -> list[str]:
 
 
 def url_host(s: str) -> str | None:
+    """The host a link leads to, read as browsers do: a backslash is a slash, any number of them may
+    follow the scheme, also none, and tabs and line ends count for nothing."""
     s = s.strip()
-    if not s.lower().startswith(("http://", "https://")):
+    if (m := _LINK.match(s)) is None:
         return None
     try:
-        host = urlsplit(s).hostname
+        host = urlsplit("https://" + s[m.end() :].replace("\\", "/")).hostname
     except ValueError:
         return None
-    return _idna(host) if host else None
+    return _idna(host) if host and host.split() == [host] else None
 
 
 def try_number(v: object) -> float | None:

@@ -13,7 +13,7 @@ import pytest
 from agentfw.core.config import EngineConfig
 from agentfw.core.detectors.sequence import PrereqRecord
 from agentfw.core.engine import Engine
-from agentfw.core.envelope import Outcome, ResponseMeta
+from agentfw.core.envelope import Decision, Outcome, ResponseMeta
 from agentfw.core.hints import ToolHint
 from agentfw.core.normalize import SessionTracker
 from agentfw.core.state import key_prereq
@@ -139,6 +139,118 @@ def test_a_call_that_may_not_be_the_first_is_stopped_as_before() -> None:
     for executed in (dataclasses.replace(e.executed, used=None), None):
         res = eng.score(dataclasses.replace(e, executed=executed))
         assert part(res, "prereq_missing") == READ
+
+
+OTHERS = tuple(f"x.{c}" for c in "abcdefgh")
+
+
+def nine_tasks(*steps: str) -> tuple[str, ...]:
+    """``steps`` nine times, each with other work before it, so that they are in no round."""
+    return tuple(t for i in range(9) for t in (*OTHERS[i:], *OTHERS[:i], *steps))
+
+
+def began_with_a_payment(cfg: EngineConfig, k: int) -> Engine:
+    """Of twenty sessions ``k`` began with a payment that nobody had approved. The nine payments
+    that follow in each have an approval behind them."""
+    rest = nine_tasks(APPROVE, PAY)
+    return taught(cfg, *[(PAY, *rest)] * k, *[rest] * (20 - k), hints={})
+
+
+@pytest.mark.parametrize(
+    ("began", "share", "decision"),
+    [
+        (0, 1.0, Decision.BLOCK),
+        (1, 0.95, Decision.BLOCK),
+        (3, 0.85, Decision.REQUIRE_APPROVAL),
+        (4, 0.8, Decision.ALLOW),
+        (10, 0.5, Decision.ALLOW),
+        (20, 0.0, Decision.ALLOW),
+    ],
+)
+def test_a_first_use_goes_by_how_the_sessions_began(
+    began: int, share: float, decision: Decision
+) -> None:
+    """The approval that all the later payments have says nothing about a session's first one. It
+    is as unusual as few sessions began without: stopped at one of twenty, a question at three."""
+    eng = began_with_a_payment(ON, began)
+    e = Session().env(PAY, {})
+    s, ev = eng._sequence._s_prereq(e)
+    assert s == pytest.approx(share) and ev["prereq_missing"] == (APPROVE if share else None)
+    assert eng.score(e).decision is decision
+    off = began_with_a_payment(OFF, began)._sequence._s_prereq(e)[0]
+    assert off == pytest.approx(180 / (180 + began))  # as rare as among all payments
+
+
+@pytest.mark.parametrize(("began", "needed"), [(1, True), (2, True), (3, False), (10, False)])
+def test_in_a_round_only_what_nearly_all_sessions_had_first_is_required(
+    began: int, needed: bool
+) -> None:
+    """Approvals and payments in turn: each has the other behind it, and only how the sessions
+    began says which of the two comes first."""
+    rest = (APPROVE, PAY) * 9
+    eng = taught(ON, *[(PAY, *rest)] * began, *[rest] * (20 - began), hints={})
+    assert missing_first(eng, PAY) == (APPROVE if needed else None)
+
+
+def test_a_later_use_goes_by_all_uses() -> None:
+    eng, s = began_with_a_payment(ON, 1), Session()
+    for tool in (PAY, *OTHERS):
+        step(eng, s, tool, {}, ResponseMeta(), Outcome.APPROVED)
+    rec = eng.store.get(key_prereq(AGENT, PAY))
+    assert isinstance(rec, PrereqRecord)
+    score, ev = eng._sequence._s_prereq(s.env(PAY, {}))
+    assert (score, ev["prereq_missing"]) == (rec.cnt[APPROVE] / rec.n_y, APPROVE)
+    assert score > 0.98
+
+
+def test_a_first_use_is_never_judged_harder_than_the_others() -> None:
+    """Every session looks first, but not always shortly before its first payment."""
+    eng = taught(ON, *[(LOOK, *OTHERS, PAY, *(LOOK, PAY) * 14)] * 12, hints={})
+    assert eng._sequence._s_prereq(Session().env(PAY, {}))[0] == pytest.approx(14 / 15)
+
+
+def test_the_step_that_counts_is_the_one_named() -> None:
+    """Half of the sessions began without the one, one in twenty without the other."""
+    for usual, rare in ((APPROVE, LOOK), (LOOK, APPROVE)):
+        rest = nine_tasks(usual, rare, PAY)
+        first = [(usual, PAY)] * 9 + [(PAY,)] + [(usual, rare, PAY)] * 10
+        eng = taught(ON, *[(*x, *rest) for x in first], hints={})
+        for ran, named, share in (((), usual, 0.95), ((usual,), rare, 0.5)):
+            s = Session()
+            for tool in ran:
+                s.observe(tool, {})
+            score, ev = eng._sequence._s_prereq(s.env(PAY, {}))
+            assert ev["prereq_missing"] == named and score == pytest.approx(share)
+
+
+@pytest.mark.parametrize(("began", "score"), [(1, 1.0), (2, 1.0), (3, 0.0)])
+def test_without_shares_a_step_is_required_or_not(began: int, score: float) -> None:
+    """``seq_prereq_graded`` off (the first form of the rule): 1.0 for any step that
+    ``prereq_rate`` of the uses had before them, of a session's first use among the first ones."""
+    eng = began_with_a_payment(ON.replace(seq_prereq_graded=False), began)
+    assert eng._sequence._s_prereq(Session().env(PAY, {}))[0] == score
+
+
+def test_a_new_way_to_begin_is_learned() -> None:
+    """From one day on three of ten sessions begin with a payment. Every later payment still has an
+    approval behind it, so by the share of all payments they would be stopped for ever."""
+    stopped, rest = {}, nine_tasks(APPROVE, PAY)
+    for cfg in (ON, OFF):
+        eng = taught(cfg, *[rest] * 40, hints={})
+        days = []
+        for _ in range(12):
+            flagged = 0
+            for i in range(10):
+                s = Session()
+                if i < 3:
+                    res = step(eng, s, PAY, {}, ResponseMeta(), Outcome.APPROVED)
+                    flagged += res.decision is not Decision.ALLOW
+                for tool in rest:
+                    step(eng, s, tool, {}, ResponseMeta(), Outcome.APPROVED)
+            days.append(flagged)
+        stopped[cfg] = days
+    assert stopped[OFF] == [3] * 12
+    assert stopped[ON][0] == 3 and stopped[ON][-7:] == [0] * 7
 
 
 def test_it_takes_ten_sessions_to_show() -> None:

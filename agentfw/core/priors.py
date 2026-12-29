@@ -17,6 +17,8 @@ bookkeeping lives in one place.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from agentfw.core.config import EngineConfig
 from agentfw.core.detectors.magnitude import MagRecord, direction_for
 from agentfw.core.detectors.novelty import NoveltyRecord
@@ -32,25 +34,37 @@ class PooledPriors:
 
     def observe_numeric(self, tool: str, path: str, y: float) -> None:
         """Fold one numeric observation; ``y`` is the ALREADY transformed ``signed_log1p(x)``."""
-        if self._cfg.priors_mode == "off":
+        self.observe_numbers(tool, path, (y,))
+
+    def observe_numbers(self, tool: str, path: str, ys: Sequence[float]) -> None:
+        """Fold in the transformed numbers of one call."""
+        if self._cfg.priors_mode == "off" or not ys:
             return
         key = key_prior_mag(tool, path)
         rec = self._store.get(key)
         if not isinstance(rec, MagRecord):
             rec = MagRecord.new(self._cfg, direction_for(path, {}, self._cfg.mag_direction_default))
             self._store.put(key, rec)
-        rec.push_y(y)
+        if self._cfg.learn_per_call:
+            rec.push_call(ys)
+            return
+        for y in ys:
+            rec.push_y(y)
 
-    def observe_categorical(self, tool: str, path: str, v: str) -> None:
-        """Fold one categorical/ID value (its string form)."""
-        if self._cfg.priors_mode == "off":
+    def observe_values(self, tool: str, path: str, values: Sequence[str], session: str) -> None:
+        """Fold in the categorical/ID values (their string form) of one call of ``session``."""
+        if self._cfg.priors_mode == "off" or not values:
             return
         key = key_prior_nov(tool, path)
         rec = self._store.get(key)
         if not isinstance(rec, NoveltyRecord):
             rec = NoveltyRecord()
             self._store.put(key, rec)
-        rec.push(v, self._cfg)
+        if self._cfg.learn_per_call:
+            rec.push_call(list(dict.fromkeys(values)), session, self._cfg)
+            return
+        for v in values:
+            rec.push(v, self._cfg)
 
     def magnitude_ref(self, tool: str, path: str, direction: str) -> MagRecord | None:
         mode = self._cfg.priors_mode

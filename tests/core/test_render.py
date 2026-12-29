@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -92,7 +93,7 @@ def test_render_reason_examples() -> None:
 @pytest.mark.parametrize(
     ("fired", "text"),
     [
-        ("read", "pullNumber not read earlier in this session"),
+        ("read", 'no completed look-up of "pullNumber" is on record in this session'),
         ("prereq", "no recent github.issue_read"),  # of the last few calls
     ],
 )
@@ -101,6 +102,14 @@ def test_render_names_the_part_that_fired(fired: str, text: str) -> None:
     ev = {"fired": fired, "prereq_missing": "github.issue_read", "unread_path": "pullNumber"}
     r = reason_from(DetectorScore("sequence", None, 0.95, ev))
     info = TrajectoryInfo("history_only", None, False, 0.6, maturity="mature")
+    assert render_reason(r, info) == f"mature; {text} (history_only)"
+
+
+def test_a_missing_look_up_is_called_not_on_record() -> None:
+    """The engine asks for one that was answered: it may have been made, and not be on record."""
+    r = dataclasses.replace(reason("sequence"), missing_id_path="charge")
+    info = TrajectoryInfo("history_only", None, False, 0.6, maturity="mature")
+    text = 'no completed look-up of "charge" is on record in this session'
     assert render_reason(r, info) == f"mature; {text} (history_only)"
 
 

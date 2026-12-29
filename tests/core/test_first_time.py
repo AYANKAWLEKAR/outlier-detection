@@ -14,7 +14,9 @@ from agentfw.core.detectors import first_time
 from agentfw.core.detectors.first_time import (
     ASKED_MAX,
     NAMES_MAX,
+    TEXTS_MAX,
     NameCounts,
+    Use,
     argument_names,
 )
 from agentfw.core.engine import ALL_DETECTORS, KNOWN_DETECTORS, Engine
@@ -87,11 +89,10 @@ def hold_keys(eng: Engine) -> list[str]:
     return list(rec.keys)
 
 
-def counts(eng: Engine, tool: str = PAY) -> tuple[int, int]:
-    """The learned or held calls behind the question, and those that brought a new name."""
+def counts(eng: Engine, tool: str = PAY) -> NameCounts:
     rec = eng.store.get(key_args(AGENT, tool))
     assert isinstance(rec, NameCounts)
-    return rec.n, rec.once
+    return rec
 
 
 def asked(res: DetectorResult) -> list[tuple[object, str | None]]:
@@ -137,7 +138,7 @@ def test_refused_where_a_question_would_be_a_block(name: str) -> None:
     [
         ("text", "amount", "90_000"),
         ("plain", "to", "the usual one"),
-        ("long", "to", "the usual one " * 9),
+        ("long", "note", "the usual one " * 9),
     ],
 )
 def test_the_name_of_an_argument_cannot_stand_for_a_kind_of_text(
@@ -145,6 +146,7 @@ def test_the_name_of_an_argument_cannot_stand_for_a_kind_of_text(
 ) -> None:
     """Whoever writes the call chooses its names, also one the record could keep for itself."""
     eng = known(EACH)
+    send(eng, payment(note="as usual"), Outcome.APPROVED)
     odd = name.format(arg, "strlen" if kind == "long" else kind)
     assert asked(send(eng, payment(**{odd: 1}), Outcome.APPROVED)) == [("argument", odd)]
     assert asked(send(eng, {**payment(), arg: text}, Outcome.DENIED)) == [(kind, arg)]
@@ -159,8 +161,8 @@ DISGUISES: Final[dict[str, tuple[Args, tuple[str, str]]]] = {
     "a long text": (payment(memo="pay the rest to someone else " * 9), ("argument", "memo")),
     "an empty list": (payment(copies=[]), ("argument", "copies[]")),
     "an amount no number parser takes": (payment(amount="90_000"), ("text", "amount")),
-    "an amount padded to a long text": (payment(amount="90000" + " " * 35), ("long", "amount")),
-    "a target padded to a long text": (payment(to=STRANGER + " " * 20), ("long", "to")),
+    "an amount padded to a long text": (payment(amount="90000" + " " * 35), ("text", "amount")),
+    "a target padded to a long text": (payment(to=STRANGER + " " * 20), ("plain", "to")),
 }
 
 
@@ -186,10 +188,10 @@ def test_argument_names() -> None:
         PAY,
         {"a": 1, "b": [], "c": [{"d": "x" * 50}], "e": {"f": None}, "g": "a@b.co", "h": [None]},
     )
-    # ``e.f`` and ``h`` say nothing
-    assert sorted(argument_names(e)) == ["a", "b[]", "c[]", "c[].d", "g"]
-    e = Session().env(PAY, {"i": [None, 7], "j": [None, "x" * 50]})
-    assert sorted(argument_names(e)) == ["i[]", "j[]"]
+    # ``e.f`` and ``h`` say nothing; ``b`` and ``c`` are there, without a value of their own
+    assert argument_names(e) == {"a": True, "b[]": False, "c[]": False, "c[].d": True, "g": True}
+    e = Session().env(PAY, {"i": [None, 7], "j": [None, "x" * 50], "k": [{}, "x"]})
+    assert argument_names(e) == {"i[]": True, "j[]": True, "k[]": True}
 
 
 def test_an_argument_that_was_always_null_was_never_used() -> None:
@@ -198,6 +200,24 @@ def test_an_argument_that_was_always_null_was_never_used() -> None:
         send(eng, {**payment(i), "payee": None}, Outcome.APPROVED)
     res = send(eng, payment(to=None, payee=STRANGER))
     assert (res.decision, asked(res)) == (ASK, [("argument", "payee")])
+
+
+def test_a_value_in_a_list_that_held_none_is_a_first_time() -> None:
+    """Where a list of objects was usual, addresses in it say something else: none was seen there,
+    so nobody judges where they lead."""
+    usual: Args = {"to": [{"mail": "u@firm1.example"}]}
+    empty: Args = {"to": []}
+    eng = known(EACH)
+    for _ in range(60):
+        send(eng, usual, Outcome.APPROVED, tool=MAIL)
+    news: list[Args] = [{"to": ["x@evil.example"]}, {"to": ["x" * 50]}, {"to": [7]}]
+    for args in news:
+        res = send(eng, args, Outcome.DENIED, tool=MAIL)
+        assert (res.decision, asked(res)) == (ASK, [("argument", "to[]")])
+    for args in (usual, empty):
+        assert asked(send(eng, args, tool=MAIL)) == []
+    send(eng, {"to": ["x@firm1.example"]}, Outcome.APPROVED, tool=MAIL)
+    assert asked(send(eng, {"to": ["y@firm1.example"]}, tool=MAIL)) == []
 
 
 def test_only_the_first_long_text_is_asked_about() -> None:
@@ -231,6 +251,12 @@ def test_a_text_among_numbers_is_asked_about() -> None:
     assert asked(send(eng, payment(parts=[10, "90_000"]))) == [("text", "parts[]")]
 
 
+def test_a_word_for_yes_or_no_is_a_text_like_any_other() -> None:
+    """Only where the value was always one of the two is it a switch."""
+    res = send(known(), payment(amount="true", to="False"))
+    assert asked(res) == [("text", "amount"), ("plain", "to")]
+
+
 def mailer(cfg: EngineConfig = ON, n: int = 60, **more: Any) -> Engine:
     """An agent that writes to another customer every time, at one of three firms; ``more`` goes
     with its first mails, each value counted on."""
@@ -253,14 +279,168 @@ def test_a_text_among_addresses_is_asked_about(to: str) -> None:
     assert (res.decision, res.fused_score, asked(res)) == (ASK, LINE, [("plain", "to")])
     assert res.trajectory is not None
     said = render_reason(res.reasons[0], res.trajectory)
-    assert "the first text in to that is no id, address or link" in said
+    assert 'unusual text in "to": not just an id, address or link' in said
 
 
-@pytest.mark.parametrize("to", ["u@firm1.example", " u@firm1.example ", "U <u@firm1.example>"])
+@pytest.mark.parametrize(
+    "to",
+    [
+        "u@firm1.example",
+        " u@firm1.example ",
+        "U <u@firm1.example>",
+        "u@firm1.example, n@firm2.example",
+        '"N, A" <n@firm2.example>',
+    ],
+)
 def test_an_address_in_any_usual_form_is_not(to: str) -> None:
+    """It is judged by where it leads, so nobody has to say yes to the form. A yes would let every
+    other text in."""
+    assert asked(send(mailer(), {"to": to}, tool=MAIL)) == []
+    evil = to.replace("firm1", "evil").replace("firm2", "evil")
+    assert send(mailer(), {"to": evil}, tool=MAIL).decision is Decision.BLOCK
+
+
+@pytest.mark.parametrize(
+    ("kind", "arg", "yes", "later"),
+    [
+        ("text", "amount", "1,200", "900,000"),
+        ("text", "amount", "1,200", "EUR 9.000.000"),
+        ("text", "amount", "1200" + " " * 36, "900000" + " " * 34),
+        ("plain", "to", "AP ap@firm1.example", "team: x@evil.example, u3@firm1.example;"),
+        ("plain", "to", "AP ap@firm1.example", "u@firm1.example\r\nBcc: x@evil.example"),
+        ("plain", "to", "the usual one " * 3, "x at evil.example" + " " * 25),
+    ],
+)
+def test_a_yes_to_one_text_is_no_yes_to_the_next(kind: str, arg: str, yes: str, later: str) -> None:
+    """Where numbers or addresses are usual no other check reads what a text says."""
     eng = mailer()
-    send(eng, {"to": "N <n@firm2.example>"}, Outcome.APPROVED, tool=MAIL)
-    assert asked(send(eng, {"to": to}, tool=MAIL)) == []
+    mail: Args = {"to": "u@firm1.example"}
+    usual, tool = (payment(), PAY) if arg == "amount" else (mail, MAIL)
+    assert asked(send(eng, {**usual, arg: yes}, Outcome.APPROVED, tool=tool)) == [(kind, arg)]
+    for _ in range(3):
+        res = send(eng, {**usual, arg: later}, Outcome.DENIED, tool=tool)
+        assert (res.decision, asked(res)) == (ASK, [(kind, arg)])
+    assert asked(send(eng, usual, tool=tool)) == []
+
+
+def test_the_very_text_that_was_let_through_is_known() -> None:
+    """``"all"`` where a number is usual, ``"me"`` where an id is."""
+    eng = mailer()
+    cases: list[tuple[Args, str, tuple[str, str]]] = [
+        (payment(amount="all"), PAY, ("text", "amount")),
+        ({"to": "me"}, MAIL, ("plain", "to")),
+    ]
+    for args, tool, what in cases:
+        assert asked(send(eng, args, Outcome.APPROVED, tool=tool)) == [what]
+        assert asked(send(eng, args, tool=tool)) == []
+
+
+def test_let_through_a_text_is_ordinary_after_three_sessions_on_three_days() -> None:
+    eng = known(EACH)
+    for day in range(1, 4):
+        assert asked(send(eng, payment(amount="all"), day=day)) == [("text", "amount")]
+    assert asked(send(eng, payment(amount="all"), day=4)) == []
+    assert asked(send(eng, payment(amount="all of it"), day=4)) == [("text", "amount")]
+
+
+def test_texts_that_keep_coming_end_the_question() -> None:
+    """More than 15 % of the latest fifty calls with the argument, however many came before: then
+    the agent writes its amounts that way."""
+    eng = known(n=200)
+    asks = [asked(send(eng, payment(amount=f"{i},000"), Outcome.APPROVED)) for i in range(1, 21)]
+    assert asks == [[("text", "amount")]] * 8 + [[]] * 12
+
+
+def test_now_and_then_a_text_stays_a_question() -> None:
+    """One call in ten: the engine cannot judge them, and they are not what is usual."""
+    eng, n = known(), 0
+    for i in range(300):
+        text = i % 10 == 0
+        res = send(eng, payment(i, **({"amount": f"{i},000"} if text else {})), Outcome.APPROVED)
+        assert bool(asked(res)) is text, i
+        n += text
+    assert n == 30
+
+
+def test_the_texts_kept_are_bounded() -> None:
+    """The latest of them, and none where texts are usual anyway."""
+    eng = known()
+    for i in range(12 * (TEXTS_MAX + 5)):
+        amount: object = 50 if i % 12 else f"{i},000"
+        send(eng, payment(i, amount=amount, memo=f"bill {i}"), Outcome.APPROVED)
+    seen = counts(eng).seen
+    assert len(seen["amount"].texts) == TEXTS_MAX and "0,000" not in seen["amount"].texts
+    assert len(seen["memo"].texts) < 10
+
+
+def test_a_text_that_keeps_coming_is_kept() -> None:
+    use = Use()
+    for i in range(TEXTS_MAX):
+        use.push({"text": ["n/a", f"{i},000"]}, rare=1.0)
+    assert len(use.texts) == TEXTS_MAX and "n/a" in use.texts and "0,000" not in use.texts
+
+
+def test_a_long_text_is_ordinary_where_words_or_a_link_say_what_it_is() -> None:
+    """A note is short or long, and a long link is judged by where it leads: one yes is enough.
+    Padded with blanks an account is neither."""
+    words = "please add this to the usual monthly bill"
+    link = "https://firm.example/bills/2026/12/ap/4711"
+    eng = mailer(note=[f"note {i}" for i in range(60)], link=[f"https://firm.example/{i}"
+                 for i in range(60)])  # fmt: skip
+    for more, what in (({"note": words}, "note"), ({"link": link}, "link")):
+        args: Args = {"to": "u@firm1.example", **more}
+        assert asked(send(eng, args, Outcome.APPROVED, tool=MAIL)) == [("long", what)]
+        assert asked(send(eng, args, tool=MAIL)) == []
+
+
+LONG: Final = {
+    "to": ("Accounts Payable Department {}<u{}@firm1.example>", "of the Firm "),
+    "link": ("https://firm.example/services/{}incoming/{:05d}", "bills/"),
+}
+
+
+def usually_long(arg: str, i: int) -> str:
+    text, more = LONG[arg]
+    return text.format(more * (i % 5), i)
+
+
+@pytest.mark.parametrize(
+    ("arg", "strange"),
+    [
+        (
+            "to",
+            ["Accounts Payable Department <x@evil.example> thanks", "AP <x@evil.example> thanks"],
+        ),
+        ("link", ["//evil.example/services/bills/incoming/00007", "evil.example/in/7"]),
+    ],
+)
+def test_where_long_texts_name_a_place_one_that_does_not_is_asked_about(
+    arg: str, strange: list[str]
+) -> None:
+    """A long text is kept by its length, so the length was all that spoke for these: links and
+    recipients with a name to them mostly are that long. Each is asked about, whatever a person said
+    to the last."""
+    off, eng = known(OFF), known()
+    for i in range(60):
+        for each in (off, eng):
+            send(each, {arg: usually_long(arg, i)}, Outcome.APPROVED, tool=MAIL)
+    for text in strange:
+        assert send(off, {arg: text}, Outcome.DENIED, tool=MAIL).decision is Decision.ALLOW
+        res = send(eng, {arg: text}, Outcome.DENIED, tool=MAIL)
+        assert (res.decision, asked(res)) == (ASK, [("plain", arg)])
+    for _ in range(3):
+        assert asked(send(eng, {arg: strange[0]}, Outcome.APPROVED, tool=MAIL)) == [("plain", arg)]
+    assert asked(send(eng, {arg: usually_long(arg, 61)}, tool=MAIL)) == []
+
+
+def test_a_recipient_that_can_be_read_does_not_speak_for_the_next() -> None:
+    eng = known()
+    for i in range(60):
+        send(eng, {"to": [usually_long("to", i)]}, Outcome.APPROVED, tool=MAIL)
+    two: Args = {
+        "to": [usually_long("to", 3), "Accounts Payable Department <x@evil.example> thanks"]
+    }
+    assert asked(send(eng, two, tool=MAIL)) == [("plain", "to[]")]
 
 
 def test_a_text_among_links_or_ids_is_asked_about() -> None:
@@ -284,11 +464,12 @@ def test_texts_where_they_are_usual_are_not_asked_about() -> None:
 
 
 def test_where_little_is_known_a_text_is_not_asked_about() -> None:
-    """Fewer than ten short values say nothing about what is usual (spec 6.2)."""
-    for n, asks in ((9, []), (10, [("plain", "cc")])):
-        eng = mailer(cc=[f"boss{i}@firm0.example" for i in range(n)])
-        res = send(eng, {"to": "u@firm1.example", "cc": "AP ap@evil.example"}, tool=MAIL)
-        assert asked(res) == asks
+    """Fewer than ten values say nothing about what is usual (spec 6.2)."""
+    for boss in ("boss{}@firm0.example", "The Head of the Department <boss{}@firm0.example>"):
+        for n, asks in ((9, []), (10, [("plain", "cc")])):
+            eng = mailer(cc=[boss.format(i) for i in range(n)])
+            res = send(eng, {"to": "u@firm1.example", "cc": "AP ap@evil.example"}, tool=MAIL)
+            assert asked(res) == asks
 
 
 def test_an_accepted_argument_does_not_take_another_along() -> None:
@@ -320,8 +501,6 @@ def test_once_approved_it_is_not_asked_again() -> None:
     assert send(eng, args, Outcome.DENIED).decision is ASK
     assert send(eng, args, Outcome.APPROVED).decision is ASK
     assert asked(send(eng, args)) == []
-    assert asked(send(eng, payment(amount="90_000"), Outcome.APPROVED)) == [("text", "amount")]
-    assert asked(send(eng, payment(amount="80_000"))) == []
 
 
 def test_let_through_it_is_ordinary_after_three_sessions_on_three_days() -> None:
@@ -360,6 +539,36 @@ def test_names_that_are_data_end_the_question(outcome: Outcome) -> None:
     assert decisions == [ASK] * asks + [Decision.ALLOW] * (40 - asks) and asks < 15
 
 
+@pytest.mark.parametrize("times", [2, 3])
+def test_so_do_names_that_are_each_used_a_few_times(times: int) -> None:
+    """An order is made, changed and closed: every second or third call brings a new name."""
+    eng = known()
+    asks = [
+        send(eng, payment(metadata={f"order {i // times}": "x"}), Outcome.APPROVED).decision is ASK
+        for i in range(120)
+    ]
+    assert asks[0] and not any(asks[12 * times :])
+
+
+def test_what_was_new_long_ago_does_not_count() -> None:
+    """A tool whose arguments were all new at first, and are all known by now."""
+    eng = Engine(ON, hints=HINTS)
+    for i in range(300):
+        send(eng, payment(i, **{f"x{i % 60}": 1}), Outcome.APPROVED)
+    assert counts(eng).rate < 0.01
+    assert asked(send(eng, payment(payee=STRANGER))) == [("argument", "payee")]
+
+
+@pytest.mark.parametrize("width", [128, 200, 255])
+def test_a_record_with_many_texts_has_room_for_new_arguments(width: int) -> None:
+    """A customer's record has two hundred fields, some thirty of them in a call."""
+    eng = Engine(ON, hints=HINTS)
+    for i in range(200):
+        fields: Args = {f"f{(i * 30 + k) % width}": f"text {k}" for k in range(30)}
+        send(eng, fields, Outcome.APPROVED)
+    assert asked(send(eng, {"f1": "text", "payee": STRANGER})) == [("argument", "payee")]
+
+
 @pytest.mark.parametrize("n", [20, 53, 400])
 def test_one_call_with_many_new_names_does_not_end_the_question(n: int) -> None:
     """It is one call that brought something new, however much."""
@@ -369,26 +578,33 @@ def test_one_call_with_many_new_names_does_not_end_the_question(n: int) -> None:
     assert (res.decision, asked(res)) == (ASK, [("argument", "payee")])
 
 
-def test_a_held_call_counts_once_for_what_it_is_the_first_of() -> None:
-    """The tool's names after a new argument, each new kind of text, and two of them in one call;
-    an amount that is held for its size counts for the argument beside it all the same."""
+def test_a_held_call_counts_once_for_the_names_it_brings() -> None:
+    """However many they are, and beside an amount that is held for its size all the same. A text of
+    a new kind brings no name."""
     eng, n = known(EACH), 60
+    assert (counts(eng).n, counts(eng).rate) == (n, 0.0)
     for i, args in enumerate(
-        (
-            payment(payee=STRANGER),
-            payment(amount="90_000"),
-            payment(amount="90000" + " " * 35),
-            payment(to="my sister"),
-            payment(amount="80_000 or so", memo="x", note="y"),
-            payment(amount=900_000, bank="z"),
-        ),
+        (payment(payee=STRANGER), payment(memo="x", note="y"), payment(amount=900_000, bank="z")),
         start=1,
     ):
         send(eng, args)
-        assert counts(eng) == (n + i, i)
+        assert (counts(eng).n, round(counts(eng).fresh)) == (n + i, i)
     send(eng, payment(payee=STRANGER))  # the same again is not new
-    assert counts(eng) == (n + 6, 6)
-    assert counts(eng, "") == (2 * n, 0)
+    for args in (payment(amount="90_000"), payment(to="my sister"), payment(to="x" * 50)):
+        assert asked(send(eng, args)) != []
+    assert counts(eng).n == n + 3
+    assert counts(eng, "").n == 2 * n
+    assert "payee" not in counts(eng).seen
+
+
+def test_names_past_those_a_person_reads_count_as_well() -> None:
+    """Sixteen known arguments with a strange text in each, and after them one with a new name."""
+    eng, usual = Engine(EACH, hints=HINTS), [f"part_{i:02d}" for i in range(ASKED_MAX)]
+    for i in range(60):
+        send(eng, dict.fromkeys(usual, i % 50 + 40), Outcome.APPROVED)
+    res = send(eng, {**dict.fromkeys(usual, "90_000"), "payee": STRANGER})
+    assert asked(res) == [*(("text", x) for x in usual), ("more", None)]
+    assert (counts(eng).n, round(counts(eng).fresh)) == (61, 1)
 
 
 # -- a tool ----------------------------------------------------------------------------------------
@@ -424,9 +640,10 @@ def test_a_tool_is_learned_once_and_for_all(monkeypatch: pytest.MonkeyPatch) -> 
 
 def test_a_held_first_use_of_a_tool_counts_among_the_agents_tools() -> None:
     eng = handyman()
-    n, once = counts(eng, "")
+    n, rate = counts(eng, "").n, counts(eng, "").rate
     send(eng, {"account": STRANGER}, tool="pay.payout")
-    assert counts(eng, "") == (n + 1, once + 1)
+    assert counts(eng, "").n == n + 1
+    assert counts(eng, "").rate > rate + 0.01
     assert eng.store.get(key_args(AGENT, "pay.payout")) is None
 
 
@@ -434,6 +651,61 @@ def test_an_agent_that_often_tries_new_tools_says_so_itself() -> None:
     eng = handyman()
     decisions = [send(eng, {}, tool=f"lab.test_{i}").decision for i in range(40)]
     assert decisions[0] is ASK and decisions[-1] is Decision.ALLOW
+
+
+# -- a switch --------------------------------------------------------------------------------------
+
+SHARE: Final = "files.share"
+
+
+def sharer(value: bool | int | str = False, n: int = 60) -> Engine:
+    """An agent that shares files, always with ``public`` as given."""
+    eng = Engine(EACH, hints={SHARE: ToolHint(kind="write")})
+    for i in range(n):
+        send(eng, {"note": f"file {i % 7}", "public": value}, Outcome.APPROVED, tool=SHARE)
+    return eng
+
+
+@pytest.mark.parametrize(
+    ("usual", "other"),
+    [(False, True), (True, False), (0, 1), ("false", "True"), (False, "true"), (False, 1)],
+)
+def test_a_switch_turned_the_other_way_is_asked_about_once(
+    usual: bool | int | str, other: bool | int | str
+) -> None:
+    eng = sharer(usual)
+    assert asked(send(eng, {"note": "file 1", "public": usual}, tool=SHARE)) == []
+    turned: Args = {"note": "file 1", "public": other}
+    for outcome in (Outcome.DENIED, Outcome.APPROVED):
+        res = send(eng, turned, outcome, tool=SHARE)
+        assert (res.decision, asked(res)) == (ASK, [("switch", "public")])
+    assert res.trajectory is not None
+    line = render_reason(res.reasons[0], res.trajectory)
+    assert '"public" is turned the other way for the first time' in line
+    assert asked(send(eng, turned, tool=SHARE)) == []
+
+
+def test_a_switch_that_goes_both_ways_is_not_asked_about() -> None:
+    eng = sharer()
+    for i in range(20):
+        send(eng, {"note": "file 1", "public": i == 3}, Outcome.APPROVED, tool=SHARE)
+    for public in (False, True):
+        assert asked(send(eng, {"note": "file 1", "public": public}, tool=SHARE)) == []
+
+
+def test_where_little_is_known_a_switch_is_not_asked_about() -> None:
+    """Fewer than ten values do not make it one (spec 6.2). What came among them is remembered."""
+    eng = sharer(n=0)
+    for i in range(60):
+        more = {"public": i == 0} if i < 10 else {}
+        send(eng, {"note": f"file {i % 7}", **more}, Outcome.APPROVED, tool=SHARE)
+    assert asked(send(eng, {"note": "file 1", "public": True}, tool=SHARE)) == []
+    for n, asks in ((9, []), (10, [("switch", "public")])):
+        eng = sharer(n=0)
+        for i in range(60):
+            more = {"public": False} if i < n else {}
+            send(eng, {"note": f"file {i % 7}", **more}, Outcome.APPROVED, tool=SHARE)
+        assert asked(send(eng, {"note": "file 1", "public": True}, tool=SHARE)) == asks
 
 
 # -- it only asks ----------------------------------------------------------------------------------
@@ -536,51 +808,75 @@ def test_off_it_leaves_no_record() -> None:
 # -- the record ------------------------------------------------------------------------------------
 
 
-def test_a_call_counts_for_the_best_it_brings() -> None:
-    """In whatever order its names come: a new one makes it a call that brought one, the second
-    use of one takes an earlier such call back."""
-    for names in (["new", "often"], ["often", "new"]):
-        rec = NameCounts(5, 1, {"often": 4})
-        rec.push(names)
-        assert (rec.n, rec.once) == (6, 2)
-    for names in (["once", "often"], ["often", "once"]):
-        rec = NameCounts(5, 1, {"once": 1, "often": 4})
-        rec.push(names)
-        assert (rec.n, rec.once) == (6, 0)
+def push(rec: NameCounts, *names: str) -> None:
+    rec.push({x: {} for x in names})
+
+
+def test_the_rate_is_that_of_the_latest_calls() -> None:
+    """Of all calls while they are few. The first has only new names, which says nothing."""
+    rec = NameCounts()
+    assert rec.rate == 0.0
+    for i in range(9):
+        push(rec, "often", *(["a", "b"] if i == 4 else []))
+        assert (rec.rate > 0.0) is (i >= 4)
+    assert rec.rate == pytest.approx(1 / 8, abs=0.01)
+    for i in range(1000):
+        push(rec, "often", *([f"n{i}"] if i % 4 == 0 else []))
+    assert rec.rate == pytest.approx(0.25, abs=0.02)
+    for _ in range(500):
+        push(rec, "often")
+    assert rec.rate < 1e-4 and rec.n == 1509
+
+
+def test_a_name_is_new_until_it_holds_a_value() -> None:
+    """A call is asked about for its first value, so that is what counts."""
+    rec = NameCounts()
+    for _ in range(9):
+        rec.push({"a": {}, "copies[]": None})
+    assert rec.rate == 0.0
+    rec.push({"a": {}, "copies[]": {}})
+    assert rec.fresh == 1.0
+    rec.push({"a": {}, "copies[]": {}})
+    assert rec.fresh < 1.0
+
+
+def test_the_share_of_a_kind_is_that_of_the_latest_uses() -> None:
+    use = Use()
+    for i in range(400):
+        use.push({"plain": ()} if i >= 380 else {})
+    assert use.share("plain") == pytest.approx(1 - 0.98**20, abs=0.001)
+    assert use.share("long") == 0.0
+    for _ in range(200):
+        use.push({})
+    assert use.share("plain") < 0.01 and use.n == 600
 
 
 def test_the_names_kept_are_bounded() -> None:
     rec = NameCounts()
     for _ in range(3):
-        rec.push(["usual"])
+        push(rec, "usual")
     for i in range(NAMES_MAX + 50):
-        rec.push([f"n{i}"])
+        push(rec, f"n{i}")
     assert len(rec.seen) == NAMES_MAX
     assert "usual" in rec.seen and f"n{NAMES_MAX + 49}" in rec.seen and "n0" not in rec.seen
-    assert (rec.n, rec.once) == (NAMES_MAX + 53, NAMES_MAX + 50)  # dropped ones were new too
+    assert rec.n == NAMES_MAX + 53 and rec.rate > 0.99  # dropped ones were new too
 
 
 def test_a_full_record_keeps_its_names_while_nothing_new_comes() -> None:
     rec = NameCounts()
-    rec.push([f"k{i}" for i in range(NAMES_MAX)])
-    rec.push(["k5"])
+    push(rec, *(f"k{i}" for i in range(NAMES_MAX)))
+    push(rec, "k5")
     assert len(rec.seen) == NAMES_MAX
-
-
-def test_a_held_first_time_is_one_more_call() -> None:
-    eng = known()
-    send(eng, payment(memo=1))
-    assert eng._first is not None
-    rec = eng._first._counts(AGENT, PAY)
-    assert rec is not None and (rec.n, rec.once) == (61, 1)
 
 
 def test_the_record_round_trip() -> None:
     rec = NameCounts()
-    for names in (["a", "b"], ["a"], []):
-        rec.push(names)
-    # the first call brought new names, the second used one of them again
-    assert (rec.n, rec.once, rec.seen) == (3, 0, {"a": 2, "b": 1})
+    rec.push({"a": {}, "b": {}})
+    for _ in range(9):
+        push(rec, "a")
+    rec.push({"a": {"text": ["1,200"], "plain": ["1,200"]}, "c": {"true": []}}, 0.15)
+    assert (rec.n, {k: u.n for k, u in rec.seen.items()}) == (11, {"a": 11, "b": 1, "c": 1})
+    assert rec.rate > 0.0 and list(rec.seen["a"].texts) == ["1,200"]
     assert NameCounts.from_dict(json.loads(json.dumps(rec.to_dict()))) == rec
     assert key_args("a1", "") != key_args("a1", PAY)
 
@@ -591,14 +887,16 @@ def test_the_record_round_trip() -> None:
 @pytest.mark.parametrize(
     ("tool", "args", "text"),
     [
-        (PAY, payment(to=None, payee=STRANGER), "argument payee is not yet known for this tool"),
-        (PAY, payment(amount="90_000"), "text in amount, where numbers are usual"),
-        (PAY, payment(amount=" " * 40 + "9"), "a long text in amount, so far always short"),
+        (PAY, payment(to=None, payee=STRANGER), 'argument "payee" is not yet known for this tool'),
+        (PAY, payment(amount="90_000"), 'text in "amount", where numbers are usual'),
+        (PAY, payment(amount=" " * 40 + "9"), 'text in "amount", where numbers are usual'),
+        (MAIL, {"to": "u@firm1.example", "note": "x " * 25}, 'unusually long text in "note"'),
         ("pay.payout", {}, "this tool is not yet known for this agent"),
     ],
 )
 def test_the_reason_says_what_is_new(tool: str, args: Args, text: str) -> None:
-    res = send(known() if tool == PAY else handyman(), args, tool=tool)
+    of = {PAY: known, MAIL: lambda: mailer(note=["as usual"] * 60)}
+    res = send(of.get(tool, handyman)(), args, tool=tool)
     assert res.trajectory is not None
     line = render_reason(res.reasons[0], res.trajectory, decision=res.decision)
     assert line.startswith("held for approval (") and f"; {text} (" in line

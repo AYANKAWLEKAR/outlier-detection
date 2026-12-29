@@ -55,20 +55,29 @@ behaviour is exactly the formula above.
 Lenient reads (``lenient_reads``): an unseen value of an ID path on a tool declared a read scores
 at most ``fusion.support_line``, with evidence ``supports: "any"``: an agent that looks up records
 looks up new ones, so a new one only backs up another reason (``rule_block.backed_up``). That an
-argument names records shows by ``type_min_obs`` different ones this agent learned; one that always
-names the same few opens a mailbox, a folder or an account, and there a new value counts in full.
-The derived paths are judged in full: an id of a new kind is still new.
+argument names records shows by ``type_min_obs`` learned calls that each brought a new one; one that
+always names the same few opens a mailbox, a folder or an account, and there a new value counts in
+full. The derived paths are judged in full: an id of a new kind is still new.
 
 How many new ones is another matter: when a day brings more than ``_FRESH_TIMES`` times as many as
 any of the last ``FRESH_DAYS`` days that brought some (``FreshRecord``, at least
 ``_FRESH_MIN_DAYS`` of them), a second score at ``fusion.ask_line`` asks about it (evidence
 ``asks: "records"``, ``observed``: how many with this call). Only learned calls count, so the limit
-can triple from one day to the next and no faster, unless somebody approves more.
+can triple from one day to the next and no faster, unless somebody approves more. Some APIs number
+their records, so the whole numbers of a NUMERIC argument have the same limit, once
+``type_min_obs`` calls each brought a new one; that is all this detector says about a number.
 
-Amendment A2 revision 2 (``hold_nov_count``): the engine calls ``count_unseen(agent, tool,
-path)`` for a held first sighting. It adds one to ``n_total``, ``n_singletons`` and
-``n_distinct`` (creating the record if needed) without adding the value to the LRU or the
-sketch: the field's estimated new-value rate keeps growing while held values stay unseen.
+Per call (``learn_per_call``, ``NoveltyRecord.push_call``): the share of new values is meant to say
+how often a call brings one. Counted by value, one approved list of fifty new files says that new
+files are usual, and a branch that its own task names four times says that branches are used again.
+So a call weighs one, its new values share that weight, and a value stays a single one until a
+second session uses it. There is no sketch then: what fell out of the LRU is new again.
+
+Amendment A2 revision 2 (``hold_nov_count``): the engine calls ``count_unseen`` for a held first
+sighting. It adds one to ``n_total``, ``n_singletons`` and ``n_distinct`` (creating the record if
+needed; per call, ``n_singletons`` grows by the share of the call's values that are new) without
+adding the value to the LRU or the sketch: the field's estimated new-value rate keeps growing while
+held values stay unseen.
 
 ``score`` is pure: it never reorders the LRU. Only ``update`` touches LRU order. When an evicted
 value reappears it is re-inserted with count ``estimate + 1`` (and ``n_singletons`` decremented if
@@ -78,7 +87,7 @@ the estimate was 1).
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, ClassVar, Self
@@ -90,6 +99,8 @@ from agentfw.core.detectors.base import PriorSource, iter_fields, value_key
 from agentfw.core.envelope import ActionEnvelope, DetectorScore, FieldType, Scalar
 from agentfw.core.fusion import ask_line, support_line
 from agentfw.core.hints import ToolHint, declared
+from agentfw.core.patterns import try_number
+from agentfw.core.read_index import value_text
 from agentfw.core.schema_infer import TypeView, contradicts_bool
 from agentfw.core.sketch.cms import CountMinSketch
 from agentfw.core.state import StateStore, key_fresh, key_nov, register_record
@@ -111,26 +122,35 @@ class NoveltyRecord:
     KIND: ClassVar[str] = "nov"
     seen: OrderedDict[str, int]
     n_total: int
-    n_singletons: int
+    n_singletons: float  # whole unless ``learn_per_call``
     n_distinct: int
     evicted: CountMinSketch | None
+    #: ``learn_per_call``: the values one session used, with it and the weight each brought.
+    one_session: dict[str, tuple[str, float]]
 
     def __init__(
         self,
         seen: OrderedDict[str, int] | None = None,
         n_total: int = 0,
-        n_singletons: int = 0,
+        n_singletons: float = 0,
         n_distinct: int = 0,
         evicted: CountMinSketch | None = None,
+        one_session: dict[str, tuple[str, float]] | None = None,
     ) -> None:
         self.seen = OrderedDict() if seen is None else seen
         self.n_total = n_total
         self.n_singletons = n_singletons
         self.n_distinct = n_distinct
         self.evicted = evicted
+        self.one_session = {} if one_session is None else one_session
 
     def is_seen(self, v: str) -> bool:
         return v in self.seen or (self.evicted is not None and self.evicted.estimate(v) > 0)
+
+    def count_new(self, values: Iterable[str]) -> int:
+        """How many different ones of ``values`` it does not hold. The sketch is not asked: after
+        enough values it takes any for a known one."""
+        return sum(v not in self.seen for v in set(values))
 
     def push(self, v: str, cfg: EngineConfig) -> None:
         """Fold one value in: LRU + singleton bookkeeping, evicting to the sketch (D-011)."""
@@ -157,24 +177,46 @@ class NoveltyRecord:
                 self.evicted = CountMinSketch(cfg.cms_width, cfg.cms_depth)
             self.evicted.add(old, c)
 
+    def push_call(self, values: Sequence[str], session: str, cfg: EngineConfig) -> None:
+        """Fold one call in by its different ``values``, at least one (``learn_per_call``)."""
+        self.n_total += 1
+        for v in values:
+            count = self.seen.get(v, 0)
+            if not count:
+                self.one_session[v] = session, 1 / len(values)
+                self.n_singletons += 1 / len(values)
+                self.n_distinct += 1
+            elif (first := self.one_session.get(v)) is not None and first[0] != session:
+                del self.one_session[v]
+                self.n_singletons = max(0.0, self.n_singletons - first[1])
+            self.seen[v] = count + 1
+            self.seen.move_to_end(v)
+        while len(self.seen) > cfg.novelty_lru:
+            old, _ = self.seen.popitem(last=False)
+            self.one_session.pop(old, None)  # it stays counted: one session used it
+
     def to_dict(self) -> dict[str, object]:
-        return {
+        out: dict[str, object] = {
             "seen": [[v, c] for v, c in self.seen.items()],  # LRU order, oldest first
             "n_total": self.n_total,
             "n_singletons": self.n_singletons,
             "n_distinct": self.n_distinct,
             "evicted": None if self.evicted is None else self.evicted.to_dict(),
         }
+        if self.one_session:  # omitted while empty: dumps of other configurations stay as they were
+            out["one_session"] = [[v, s, w] for v, (s, w) in self.one_session.items()]
+        return out
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Self:
-        ev = d.get("evicted")
+        ev, single = d.get("evicted"), d["n_singletons"]
         return cls(
             OrderedDict((str(v), int(c)) for v, c in d["seen"]),
             int(d["n_total"]),
-            int(d["n_singletons"]),
+            single if isinstance(single, float) else int(single),
             int(d["n_distinct"]),
             None if ev is None else CountMinSketch.from_dict(ev),
+            {str(v): (str(s), float(w)) for v, s, w in d.get("one_session", ())},
         )
 
 
@@ -183,12 +225,13 @@ class NoveltyRecord:
 class FreshRecord:
     """How many records an (agent, declared read, argument) named for the first time
     (``lenient_reads``): ``today``, on ``day``, and on each of the last ``FRESH_DAYS`` days before
-    it that brought any, oldest first."""
+    it that brought any, oldest first. ``calls``: how many calls ever brought one."""
 
     KIND: ClassVar[str] = "fresh"
     day: int
     today: int = 0
     recent: list[int] = field(default_factory=list)
+    calls: int = 0
 
     def on(self, day: int) -> tuple[int, list[int]]:
         """The count of ``day`` so far, and of those before it. A call dated before the latest day
@@ -201,17 +244,31 @@ class FreshRecord:
         self.today, self.recent = self.on(day)
         self.day = max(self.day, day)
         self.today += new
+        self.calls += 1
 
     def to_dict(self) -> dict[str, object]:
-        return {"day": self.day, "today": self.today, "recent": list(self.recent)}
+        recent = list(self.recent)
+        return {"day": self.day, "today": self.today, "recent": recent, "calls": self.calls}
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Self:
-        return cls(int(d["day"]), int(d["today"]), [int(n) for n in d["recent"]])
+        recent = [int(n) for n in d["recent"]]
+        return cls(int(d["day"]), int(d["today"]), recent, int(d["calls"]))
 
 
 def _vhash(v: str) -> str:
     return xxhash.xxh64_hexdigest(v.encode("utf-8", "surrogatepass"))
+
+
+def _whole(values: Iterable[Scalar]) -> list[str]:
+    """The whole numbers among ``values`` by their digits: ``412``, ``412.0`` and ``"412"`` are
+    one."""
+    out = []
+    for v in values:
+        n = try_number(v)
+        if n is not None and n.is_integer():
+            out.append(value_text(v.strip() if isinstance(v, str) else v))
+    return out
 
 
 class NoveltyDetector:
@@ -295,6 +352,14 @@ class NoveltyDetector:
         lenient = self._lenient(e.tool_id)
         for path, values in iter_fields(e):
             ft = types(path)
+            if lenient and ft is FieldType.NUMERIC and path in e.flat_args:
+                rec = self._record(key_nov(e.agent_id, e.tool_id, path))
+                fresh = self._store.get(key_fresh(e.agent_id, e.tool_id, path))
+                if rec is None or not isinstance(fresh, FreshRecord):
+                    continue
+                if fresh.calls >= self._cfg.type_min_obs:
+                    out += self._too_many(e, path, _whole(values), rec, fresh)
+                continue
             if ft is FieldType.BOOL:
                 bad = tuple(v for v in values if v is not None and contradicts_bool(v))
                 if bad and not (
@@ -315,62 +380,83 @@ class NoveltyDetector:
             if not (lenient and ft is FieldType.ID):
                 out.append(ds)
                 continue
-            if ds.score > 0.0 and rec is not None and len(rec.seen) >= self._cfg.type_min_obs:
+            fresh = self._store.get(key_fresh(e.agent_id, e.tool_id, path))
+            if rec is None or not isinstance(fresh, FreshRecord):
+                out.append(ds)
+                continue
+            if ds.score > 0.0 and fresh.calls >= self._cfg.type_min_obs:
                 top = min(ds.score, support_line(self._cfg))
                 ds = replace(ds, score=top, evidence={**ds.evidence, "supports": "any"})
             out.append(ds)
-            if (many := self._too_many(e, path, values, rec)) is not None:
-                out.append(many)
+            out += self._too_many(e, path, self._keys(values), rec, fresh)
         return out
 
     def _lenient(self, tool: str) -> bool:
         return self._cfg.lenient_reads and declared(self._hints, tool, "read")
 
     def _too_many(
-        self, e: ActionEnvelope, path: str, values: tuple[Scalar, ...], rec: NoveltyRecord | None
-    ) -> DetectorScore | None:
+        self,
+        e: ActionEnvelope,
+        path: str,
+        keys: list[str],
+        rec: NoveltyRecord,
+        fresh: FreshRecord,
+    ) -> list[DetectorScore]:
         """The question about a read that brings more new records than any recent day."""
-        fresh = self._store.get(key_fresh(e.agent_id, e.tool_id, path))
-        if rec is None or not isinstance(fresh, FreshRecord):
-            return None
         today, recent = fresh.on(e.ts_unix_ms // _DAY_MS)
         if len(recent) < _FRESH_MIN_DAYS:
-            return None
-        keys = {value_key(v, self._cfg.freetext_min_len) for v in values if v is not None}
-        new = sum(not rec.is_seen(k) for k in keys)
+            return []
+        new = rec.count_new(keys)
         if new == 0 or today + new <= _FRESH_TIMES * max(recent):
-            return None
+            return []
         ev = {"asks": "records", "observed": today + new, "n_total": rec.n_total}
-        return DetectorScore(NAME, path, ask_line(self._cfg), ev)
+        return [DetectorScore(NAME, path, ask_line(self._cfg), ev)]
 
-    def count_unseen(self, agent: str, tool: str, path: str) -> None:
-        """Count one new singleton value of the path without learning the value (A2 rev. 2)."""
+    def count_unseen(
+        self, agent: str, tool: str, path: str, values: tuple[Scalar, ...] = ()
+    ) -> None:
+        """Count one new singleton value of the path without learning the value (A2 rev. 2). Of a
+        call that named ``values`` its new ones, by their share (``learn_per_call``)."""
         key = key_nov(agent, tool, path)
         rec = self._record(key)
         if rec is None:
             rec = NoveltyRecord()
             self._store.put(key, rec)
+        new, weight = 1, 1.0
+        if self._cfg.learn_per_call and (keys := set(self._keys(values))):
+            new = sum(not rec.is_seen(k) for k in keys)
+            weight = new / len(keys)
         rec.n_total += 1
-        rec.n_singletons += 1
-        rec.n_distinct += 1
+        rec.n_singletons += weight if self._cfg.learn_per_call else 1
+        rec.n_distinct += new
+
+    def _keys(self, values: tuple[Scalar, ...]) -> list[str]:
+        """``values`` as they are kept."""
+        max_len = self._cfg.freetext_min_len
+        return [value_key(v, max_len) for v in values if v is not None]
 
     def update(self, e: ActionEnvelope, types: TypeView) -> None:
         lenient = self._lenient(e.tool_id)
         for path, values in iter_fields(e):
-            if (ft := types(path)) not in _TRACKED:
+            ft = types(path)
+            numbers = lenient and ft is FieldType.NUMERIC and path in e.flat_args
+            if not numbers and ft not in _TRACKED:
+                continue
+            if not (keys := _whole(values) if numbers else self._keys(values)):
                 continue
             key = key_nov(e.agent_id, e.tool_id, path)
             rec = self._record(key)
-            known = 0 if rec is None else rec.n_distinct
-            for raw in values:
-                if raw is None:
-                    continue
-                if rec is None:
-                    rec = NoveltyRecord()
-                    self._store.put(key, rec)
-                rec.push(value_key(raw, self._cfg.freetext_min_len), self._cfg)
-            if lenient and ft is FieldType.ID and rec is not None and rec.n_distinct > known:
-                self._count_fresh(e, path, rec.n_distinct - known)
+            if rec is None:
+                rec = NoveltyRecord()
+                self._store.put(key, rec)
+            names_records = numbers or (lenient and ft is FieldType.ID)
+            if names_records and (new := rec.count_new(keys)):
+                self._count_fresh(e, path, new)
+            if self._cfg.learn_per_call:
+                rec.push_call(list(dict.fromkeys(keys)), e.session_id, self._cfg)
+                continue
+            for k in keys:
+                rec.push(k, self._cfg)
 
     def _count_fresh(self, e: ActionEnvelope, path: str, new: int) -> None:
         key, day = key_fresh(e.agent_id, e.tool_id, path), e.ts_unix_ms // _DAY_MS

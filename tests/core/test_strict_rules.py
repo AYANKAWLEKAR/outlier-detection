@@ -15,7 +15,7 @@ from typing import Any, Final
 import pytest
 
 from agentfw.bench.replay import OutcomeMode, SplitSpec, replay
-from agentfw.core.config import EngineConfig
+from agentfw.core.config import EngineConfig, profile_config
 from agentfw.core.detectors.sequence import FlowRecord, ReadRecord
 from agentfw.core.engine import Engine
 from agentfw.core.envelope import (
@@ -442,6 +442,17 @@ def test_every_stopped_call_names_the_argument_that_broke_the_rule(ids: bool, st
     named = first.missing_id_path if rule == "lookup" else first.unread_path
     assert (named == path) is (strict or not ids)  # an unread path was always named
     assert len([r for r in res.reasons if r.detector == "sequence"]) == 1
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_the_simple_profile_names_the_id_nobody_looked_up(named: bool) -> None:
+    """It has no rule block, and a call stopped for its id is stopped by its score."""
+    (eng,) = warm(profile_config("hold-fixed").replace(forget_refused=named), ids=True, n=200)
+    res = eng.score(unread_write(ids=True))
+    assert res.decision is Decision.BLOCK and res.trajectory is not None
+    assert res.trajectory.rule_block is None
+    (hit,) = [r for r in res.reasons if r.detector == "sequence"]
+    assert hit.missing_id_path == (rule_of(True)[1] if named else None)
 
 
 def test_a_call_that_runs_says_nothing_of_a_rule() -> None:

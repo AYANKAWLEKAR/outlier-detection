@@ -4,8 +4,9 @@
 on (maturity and the evidence count that set it, pooled prior, the decision before a cap -- or,
 when the session overlay blocked a call the ceiling had capped, that the halt overrode the cap
 (T-62) -- F4's prerequisite block when it was kept above a ceiling that would have capped it, and
-that a person is asked only because the tool is new to the agent), what the reason
-says, the gate's missing producer when the gate blocked, and the regime::
+that a person is asked only because the tool is new to the agent), what the reason says (of a
+look-up only that none is on record: it may have been made and not answered, or the record of the
+session be incomplete), the gate's missing producer when the gate blocked, and the regime::
 
     blocked (mature: 1,140 observations); amount at 99.97th percentile (history+schemas,
     irreversible)
@@ -32,13 +33,14 @@ _VERB = {
 _NOTICE_VERB = {"warn": "allowed with a warning", "inform": "allowed, audit only"}
 _ASKS: dict[Ask, str] = {
     "tool": "this tool is not yet known for this agent",
-    "argument": "argument {field} is not yet known for this tool",
+    "argument": 'argument "{field}" is not yet known for this tool',
     "more": "{n} further arguments are not yet known",
-    "text": "text in {field}, where numbers are usual",
-    "plain": "the first text in {field} that is no id, address or link",
-    "long": "a long text in {field}, so far always short",
-    "lookup": "names nothing that was looked up earlier in this session",
-    "records": "{n} new values of {field} today, far more than on any recent day",
+    "text": 'text in "{field}", where numbers are usual',
+    "plain": 'unusual text in "{field}": not just an id, address or link',
+    "long": 'unusually long text in "{field}"',
+    "switch": '"{field}" is turned the other way for the first time',
+    "lookup": "no completed look-up of anything it names is on record in this session",
+    "records": '{n} new values of "{field}" today, far more than on any recent day',
     "answer": "the last answer held {n} items, far more than usual",
 }
 _VITAL = {
@@ -81,10 +83,9 @@ def _what(r: Reason) -> str:
         count = "" if observed is None else f": {observed} calls in the short window"
         return f"{field} total burst{count}" if field else f"call burst{count}"
     if r.detector == "sequence":
-        if r.unread_path is not None:  # first: ``prereq_missing`` can be set beside it
-            return f"{shown(r.unread_path)} not read earlier in this session"
-        if r.missing_id_path is not None:
-            return f"{shown(r.missing_id_path)} value not seen earlier in this session"
+        # first: ``prereq_missing`` can be set beside it
+        if (path := r.unread_path or r.missing_id_path) is not None:  # made and not kept, perhaps
+            return f'no completed look-up of "{shown(path)}" is on record in this session'
         if r.prereq_missing is not None:
             return f"no recent {r.prereq_missing}"  # not among the last ``k_prior_tools`` calls
         return "unusual tool sequence"

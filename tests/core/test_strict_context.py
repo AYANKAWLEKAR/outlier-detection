@@ -1,6 +1,6 @@
-"""``strict_rules``: a refused call leaves the session where it was. The next call is judged by what
-the calls that ran left behind (their tools, the last answer), so sending a stopped call again, or
-putting a refused call in front of it, changes nothing
+"""``strict_rules`` and ``forget_refused``: a refused call leaves the session where it was. The next
+call is judged by what the calls that ran left behind (their tools, the last answer), so sending a
+stopped call again, or putting a refused call in front of it, changes nothing
 (``docs/superpowers/specs/2026-12-27-strict-rules-design.md``)."""
 
 from __future__ import annotations
@@ -38,6 +38,8 @@ FAILED: Final = ResponseMeta(error=True)
 FLAGGED: Final = (Decision.BLOCK, Decision.REQUIRE_APPROVAL)
 STRICT: Final = cfg_of(ON, True)
 LOOSE: Final = cfg_of(HOLD, True)
+FORGET: Final = LOOSE.replace(forget_refused=True)
+PROFILES: Final = [profile_config("hold-fixed"), profile_config("strict")]
 NO_IDS: Final = IdSnapshot(frozenset(), None)
 NOTHING_RAN: Final = Executed((), None, NO_IDS, NO_IDS, frozenset())
 
@@ -135,7 +137,8 @@ def test_without_refused_calls_nothing_differs() -> None:
     e = s.env(WRITE, {"charge": charge(1)})
     assert e.executed is not None
     assert (e.executed.tools, e.executed.prev) == (e.prior_tools, e.prev_response)
-    assert Engine(STRICT, hints=HINTS)._judged(e) is e  # no copy is made
+    for cfg in (STRICT, FORGET):
+        assert Engine(cfg, hints=HINTS)._judged(e) is e  # no copy is made
 
 
 # -- the same call again ---------------------------------------------------------------------------
@@ -152,7 +155,7 @@ def lister(cfg: EngineConfig) -> Engine:
     return eng
 
 
-@pytest.mark.parametrize(("cfg", "again"), [(STRICT, True), (LOOSE, False)])
+@pytest.mark.parametrize(("cfg", "again"), [(STRICT, True), (FORGET, True), (LOOSE, False)])
 def test_the_write_after_a_bulk_read_is_stopped_every_time(cfg: EngineConfig, again: bool) -> None:
     """The pattern of a data theft. The size of the read is judged on the call after it; without
     the switch the first try uses that up and the second one passes."""
@@ -176,7 +179,7 @@ def test_an_approved_call_moves_on() -> None:
     assert executed(s).prev == PrevResponse(WRITE, None)
 
 
-@pytest.mark.parametrize(("cfg", "same"), [(STRICT, True), (LOOSE, False)])
+@pytest.mark.parametrize(("cfg", "same"), [(STRICT, True), (FORGET, True), (LOOSE, False)])
 def test_a_refused_call_is_not_the_step_before_the_next(cfg: EngineConfig, same: bool) -> None:
     (eng,) = warm(cfg, ids=True, n=200)
     s = Session()
@@ -188,7 +191,7 @@ def test_a_refused_call_is_not_the_step_before_the_next(cfg: EngineConfig, same:
 
 def test_a_refused_step_does_not_count_as_done() -> None:
     """The required step: writes always come after a read here."""
-    for cfg, missing in ((STRICT, READ), (LOOSE, None)):
+    for cfg, missing in ((STRICT, READ), (FORGET, READ), (LOOSE, None)):
         (eng,) = warm(cfg, ids=True, n=200)
         s = Session()
         step(eng, s, READ, {"charge": charge(1)}, None, Outcome.BLOCKED)
@@ -198,7 +201,7 @@ def test_a_refused_step_does_not_count_as_done() -> None:
 
 def test_it_learns_from_the_same_context() -> None:
     """An approved write after a refused read teaches that the write came first."""
-    for cfg, more in ((STRICT, 0), (LOOSE, 1)):
+    for cfg, more in ((STRICT, 0), (FORGET, 0), (LOOSE, 1)):
         (eng,) = warm(cfg, ids=True, n=200)
         rec = eng.store.get(key_prereq(AGENT, WRITE))
         assert isinstance(rec, PrereqRecord)
@@ -244,10 +247,11 @@ def after_answers(*counts: int) -> Session:
     return s
 
 
-def test_one_large_answer_stops_a_call_and_then_only_asks() -> None:
+@pytest.mark.parametrize("cfg", PROFILES)
+def test_one_large_answer_stops_a_call_and_then_only_asks(cfg: EngineConfig) -> None:
     """A refused call leaves the session where it was, with the large answer the last one. It would
     stop every call from then on, and nobody could say a word to it."""
-    eng = pager(profile_config("strict"))
+    eng = pager(cfg)
     s, got = after_answers(22, 22, 22, 90_000), []
     for o in (Outcome.BLOCKED, Outcome.DENIED, Outcome.APPROVED, Outcome.ALLOWED):
         meta = None if o in (Outcome.BLOCKED, Outcome.DENIED) else ResponseMeta(item_count=22)
@@ -320,8 +324,8 @@ def test_the_question_says_how_large_the_answer_was() -> None:
     assert "the last answer held 90000 items, far more than usual" in text
 
 
-def test_without_strict_rules_a_refused_call_is_the_last_one() -> None:
-    eng = pager(profile_config("hold-fixed"))
+def test_with_neither_switch_a_refused_call_is_the_last_one() -> None:
+    eng = pager(profile_config("hold-fixed").replace(forget_refused=False))
     s = after_answers(22, 22, 22, 90_000)
     s.tr.observe(s.env(ROWS, {"page": 1}, None), Outcome.BLOCKED)
     assert asked(eng.score(s.env(ROWS, {"page": 1}, None))) == []

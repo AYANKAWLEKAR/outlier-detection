@@ -68,7 +68,8 @@ GATE_SWITCH_DEFAULTS: dict[str, object] = {
     "strict_rules": False,  # opt-in, 2026-12-27
     "seq_prereq_acyclic": False,  # opt-in, 2026-12-28, as the next four
     "lenient_reads": False,
-    "forget_refused_ids": False,
+    "forget_refused": False,
+    "learn_per_call": False,
     "ask_first_time": False,
     "ask_while_learning": False,
 }

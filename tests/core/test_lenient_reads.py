@@ -5,7 +5,7 @@ for a record it names for the first time, up to a number a day
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Final
 
@@ -210,6 +210,18 @@ def test_an_id_that_opens_more_than_a_record_is_judged_in_full(
     assert eng.score(Session().env(READ, NEW)).decision is Decision(decision)
 
 
+def test_one_long_list_is_no_habit_of_reading_records() -> None:
+    """A person once lets an agent with one mailbox look into twelve others. That is one call."""
+    eng = Engine(FREE, hints=KINDS)
+    for i in range(300):
+        read(eng, 0, i, {"charges": [charge(0)]}, YES)
+    read(eng, 1, 0, {"charges": [charge(i) for i in range(1, 13)]}, YES)
+    assert read(eng, 1, 1, {"charges": [charge(500)]}, NO).decision is Decision.BLOCK
+    for i in range(1, 10):
+        read(eng, 1, 1 + i, {"charges": [charge(500 + i)]}, YES)
+    assert read(eng, 1, 12, {"charges": [charge(600)]}, NO).decision is Decision.ALLOW
+
+
 def test_the_records_of_other_agents_say_nothing_about_this_one() -> None:
     """Twelve agents that each open their own mailbox know twelve, and none looks up records."""
     eng = Engine(FREE, hints=KINDS)
@@ -361,6 +373,61 @@ def test_only_ids_are_counted() -> None:
     assert keys == [key_fresh(AGENT, READ, "charge")]
 
 
+def issues(eng: Engine, day: int, numbers: Iterable[object], outcome: Outcome) -> list[bool]:
+    """One read an issue; some APIs number their records."""
+    results = []
+    for minute, n in enumerate(numbers):
+        args: Args = {"issue": n, "sizes": [1, 2]}  # type: ignore[dict-item]
+        results.append(read(eng, day, minute, args, outcome))
+    return asked(results)
+
+
+def triage(cfg: EngineConfig = BRISK, hints: dict[str, ToolHint] = KINDS) -> Engine:
+    """Thirty known issues on day 0, then two new ones a day between the old ones."""
+    eng = Engine(cfg, hints=hints)
+    known = range(1000, 4000, 100)
+    issues(eng, 0, [*known] * 4, YES)
+    for day in range(1, 10):
+        issues(eng, day, [2000 + 100 * day + 1, 2000 + 100 * day + 2, *known], YES)
+    return eng
+
+
+@pytest.mark.parametrize("form", [int, str, float, " {} ".format])
+def test_records_that_are_numbers_have_the_limit_too(form: Callable[[int], object]) -> None:
+    """However they are written: a read of ``"412"`` opens the same issue."""
+    eng = triage()
+    assert issues(eng, 10, map(form, range(2010, 2020)), RAN) == [False] * 6 + [True] * 4
+    assert issues(eng, 10, map(form, [1000, 2101, 2902, 2010, 2015]), RAN) == [False] * 5
+    assert eng.store.get(key_fresh(AGENT, READ, "sizes.__len__")) is None  # only what is named
+
+
+@pytest.mark.parametrize(
+    ("cfg", "hints"), [(OFF, KINDS), (BRISK, {READ: ToolHint(kind="write")}), (BRISK, {})]
+)
+def test_of_numbers_too_it_counts_nothing_else(
+    cfg: EngineConfig, hints: dict[str, ToolHint]
+) -> None:
+    eng = triage(cfg, hints)
+    assert not [k for k, _ in eng.store.items() if k.startswith("d:")]
+
+
+def test_a_number_that_takes_a_few_values_names_no_records() -> None:
+    """How many to a page, say: ten calls that each brought a new one make a habit of it. What is
+    measured in fractions never does."""
+    eng = Engine(BRISK, hints=KINDS)
+    for day in range(10):
+        issues(eng, day, [10, 100, 25, 50] * 10, YES)
+    assert issues(eng, 10, range(30, 39), YES) == [False] * 9 and issues(eng, 11, [75], RAN)
+    eng = Engine(BRISK, hints=KINDS)
+    for day, sizes in enumerate(([10, 100], [25])):  # two days to compare with, at most two on one
+        issues(eng, day, sizes * 10, YES)
+    assert issues(eng, 10, range(30, 39), YES) == [False] * 7 + [True] * 2  # seven more make ten
+    eng = Engine(BRISK, hints=KINDS)
+    for day in range(10):
+        issues(eng, day, [1.5 + (day * 7 + i) % 50 for i in range(2)], YES)
+    assert issues(eng, 10, [1.5 + i / 3 for i in range(1, 40, 3)], RAN) == [False] * 13
+
+
 def test_more_new_records_become_ordinary_in_a_share_of_the_days_sessions() -> None:
     """Three sessions on three days are enough for a tool that is used now and then. Here they
     would be all that an attacker needs."""
@@ -369,7 +436,7 @@ def test_more_new_records_become_ordinary_in_a_share_of_the_days_sessions() -> N
         for day in range(10, 14):
             read_on(eng, day, range(1000 * day, 1000 * day + 6), YES)  # up to the limit
             read_on(eng, day, range(20), YES)
-            eng.store.put(key_fresh(AGENT, READ, "charge"), FreshRecord(day, 6, [2] * 7))
+            eng.store.put(key_fresh(AGENT, READ, "charge"), FreshRecord(day, 6, [2] * 7, 99))
             read_on(eng, day, range(1000 * day + 100, 1000 * day + 100 + tries))
     established = [eng.hold_stats()["learned_established"] for eng in (few, many)]
     assert established[0] == 0 < established[1]
@@ -389,7 +456,7 @@ def test_the_reason_says_how_many() -> None:
     res = read_on(eng, 10, range(1000, 1007))[-1]
     assert res.trajectory is not None
     line = render_reason(res.reasons[0], res.trajectory, decision=res.decision)
-    assert "; 7 new values of charge today, far more than on any recent day (" in line
+    assert '; 7 new values of "charge" today, far more than on any recent day (' in line
 
 
 def test_it_needs_a_fixed_threshold() -> None:

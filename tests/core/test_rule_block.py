@@ -159,9 +159,11 @@ def test_the_reason_names_what_was_broken() -> None:
     assert (read.unread_path, read.missing_id_path) == ("path", None)
     assert (lookup.unread_path, lookup.missing_id_path) == (None, "charge")
     i = dataclasses.replace(info(0.98), maturity="mature")
-    say = "blocked (mature); {} earlier in this session (history_only)"
-    assert render_reason(read, i, decision=Decision.BLOCK) == say.format("path not read")
-    assert render_reason(lookup, i, decision=Decision.BLOCK) == say.format("charge value not seen")
+    say = (
+        'blocked (mature); no completed look-up of "{}" is on record in this session (history_only)'
+    )
+    assert render_reason(read, i, decision=Decision.BLOCK) == say.format("path")
+    assert render_reason(lookup, i, decision=Decision.BLOCK) == say.format("charge")
 
 
 def test_new_fields_stay_out_of_repr() -> None:
@@ -251,8 +253,8 @@ def test_the_rule_comes_first_when_another_detector_is_on_top_or_ties(
     assert [r.detector for r in on.reasons] == ["sequence", "velocity"]
     assert on.trajectory is not None
     text = render_reason(on.reasons[0], on.trajectory, decision=on.decision)
-    want = "charge value not seen" if ids else f"{PR} not read"
-    assert text.startswith("blocked") and f"; {want} earlier in this session" in text
+    want = f'no completed look-up of "{"charge" if ids else PR}" is on record in this session'
+    assert text.startswith("blocked") and f"; {want}" in text
 
 
 @pytest.mark.parametrize("ids", [False, True])

@@ -20,6 +20,9 @@ PLAIN = (
     "$top",
     "sha256",
     "file_contents",  # words, though a short one, "_" and eight letters is how an id looks
+    "email_address2",
+    "ship_address1",
+    "line2_text",
     "range.start_timestamp",
     "stripe.create_customer",
 )
@@ -38,6 +41,10 @@ def test_a_name_that_reads_like_one_stays(name: str) -> None:
         ("metadata.order 4711", "metadata.*"),
         ("metadata.4917612345678", "metadata.*"),  # a phone number
         ("metadata.INV-20261228[].sum", "metadata.*.sum"),
+        ("customfield_10010", "customfield_*"),  # only its number
+        ("iso_8601_date[].fy2025", "iso_*_date[].fy*"),
+        ("metadata.order_4711_4712.sum", "metadata.order_*_*.sum"),
+        ("metadata.cus_1234abcd5678", "metadata.*"),
         ("limits.d41d8cd98f00b204e9800998ecf8427e", "limits.*"),
         ("jane.roe@example.org", "*"),  # its dots cannot be told from the path's
         ("notify.jane.roe@example.org", "*"),

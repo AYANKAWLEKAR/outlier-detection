@@ -117,7 +117,7 @@ def test_singleton_decrements_on_second_sighting(nov: NoveltyDetector) -> None:
     assert (rec.n_total, rec.n_singletons, rec.n_distinct) == (201, 1, 3)
 
 
-def _counts(det: NoveltyDetector, path: str) -> tuple[int, int, int]:
+def _counts(det: NoveltyDetector, path: str) -> tuple[int, float, int]:
     rec = det._store.get(key_nov(AGENT, TOOL, path))
     assert isinstance(rec, NoveltyRecord)
     return rec.n_total, rec.n_singletons, rec.n_distinct
@@ -177,6 +177,15 @@ def test_lru_bound_and_evicted_still_seen(nov: NoveltyDetector) -> None:
     assert "v0" not in rec.seen  # evicted from the LRU ...
     assert score(nov, "currency", "v0") == 0.0  # ... yet still seen via the CMS
     assert score(nov, "currency", "never-seen") >= 0.0
+
+
+def test_what_fell_out_of_the_last_values_counts_as_new_again(nov: NoveltyDetector) -> None:
+    """Among the new ones of a day (``lenient_reads``), though the sketch still knows it."""
+    rec, small = NoveltyRecord(), EngineConfig().replace(novelty_lru=2)
+    for v in "abc":
+        rec.push(v, small)
+    assert rec.is_seen("a")
+    assert rec.count_new(["a", "b", "x", "a", "x"]) == 2
 
 
 def test_evicted_value_reinserted_with_estimate_plus_one() -> None:

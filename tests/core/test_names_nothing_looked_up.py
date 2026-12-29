@@ -110,6 +110,14 @@ def test_a_target_that_was_looked_up_is_not() -> None:
         assert (res.decision, asked(res)) == (Decision.ALLOW, [])
 
 
+def test_nor_is_a_number_that_was() -> None:
+    eng = refunder()
+    for seen, kinds in ((4711, []), (4712, ["lookup"])):
+        s = Session()
+        s.observe(FIND, {"customer": "case 1", "charge": seen})
+        assert asked(eng.score(s.env(REFUND, {"amount": 40, "charge": 4711}))) == kinds
+
+
 def test_the_lookup_rule_itself_blocks_as_before() -> None:
     on, off = (refund(refunder(cfg), {"charge": charge(9000)}) for cfg in (ON, OFF))
     assert on.decision is off.decision is Decision.BLOCK
@@ -236,7 +244,7 @@ def test_an_id_of_an_old_kind_is_a_target_where_ids_come() -> None:
     for i in range(301):
         name = f"legacy-{i}" if i % 20 == 0 and i else charge(i)
         res = refund_after(eng, i, {}, {"charge": name}, Outcome.APPROVED, ids=(name,))
-    assert asked(res) == []  # the last one: legacy-300
+    assert asked(res) == ["plain"]  # legacy-300: a rare kind of text, but it was looked up
 
 
 def test_a_partly_known_session_teaches_no_habit() -> None:
@@ -287,4 +295,5 @@ def test_what_the_person_reads() -> None:
     assert res.trajectory is not None
     line = render_reason(res.reasons[0], res.trajectory, decision=res.decision)
     assert line.startswith("held for approval (")
-    assert ": 60 observations); names nothing that was looked up earlier in this session (" in line
+    text = "no completed look-up of anything it names is on record in this session"
+    assert f": 60 observations); {text} (" in line

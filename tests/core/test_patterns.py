@@ -58,6 +58,34 @@ def test_email_domain_and_url_host() -> None:
     assert url_host(" \thttps://files.example.com/x\n") == "files.example.com"
 
 
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://evil.test\\@acme.example/in/3",
+        "https://evil.test\\.acme.example/in/3",
+        "https:\\\\evil.test/in/3",
+        "https:/evil.test/in/3",
+        "HTTPS:///evil.test/in/3",
+        "https:/\\/evil.test/in/3",
+        "https:evil.test/in/3",
+        "https:@evil.test/in/3",
+        "https://acme.example@evil.test/in/3",
+        "ht\ntps:\t//ev\ril.test/in/3",
+        "\x00\x1f https://evil.test/in/3",
+    ],
+)
+def test_a_link_leads_where_a_browser_takes_it(link: str) -> None:
+    assert url_host(link) == "evil.test"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["https://", "https:", "https: see below", "https://see below", "http", "", "//a.example"],
+)
+def test_a_text_that_is_no_link_has_no_host(text: str) -> None:
+    assert url_host(text) is None
+
+
 def test_try_number() -> None:
     assert try_number(3) == 3.0
     assert try_number(2.5) == 2.5
@@ -90,7 +118,30 @@ def test_try_number_huge_int_does_not_overflow() -> None:
         ('"Smith, Bob" <bob@acme.example>', ["acme.example"]),
         ('"Bob \\"B\\" Smith"<bob@acme.example>', ["acme.example"]),
         ("bob@acme.example (Bob, at work)", ["acme.example"]),
-        ("ann@known.example <bob@acme.example>", ["acme.example"]),  # the first is only a name
+        # no name: outside quotes it may not hold an @, and some then send to it
+        ("ann@known.example <bob@acme.example>", ["acme.example", "known.example"]),
+        ("Ann ann@known.example <bob@acme.example>", ["acme.example", "known.example"]),
+        ('"ann@known.example" <bob@acme.example>', ["acme.example"]),
+        ('"ann@known.example via Docs" <bob@acme.example>', ["acme.example"]),
+        ('"Bob @known" <bob@acme.example>', ["acme.example"]),
+        ("Bob @ Acme <bob@acme.example>", ["acme.example"]),
+        # it says more, so some take what is in quotes, or the first half, for the address
+        ('"ann@known.example" [new] <bob@acme.example>', ["acme.example", "known.example"]),
+        (
+            "a@one.example:b@two.example<bob@acme.example>",
+            ["acme.example", "one.example:b@two.example"],
+        ),
+        ('\\"ann@known.example"<bob@acme.example>', ["acme.example", "known.example"]),
+        ('"ann"@known.example <bob@acme.example>', ["acme.example", "known.example"]),
+        ("bob@acme.example <bob@acme.example>", ["acme.example"]),
+        (
+            "a@one.example <b@two.example>; c@three.example <d@four.example>",
+            ["two.example", "one.example", "four.example", "three.example"],
+        ),
+        (
+            'Ann ann@one.example <b@two.example>, "cy@three.example" <d@four.example>',
+            ["two.example", "one.example", "four.example"],
+        ),
         ("ann@known.example,bob@acme.example", ["known.example", "acme.example"]),
         ("ann@known.example bob@acme.example", ["known.example", "acme.example"]),
         ("Ann <ann@known.example>; bob@acme.example;", ["known.example", "acme.example"]),
@@ -171,6 +222,8 @@ def test_the_quick_patterns_say_what_the_plain_ones_do() -> None:
         "1" * 40_000 + "x",
         "a@" + "\u00e9" * 400_000 + ".example",
         "https://" + "\u00e9" * 400_000 + ".example",
+        "http" + "\t" * 40_000 + "x",
+        "\x01" * 40_000 + "http",
         '"' + '\\"' * 20_000 + "@",
         '<"' + '\\"' * 20_000 + "@>",
         '"a"@' * 10_000,

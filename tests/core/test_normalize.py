@@ -45,6 +45,23 @@ def test_every_address_of_a_text_has_its_domain() -> None:
     assert flat == {} and d == {"to.__strlen__": (len(long),), "to.__domain__": ("acme.example",)}
 
 
+def test_a_long_text_that_names_no_address_and_no_link_is_marked() -> None:
+    """Only its length is kept, so nobody can see later that nothing else was read in it."""
+    note, to = (
+        "please add this to the usual monthly bill",
+        "Accounts Payable <ap@firm.example> thanks",
+    )
+    args = {
+        "note": note,
+        "short": "as usual",
+        "link": f"https://firm.example/{'x' * 40}",
+        "to": ["Accounts Payable Department <ap@firm.example>", to],
+        "deep": {"note": note},
+    }
+    assert normalize(make_raw(args=args), SessionTracker()).unread == {"note", "to[]", "deep.note"}
+    assert normalize(make_raw(args={"short": "as usual"}), SessionTracker()).unread == frozenset()
+
+
 def test_domain_case_and_idn_normalized() -> None:
     _, d = flatten({"to": "Bob@ACME.example", "cc": "a@BÜCHER.example"})
     assert d["to.__domain__"] == ("acme.example",)
@@ -78,8 +95,9 @@ def test_values_json_cannot_carry_normalize_and_observe(tmp_path: Path) -> None:
     the session can still be saved."""
     t = SessionTracker()
     odd = [{"n": 10**5000}, {"s": "x\ud800y"}, {"k\udc00": -(2**70)}, {"to": "\ud800@acme.example"}]
+    answer = ResponseMeta(item_count=1, ids=("cus_Aa1Bb2Cc3Dd4",))
     for i, args in enumerate(odd):
-        e = make_env(make_raw(seq_no=i, args=args), t)
+        e = make_env(make_raw(seq_no=i, args=args, response_meta=answer), t)
         t.observe(e)
         assert e.call_fp != 0 and t.recent("s1")[-1].call_fp == e.call_fp
     t.dump(tmp_path / "t.jsonl")

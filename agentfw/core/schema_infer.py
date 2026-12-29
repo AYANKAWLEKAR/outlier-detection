@@ -71,7 +71,7 @@ from agentfw.core.envelope import FieldType, Scalar
 from agentfw.core.patterns import is_id_like, try_number
 from agentfw.core.state import StateStore, key_type, register_record
 
-__all__ = ["TypeChange", "TypeInference", "TypeRecord", "TypeView", "contradicts_bool"]
+__all__ = ["TypeChange", "TypeInference", "TypeRecord", "TypeView", "contradicts_bool", "truth"]
 
 _DISTINCT_CAP = 1024
 _BIGINT = "<bigint>"  # bounded stand-in for ints too large to stringify
@@ -192,6 +192,13 @@ def _is_boolish(v: Scalar) -> bool:
     return isinstance(v, str) and v.strip().lower() in _BOOL_STRINGS
 
 
+def truth(v: Scalar) -> bool | None:
+    """A boolean-like value as true or false; ``None`` for any other."""
+    if not _is_boolish(v):
+        return None
+    return v.strip().lower() in ("true", "1") if isinstance(v, str) else bool(v)
+
+
 def _is_num(v: Scalar) -> bool:
     """The inference's numeric flag: parses as a number and is not id-like."""
     return try_number(v) is not None and not (isinstance(v, str) and is_id_like(v))
@@ -267,9 +274,8 @@ class TypeInference:
         key = key_type(agent, tool, path)
         rec = self._get(key)
         change: TypeChange | None = None
-        for v in values:
-            if v is None:
-                continue
+        given = [v for v in values if v is not None]
+        for v in given[:1] if self._cfg.learn_per_call else given:  # the first speaks for a list
             if rec is None:
                 rec = TypeRecord(
                     seed=xxhash.xxh64_intdigest(key.encode("utf-8", "surrogatepass")),

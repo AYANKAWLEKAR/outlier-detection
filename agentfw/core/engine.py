@@ -67,17 +67,28 @@ default. The first five need ``"hold"``:
 - ``hold_each_reason``: a held call waits until the pattern of every hit that alone would get it
   flagged is established, not of the top hit only (``_patterns``). A call that breaks a rule
   (``strict_rules``) still brings the table its top pattern only.
-- ``ask_first_time``: a person is asked about a tool, an argument or a text in place of a number
-  that the agent uses for the first time (``core.detectors.first_time``), and with
-  ``strict_rules`` about a write that names nothing looked up. Never a block for that alone.
+- ``ask_first_time``: a person is asked about a tool or an argument that the agent uses for the
+  first time, a rare kind of text and a switch turned the other way
+  (``core.detectors.first_time``), and with ``strict_rules`` about a write that names nothing looked
+  up. Never a block for that alone.
 - ``ask_while_learning``: while a tool is new to the agent, a person is asked from a lower line on.
   Such a call gets no pattern key, so what runs is learned.
 - ``strict_rules``: an ``ALLOWED`` call that breaks a proven read or lookup rule is never learned,
   however often its pattern recurs (``_hold_break``); an approval teaches. A refused call leaves
-  the session as it was (``_judged``).
+  the session as it was here too.
 - ``cal_fixed``: θ is that number for every agent from the first call. The calibrator still counts
   its samples, because ``hold_warm_n`` is a number of samples.
-- ``forget_refused_ids``: a refused or failed call makes no id known (``_judged``).
+- ``forget_refused``: a refused call leaves the session as it was, and what failed makes no id
+  known (``_judged``).
+- ``seq_prereq_acyclic``: a step is required only where sessions show that it comes first, so two
+  tools cannot require each other, and a session's first use of a tool goes by how the sessions
+  before it began (``SequenceDetector._required``).
+- ``lenient_reads``: a tool declared a read is stopped neither for its place in the order nor for a
+  record it never read before, up to a number a day (``core.detectors.novelty``).
+- ``learn_per_call``: one call is one example, however long a list it carries, and a value counts as
+  used again once a second session uses it. It concerns every count of values.
+- ``strict`` alone: ``seq_read_index`` and ``rule_block`` (A4), without which the read rule and the
+  block for a clear break do not exist.
 
 ``accept_order`` ends an order check for one agent, tool and name at a person's word, and
 ``withdraw_order`` starts it again. Both work in every configuration and move nothing learned.
@@ -489,8 +500,8 @@ class Engine:
         for name, detector in _NEEDS.items():
             if getattr(cfg, name) and detector not in enabled:
                 raise ValueError(f"{name} needs the {detector} detector")
-        if cfg.forget_refused_ids and cfg.flow_ledger:
-            raise ValueError("forget_refused_ids does nothing with flow_ledger, which keeps them")
+        if cfg.forget_refused and cfg.flow_ledger:
+            raise ValueError("forget_refused does nothing with flow_ledger, which keeps them")
         if cfg.hold_warm_n < 0:
             raise ValueError(f"hold_warm_n must be >= 0, got {cfg.hold_warm_n}")
         if not 0.0 <= cfg.hold_min_share <= 1.0:  # NaN fails too
@@ -670,20 +681,22 @@ class Engine:
         )
 
     def _judged(self, e: ActionEnvelope) -> ActionEnvelope:
-        """The call as it stands after the calls that ran. ``strict_rules``: a refused call leaves
-        the session where it was: what stopped a call stops it again, and a refused call is no
-        step before the next one. Only the size of the last answer is a question from then on.
-        ``forget_refused_ids``: a refused call makes no id known."""
+        """The call as it stands after the calls that ran (``forget_refused``, ``strict_rules``): a
+        refused call leaves the session where it was. What stopped a call stops it again, and a
+        refused call is no step before the next one. Only the size of the last answer is a question
+        from then on."""
         ran = e.executed
         if ran is None:
             return e
-        changed: dict[str, Any] = {}
-        if self.cfg.strict_rules and (ran.tools != e.prior_tools or ran.prev != e.prev_response):
+        cfg, changed = self.cfg, dict[str, Any]()
+        if (cfg.forget_refused or cfg.strict_rules) and (
+            ran.tools != e.prior_tools or ran.prev != e.prev_response
+        ):
             prev = ran.prev
-            if prev is not None and prev.judged and self.cfg.cal_fixed is None:
+            if prev is not None and prev.judged and cfg.cal_fixed is None:
                 prev = dataclasses.replace(prev, judged=False)  # there is no line for a question
             changed = {"prior_tools": ran.tools, "prev_response": prev}
-        if self.cfg.forget_refused_ids and ran.seen is not e.session_ids_seen:
+        if cfg.forget_refused and ran.seen is not e.session_ids_seen:
             changed["session_ids_seen"] = ran.seen
         return dataclasses.replace(e, **changed) if changed else e
 
@@ -927,8 +940,8 @@ class Engine:
             new_tool=self._is_early(e),
         )
         rule = traj.rule_block
-        if self.cfg.strict_rules and decision in _FLAGGED:  # also where its score alone stops it
-            rule = broken_rule(per, self.cfg, guess=True)
+        if decision in _FLAGGED and (self.cfg.strict_rules or self.cfg.forget_refused):
+            rule = broken_rule(per, self.cfg, guess=True)  # also where its score alone stops it
         if rule is not None:  # say which path broke it, before anything else
             rest = (r for r in fr.reasons if r.detector != "sequence")
             fr = FusionResult(fr.fused, (rule_reason(per, rule), *rest))
@@ -1051,7 +1064,9 @@ class Engine:
             self._first.count_held(e, {p.asks for p in new})
         for p in new:
             if p.count_path is not None and self._novelty is not None:
-                self._novelty.count_unseen(e.agent_id, e.tool_id, p.count_path)
+                path = p.count_path
+                values = e.flat_args.get(path) or e.derived.get(path, ())
+                self._novelty.count_unseen(e.agent_id, e.tool_id, path, values)
                 self._hold_stats["nov_counted"] += 1
 
     def _nov_count_path(self, hit: DetectorScore | None, view: _CallTypes) -> str | None:
@@ -1101,13 +1116,11 @@ class Engine:
             for path, values in src.items():
                 ft = view.types[path]
                 if num and ft is FieldType.NUMERIC:
-                    for v in values:
-                        if (y := _finite_y(v)) is not None:
-                            priors.observe_numeric(tool, path, y)
+                    ys = [y for v in values if (y := _finite_y(v)) is not None]
+                    priors.observe_numbers(tool, path, ys)
                 elif cat and ft in _CATEGORICAL:
-                    for v in values:
-                        if v is not None:
-                            priors.observe_categorical(tool, path, value_key(v, max_len))
+                    keys = [value_key(v, max_len) for v in values if v is not None]
+                    priors.observe_values(tool, path, keys, e.session_id)
         prev = e.prev_response  # magnitude learns the same value under the same field
         if not (num and self.cfg.mag_resp_signal) or prev is None:
             return

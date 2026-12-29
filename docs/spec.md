@@ -981,34 +981,49 @@ The switch needs `learn_flagged = "hold"` and a `gate_flow_rate` in (0, 1]; anyt
 
 ## Amendment A5 (2026-12-27): strict rules and a fixed threshold (optional, default unchanged)
 
-Status: **optional. The default engine's scores, thresholds and decisions are unchanged.** Every switch below defaults to `False`, and `cal_fixed` to `None`. Extended on 2026-12-28 with `hold_from_start`, `hold_each_reason`, `forget_refused_ids` and the switches of A5.5 and A5.6. The text of §1–§10 and of Amendments A1 to A4 above is left as written. This section records no gate result. Design: `docs/superpowers/specs/2026-12-27-strict-rules-design.md`; outcome and limits: `docs/decisions/020-opt-in-profiles.md`.
+Status: **optional. The default engine gives the scores, thresholds and decisions it gave before on all data recorded so far.** Every switch below defaults to `False`, and `cal_fixed` to `None`. What is marked "in every configuration" (A5.2, A5.4, A5.9) holds for the default engine too; but for the wording of a reason it concerns input that no recording has. Extended on 2026-12-28 with `hold_from_start`, `hold_each_reason`, `forget_refused`, `learn_per_call` and the switches of A5.5 and A5.6. The text of §1–§10 and of Amendments A1 to A4 above is left as written. This section records no gate result. Design: `docs/superpowers/specs/2026-12-27-strict-rules-design.md`; outcome and limits: `docs/decisions/020-opt-in-profiles.md`.
 
 ### A5.1 Amends A2.1 The hold rule
 
 **`hold_from_start`.** The hold rule applies from an agent's first call. Before `hold_warm_n` samples (step 3) a flagged `ALLOWED` call is learned in full only if nothing but its new values gets it flagged: without the scores of novelty its fused score is no longer in a band. (A first time, A5.5, is not left out.) Which fields bring something new every time is not known yet, and a value that is held never shows it. Every other flagged call goes on to step 4. The switch needs `learn_flagged = "hold"` and `cal_fixed`.
 
-**`hold_each_reason`.** Steps 4 and 5 ask about one pattern, that of the call's top hit, and a call whose top pattern is established is learned by every detector. With the switch on they ask about the pattern of every hit that alone would get the call flagged, and the call is learned only when all of them are established. So an accepted pattern vouches for itself and for nothing that comes with it. A detector reports one hit, so two unusual fields under the same detector are still one pattern. Each pattern seen for the first time counts by itself under `hold_nov_count`; the calibrator takes its sample by the top pattern as before. The switch needs `learn_flagged = "hold"`.
+**`hold_each_reason`.** Steps 4 and 5 ask about one pattern, that of the call's top hit, and a call whose top pattern is established is learned by every detector. With the switch on they ask about the pattern of every hit that alone would get the call flagged, and the call is learned only when all of them are established. So an accepted pattern vouches for itself and for nothing that comes with it. Each field is a hit of its own, also under the same detector. The lower part of a sum (§6.7) is not asked about. Each pattern seen for the first time counts by itself under `hold_nov_count`; the calibrator takes its sample by the top pattern as before. The switch needs `learn_flagged = "hold"`.
 
 **`strict_rules`.** An `ALLOWED` call that breaks a rule of A4.1, or that is asked about because it names nothing looked up (A5.5), is held, however often its pattern has recurred, also while the agent warms up (step 3) and when the call has no score of its own (step 2). Step 5 applies with two differences: `hold_nov_count` does nothing; and without `hold_from_start` the calibrator takes the call's score during the warm-up, at most `cal_warm_ceiling`, and the recurrence table nothing. The table gets the top pattern only. An approved call is learned as before (A2.5). The switch needs `learn_flagged = "hold"`, a `gate_flow_rate` in (0, 1], and `gate_flow_rate` and `prereq_rate` of at least θ − δ (θ: `cal_fixed`, or 1 without it): a break scores how often its rule is kept, and below that line it would run without a question and never be learned. It does not need `rule_block`.
 
-**Names in a pattern key.** The name of an argument can be data (`metadata.<order number>`, an address). Of a name longer than 80 characters, and of a part of a name that is an id, has more than three digits or more than 40 characters, or has others than letters, digits, `_`, `$` and `-`, the key and the printed reason show `*` (or a cut), and the key a hash of the whole name. Lower-case words joined by `_` (`file_contents`) are no id, though they can have the form of one. This holds for every configuration with `learn_flagged = "hold"`; a name as tools usually have them stays as it is.
+**`learn_per_call`.** One call is one example, however long a list it carries, and a value counts as used again once a second session used it.
 
-What a switch needs is checked at start-up; anything else is refused. A switch that works through a detector is refused without it (`strict_rules` and `ask_while_learning`: sequence; `ask_first_time`: novelty), and one that asks a person without an approval band (`ask_first_time`, `ask_while_learning` and `lenient_reads` need δ > 0). When a switch goes by the declared kinds (A5.6) and no tool declares one, the engine says so in its log.
+- *New values (§6.5).* The different values of a call share the weight 1, and a value is a singleton until another session uses it. The count-min sketch is left out: what fell out of the LRU is new again. A held first sighting (`hold_nov_count`) counts the share of its values that are new.
+- *Amounts (§6.3).* Of a list only the value the call is judged by is learned: the largest, or for direction "both" the one farthest from the median.
+- *Id flow (§6.6 c).* A call counts once, as present only if all its ids were known: one unknown id is what stops a call.
+- *Types (§6.2).* The first value of a list that is not null speaks for it.
+- *Pooled priors (§6.10)* count the same way.
+
+Without the switch one approved list of fifty new files makes new files ordinary for the tool, and an agent whose every task works on a branch of its own looks as if it kept to a few. The price: a tool that is given lists reaches the counts that full scores ask for later. Where each value is used in just two sessions, new ones are more common than the count says. The switch needs nothing else.
+
+**Names in a pattern key.** The name of an argument can be data (`metadata.<order number>`, an address). Of a name longer than 80 characters, and of a part of a name that is an id, has more than three digits or more than 40 characters, or has others than letters, digits, `_`, `$` and `-`, the key and the printed reason show `*` (or a cut), and the key a hash of the whole name. Lower-case words joined by `_`, also with digits at their end (`file_contents`, `ship_address1`), are no id, though they can have the form of one; of a longer number in them only the number is masked (`customfield_*`). A name with capitals or digits inside its words that has the form of an id (`Start_DateTime`) is masked as well. This holds for every configuration with `learn_flagged = "hold"`.
+
+What a switch needs is checked at start-up; anything else is refused. A switch that works through a detector is refused without it (`strict_rules` and `ask_while_learning`: sequence; `ask_first_time`: novelty), and one that asks a person without an approval band (`ask_first_time`, `ask_while_learning` and `lenient_reads` need δ > 0). `seq_prereq_acyclic`, `seq_read_index` and `rule_block` do nothing without the sequence detector and are not refused. When a switch goes by the declared kinds (A5.6) and no tool declares one, the engine says so in its log.
 
 ### A5.2 Amends §6.6 Sequence: what a session is known to have done
 
-With `strict_rules` on:
+With `forget_refused` or `strict_rules` on:
 
-- **Known ids (c).** An id is present if a successful call of the session returned it without having been given it, or if a successful call of another tool, not a declared write, was given it. So no call makes its own target known, whether it ran or not.
-- **Previous calls (a, b) and the previous response (§6.3).** Only calls that ran count, also one that failed or whose answer is not on record. A blocked or denied call leaves the session as it was, so what stopped a call stops it again. `SessionTracker.observe` is told the outcome for this, as `Engine.update` is.
+- **Previous calls (a, b) and the previous response (§6.3).** Only calls that ran count, also one that failed or whose answer is not on record. A blocked or denied call leaves the session as it was: what stopped a call stops it again, and it is no step before the next one. `SessionTracker.observe` is told the outcome for this, as `Engine.update` is.
 - **One large answer.** The size of the last response is judged at the next call (§6.3), and a refused call leaves that response the last one. So that one large answer does not stop every later call of the session, its size only asks once a call was refused after it, for whatever reason: `Reason.asks = "answer"`, at most θ − δ. This needs `cal_fixed`.
 - **The reason.** A stopped call that breaks a rule of A4.1 names that rule and the argument first, also when the rule did not decide; no other reason of the sequence detector is shown with it.
 
-With `forget_refused_ids` on, the ids of a call that was blocked, denied or answered with an error do not become seen ids (c). Without it a stopped call has named its own target, and passes when it is sent again, and a look-up of an id that does not exist vouches for that id. A call without an answer on record counts as one that worked.
+With `forget_refused` on, the ids of a call that was blocked, denied or answered with an error do not become seen ids (c). Without it a stopped call has named its own target, and passes when it is sent again, and a look-up of an id that does not exist vouches for that id. A call without an answer on record counts as one that worked.
 
-In every configuration: the ids of a session beyond `max_ids` are kept in a Bloom filter, and a full one said yes to every id. It now grows: a full part is kept as it is, and the next has twice its size and half its rate of false answers, so all parts together stay under twice the first rate.
+With `strict_rules` on, an id is known (c) if a successful call of the session returned it without having been given it, or if a successful call of another tool, not a declared write, was given it. A call without an answer on record makes none known. So no call makes its own target known, whether it ran or not.
 
-In a session whose read index has dropped or refused a value, or was loaded from an older dump (A3.1), who named a value is only partly known. The evidence then says `index_truncated`, and a broken `read` rule neither blocks (also under A4.1) nor holds. The score is unchanged, so a person is still asked. With `strict_rules` on the same goes for the rule `lookup` and for the question of that name (A5.5), (c) learns there from approved calls only, and a call that nothing but such a guess takes to θ scores just below it.
+In every configuration:
+
+- A stopped call whose target nobody looked up says so: `no completed look-up of "charge" is on record in this session`, where it said only that the order of the calls is unusual.
+- An ID argument given as a number names something as well: `412`, `412.0` and `"412"` are one id. Before, only texts were looked for, and a number passed.
+- The ids of a session beyond `max_ids` are kept in a Bloom filter, and a full one said yes to every id. It now grows: a full part is kept as it is, and the next has twice its size and half its rate of false answers, so all parts together stay under twice the first rate.
+
+In a session whose read index has dropped or refused a value, or was loaded from an older dump (A3.1), who named a value is only partly known. The evidence then says `index_truncated`, and a broken `read` rule is no block of A4.1 and does not hold the call. The score is unchanged: from θ on it stops the call as any score does, and below that a person is asked. With `strict_rules` on the same goes for the rule `lookup` and for the question of that name (A5.5), (c) learns there from approved calls only, and a call that nothing but such a guess takes to θ scores just below it.
 
 ### A5.3 Amends §6.8 Calibration: a fixed threshold
 
@@ -1024,19 +1039,21 @@ In a session whose read index has dropped or refused a value, or was loaded from
 
 | `Reason.asks` | the agent | score |
 |---|---|---|
-| `tool` | uses a tool it never used | `(1 − once / n) · min(1, n / novelty_full_n)`; `n`: the agent's learned calls, `once`: those that brought a new tool, less those that used one for the second time |
-| `argument` | gives the tool an argument it never gave it | the same over the tool's learned calls and argument names |
-| `text` | sends a text that is no number where numbers come (a NUMERIC path), for the first time | as `argument` |
-| `plain` | sends a text of fewer than 40 characters that is no id, address or link, for the first time in an argument that is not NUMERIC, once it learned `type_min_obs` values (its type is known) | as `argument` |
-| `long` | sends a text of 40 characters or more in an argument that only had shorter ones | as `argument` |
-| `more` | gives more than 16 new arguments, or texts of a new kind, in one call: how many beyond the 16 | as `argument` |
+| `tool` | uses a tool it never used | `(1 − p) · min(1, n / novelty_full_n)`; `n`: the agent's learned calls, `p`: the share of the latest of them that brought a new tool |
+| `argument` | gives the tool an argument it never gave it, or a value in a list that never held one | the same over the tool's learned calls and argument names |
+| `text` | sends a text that is no number where numbers come (a NUMERIC path) | the same with `p`: the share of the argument's latest calls that brought such a text |
+| `plain` | sends a text that is no id, address or link in an argument that is not NUMERIC, once it learned `type_min_obs` values (its type is known) and such texts are rare in it. A text of 40 characters or more is one if it names no address and no link | as `text` |
+| `long` | sends a text of 40 characters or more in an argument that only had shorter ones, and nothing is asked about what it says | as `text` |
+| `switch` | gives `true` or `false` where only the other one came (a BOOL path) | as `text` |
+| `more` | gives rise to more than 16 of these questions in one call: how many beyond the 16 | the highest of theirs |
 | `lookup`, with `strict_rules` only | makes a write that names no id that was looked up (A5.2), in any argument, although at least `gate_flow_rate` of the tool's learned calls (at least `flow_min_obs`) did | that share |
 
 - The score is at most θ − δ, so it asks and never blocks. It takes no part in the sum of §6.7: the fused score is at least this score, and never more because of it. Where the others alone would get the call flagged, its reason comes after theirs, and it is the top hit (A2.2, `hold_each_reason`) only where they would not: an accepted argument would else teach the amount and the account that stopped the call with it.
-- Each new argument is a question, so a reason and a pattern, of its own. An argument that is null, or a list of nothing but nulls, was not given. A call with many new names counts once in `once`.
+- `p` is a share of about the latest fifty calls: each counts 1 − 1/50 of the one after it. A call with many new names counts once, and so does a held first time of a tool or an argument.
+- Each new argument is a question, so a reason and a pattern, of its own. An argument that is null, or a list of nothing but nulls, was not given.
 - `answer` (A5.2) and `records` (A5.6) are questions too, but not about a first time: their pattern is established as any other.
 - It asks once enough is known: at θ − δ = 0.85, about an argument that is new to a tool from the tool's 43rd learned call on, and from its 25th with `ask_while_learning` on a tool that is not declared a read. Where new arguments are usual it asks later or never.
-- "First" is literal: a tool or an argument that was learned once is not asked about again. A held first time is established (A2.1 step 4) after `hold_min_sessions` sessions on `hold_min_days` days, whatever its share of a day's sessions. The value part of its pattern key is `asks:<kind>`.
+- "First" is literal for a tool, an argument, a long text and a switch: what was learned once is not asked about again. A text in place of a number, an id, an address or a link is asked about until this very text was learned, since nobody else reads what it says and a yes to `"1,200"` is none to `"900,000"`. The latest 64 short ones are kept per argument, a long one never. It is no longer asked about once the argument brings such texts so often that the score falls under the line: `p` above 15 % at θ − δ = 0.85. A held first time is established (A2.1 step 4) after `hold_min_sessions` sessions on `hold_min_days` days, whatever its share of a day's sessions. The value part of its pattern key is `asks:<kind>`.
 - At most 256 names are kept per record. Then the least used one goes; an argument that went is new again, a tool is known by its own record.
 
 The switch needs `hold_from_start`.
@@ -1052,12 +1069,15 @@ The switch needs `hold_from_start`.
 **`lenient_reads`.** A read changes nothing. For a tool *declared* a read:
 
 - the order of calls (a, b) scores at most just above `fusion_bonus_gate`, and nothing unless velocity scores above that gate: many reads out of order are how data is carried off;
-- a never-seen value of an ID path scores at most the same, and nothing unless another score, the order's excepted, is above that gate. This holds once the agent itself has learned `type_min_obs` different values of the path; what a pooled prior (§6.10) knows does not count. An argument that always names the same few opens a mailbox, a folder or an account, and there a new value counts in full;
-- how many are new is another matter. The engine counts, per agent, tool and path, the values learned for the first time on each day. A call that brings today's count above three times the most of any of the last seven days that brought some (at least two such days) is asked about: `Reason.asks = "records"`, at θ − δ. Only learned calls count, so the limit can triple from one day to the next, and no faster unless a person approves more.
+- a never-seen value of an ID path scores at most the same, and nothing unless another score, the order's and the questions' excepted, is above that gate. This holds once `type_min_obs` learned calls of the agent each brought a value the path never had; what a pooled prior (§6.10) knows does not count, and neither does the length of a list. An argument that always names the same few opens a mailbox, a folder or an account, and there a new value counts in full;
+- how many are new is another matter. The engine counts, per agent, tool and path, the values learned for the first time on each day (a value that fell out of the LRU of §6.5 is new again). A call that brings today's count above three times the most of any of the last seven days that brought some (at least two such days) is asked about: `Reason.asks = "records"`, at θ − δ. Only learned calls count, so the limit can triple from one day to the next, and no faster unless a person approves more or the question itself has recurred often enough (A2.1 step 4);
+- a record can have a number for a name (`issue_number: 412`). The whole numbers of a NUMERIC argument are counted in the same way, once `type_min_obs` calls each brought a new one. That question is all novelty says about a number; its size is judged by magnitude as before.
 
 The switch needs `cal_fixed`. Every other new value (a category, a folder, a host, an id of a new kind), the size of the read and its rate are judged as before. `accept_order` has nothing to end on such a tool.
 
-**`seq_prereq_acyclic`.** A mined prerequisite X of Y that itself needs Y first, directly or through other mined prerequisites, is no prerequisite of Y. In a long session two alternating tools each precede the other, and both rules would stop the first call of every new session. X stays one when it is plain which of the two comes first: it had run before the first Y of the session in at least `prereq_rate` of the sessions with a Y, of which there are at least 10. An agent that does many tasks in one session shows nowhere else that it approves before it pays. Where as many sessions show the opposite, X is not asked of a session's first Y, only of later ones: a declared read needs nothing first under `lenient_reads`, so it stays a prerequisite of what follows it in a round, and a session can begin with what follows.
+**`seq_prereq_acyclic`.** A mined prerequisite X of Y that itself needs Y first, directly or through other mined prerequisites, is no prerequisite of Y. In a long session two alternating tools each precede the other, and both rules would stop the first call of every new session. X stays one when it is plain which of the two comes first: it had run before the first Y of the session in at least `prereq_rate` of the sessions with a Y, of which there are at least 10. An agent that does many tasks in one session shows nowhere else that it approves before it pays. (A declared read needs nothing first under `lenient_reads`, so it stays a prerequisite of what follows it in a round.)
+
+A session's first Y is judged by those same sessions, once there are 10: a missing X scores the share of them that had it before their first Y, where that is less than its share of all Y. What every later Y has behind it says nothing about how a session begins: where one session in seven begins without X a person is asked, where one in five does nobody is. A later Y scores as before.
 
 ### A5.7 Amends §7 State store design
 
@@ -1066,8 +1086,9 @@ The switch needs `cal_fixed`. Every other new value (a category, a folder, a hos
 | `order:{agent}` (new; written only by `accept_order`) | the checks switched off: tool, check, name | about 60 B per check |
 | `l:{agent}:{tool}:{path}` (new; written in place of `f:` with `strict_rules` on, where "known" asks for more) | r_flow numerator/denominator | 16 B |
 | `u:{agent}:{tool}` (new; with `strict_rules` and `ask_first_time` on) | calls that named something looked up / calls | 16 B |
-| `a:{agent}:{tool}` and `a:{agent}:` (new; with `ask_first_time` on) | the argument names of the tool and, marked apart from them, the kinds of text each had; the agent's tools: calls, calls with a new name less those with a name's second use, uses per name, at most 256 names | about 30 B per name |
-| `d:{agent}:{tool}:{path}` (new; with `lenient_reads` on, ID paths of declared reads) | values learned for the first time: today and on the last seven days that brought some | about 40 B |
+| `a:{agent}:{tool}` and `a:{agent}:` (new; with `ask_first_time` on) | the argument names of the tool, the agent's tools: calls, the faded count of those with a new name, uses per name, at most 256 names; per argument the kinds of value it had, each with a faded count, and up to 64 short texts of a kind that is rare in it | about 30 B per name, 20 B per kind, the texts |
+| `d:{agent}:{tool}:{path}` (new; with `lenient_reads` on, ID and NUMERIC paths of declared reads) | values learned for the first time: today and on the last seven days that brought some; the calls that brought one | about 45 B |
+| `n:{agent}:{tool}:{path}`, `p:n:{tool}:{path}` (gain, with `learn_per_call` on; with `lenient_reads` a NUMERIC path of a declared read has the first of them too) | for each value that one session alone used: that session and the value's weight | about 20 B per such value |
 | `s:{agent}:prereq:{tool}` (gains, with `seq_prereq_acyclic` on) | sessions with a first Y, and in how many each tool had run before it | 4 B per tool |
 | `sess:{session}` (gains what the calls that ran left behind) | every tool that ran and the last few in order, the last response's count and whether a call was refused after it, the ids returned and, once a call was refused or failed, the ids seen; each at most `max_ids` and a growing Bloom filter beyond | as in §7, at most three times the id part; about 2 B per id beyond `max_ids` |
 
@@ -1079,16 +1100,17 @@ The sizes are estimates for a packed store, not measurements.
 
 | Profile | Settings |
 |---|---|
-| `hold-fixed` | `learn_flagged = "hold"`, `cal_fixed = 0.95`, and `hold_from_start`, `hold_each_reason`, `ask_first_time`, `ask_while_learning`, `seq_prereq_acyclic`, `lenient_reads`, `forget_refused_ids` on |
+| `hold-fixed` | `learn_flagged = "hold"`, `cal_fixed = 0.95`, and `hold_from_start`, `hold_each_reason`, `ask_first_time`, `ask_while_learning`, `seq_prereq_acyclic`, `lenient_reads`, `forget_refused`, `learn_per_call` on |
 | `strict` | the same, and `seq_read_index`, `rule_block` and `strict_rules` on |
 
-Both read the kinds the tools declare. A server that declares a write a read weakens both.
+Both read the kinds the tools declare. A server that declares a write a read weakens both. Inside `strict`, `forget_refused` changes no decision: the narrower record of `strict_rules` is asked instead (A5.2).
 
 ### A5.9 Amends §6.1 Normalize: addresses, and texts of any length
 
 In every configuration, the default engine included:
 
-- **Addresses.** A text that is nothing but mail addresses gives the domain of each, also when they are written as in the header of a mail: with a name (`AP <ap@acme.example>`), a comment, blanks or quotes around them (`"ap"@acme.example`), or several in one text. Before, most of what stood beside an address took its domain away, and a stranger's address passed. A text that says anything else still gives none, also when it mentions an address, unless it reads as one address on the whole, as before (`x,ap@acme.example`); where only addresses are usual such a text is asked about with `ask_first_time` on (A5.5, `plain`). Blanks around a URL no longer hide its host.
+- **Addresses.** A text that is nothing but mail addresses gives the domain of each, also when they are written as in the header of a mail: with a name (`AP <ap@acme.example>`), a comment, blanks or quotes around them (`"ap"@acme.example`), or several in one text. An address that stands beside the one in `<…>` counts as well, unless it is part of a name in quotes: some programs send to it. Before, most of what stood beside an address took its domain away, and a stranger's address passed. A text that says anything else still gives none, also when it mentions an address, unless it reads as one address on the whole, as before (`x,ap@acme.example`); where only addresses are usual such a text is asked about with `ask_first_time` on (A5.5, `plain`).
+- **Links.** A link is read as a browser does: the scheme in any case, any number of slashes or backslashes after it, also none, tabs and line ends dropped wherever they stand, blanks around the link ignored. Before, some of these forms gave no host, and a link to a stranger passed. A host with a blank in it is none.
 - **Length.** No text pattern may take a time that grows faster than the text. Two did, with the square of it: 8,000 characters took 0.2 s, and every call and every answer goes through them.
 - **Broken characters.** A text with half a surrogate pair, which JSON cannot carry but a caller of the library can pass, is learned like any other; a dump spells it out (`\ud800`), and once it is loaded again that text counts as new. Before, one such text made every later dump fail.
 

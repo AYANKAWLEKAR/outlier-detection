@@ -27,6 +27,7 @@ __all__ = [
     "ReadIndex",
     "text_hash",
     "value_hashes",
+    "value_text",
 ]
 
 MAX_VALUES = 2000  # per session
@@ -37,6 +38,17 @@ Hashes = Mapping[str, tuple[int, ...]]
 
 _INT_LO, _INT_HI = -(1 << 63), 1 << 64  # beyond this, the hex form of ``core.fingerprint``
 _hash = xxhash.xxh64_intdigest
+
+
+def value_text(v: object) -> str:
+    """A value as text; a number by its digits, so that ``412``, ``412.0`` and ``"412"`` are one."""
+    if isinstance(v, str):
+        return v
+    if isinstance(v, float) and v.is_integer():  # False for NaN and the infinities
+        v = int(v)
+    if isinstance(v, int) and not _INT_LO <= v < _INT_HI:
+        return f"#int:{v:x}"  # ``str`` refuses ints past the digit limit
+    return str(v)
 
 
 def text_hash(v: str) -> int:
@@ -63,12 +75,7 @@ def _walk(path: str, v: object, depth: int, out: dict[str, list[int]]) -> None:
     elif v is None or isinstance(v, bool):
         return
     else:
-        if isinstance(v, float) and v.is_integer():  # False for NaN and the infinities
-            v = int(v)
-        if isinstance(v, int) and not _INT_LO <= v < _INT_HI:
-            h = _hash(f"#int:{v:x}".encode())  # ``str`` refuses ints past the digit limit
-        else:
-            h = _hash(str(v).encode("utf-8", "surrogatepass"))
+        h = _hash(value_text(v).encode("utf-8", "surrogatepass"))
     hs = out.get(path)
     if hs is None:
         out[path] = [h]

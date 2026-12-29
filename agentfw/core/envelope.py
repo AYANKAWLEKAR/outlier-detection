@@ -66,11 +66,15 @@ Notice = Literal["warn", "inform"]
 #: The rule whose clear break blocks a call (``core.trajectory.rule_block``).
 RuleBlock = Literal["read", "lookup"]
 #: What a person is asked about, and nothing is blocked for. ``EngineConfig.ask_first_time``: the
-#: first use of a tool or an argument (``more``: of further arguments), a text in a number field, a
-#: long text where only short ones came, a write that names nothing that was looked up.
-#: ``EngineConfig.lenient_reads``: more new records in a day than on any recent one.
-#: ``EngineConfig.strict_rules``: an unusually large answer that stopped a call before this one.
-Ask = Literal["tool", "argument", "more", "text", "plain", "long", "lookup", "records", "answer"]
+#: first use of a tool or an argument (``more``: further questions of that call), a text where
+#: numbers are usual (``text``) or ids, addresses and links (``plain``), a long text where short
+#: ones are, a switch turned the other way; with ``strict_rules`` a write that names nothing that
+#: was looked up (``lookup``). ``EngineConfig.lenient_reads``: more new records in a day than on any
+#: recent one. ``forget_refused`` and ``strict_rules``: an unusually large answer after which a call
+#: was refused already.
+Ask = Literal[
+    "tool", "argument", "more", "text", "plain", "long", "switch", "lookup", "records", "answer"
+]
 
 
 class FieldType(StrEnum):
@@ -247,9 +251,12 @@ class ActionEnvelope:
     arg_hashes: Mapping[str, tuple[int, ...]] | None = None
     named_by: Mapping[str, tuple[frozenset[str], ...]] = field(default_factory=dict)
     index_truncated: bool = False
-    # What the session's calls that ran left behind, read under ``strict_rules`` in place of
-    # ``prior_tools``, ``prev_response`` and ``session_ids_seen``. ``None``: not known (built
-    # without ``normalize``, or a session from an older dump).
+    # The paths of long texts in which no address and no link was read (``ask_first_time``): of such
+    # a text only the length is in ``derived``.
+    unread: frozenset[str] = frozenset()
+    # What the session's calls that ran left behind, read by the settings of the opt-in profiles
+    # (``core.normalize`` says which). ``None``: not known (built without ``normalize``, or a
+    # session from an older dump).
     executed: Executed | None = None
 
 
@@ -308,8 +315,9 @@ class Reason:
     #: so both keep their bytes with ``seq_read_index`` off. (``dataclasses.field``: the
     #: attribute ``field`` above hides the function here.)
     unread_path: str | None = dataclasses.field(default=None, repr=False)
-    #: The argument path whose id was not seen earlier in the session, set only when that made
-    #: the engine block (``EngineConfig.rule_block``). Left out as ``unread_path`` is.
+    #: The argument path whose id was not seen earlier in the session, set only on a stopped call
+    #: (``EngineConfig.rule_block``, ``strict_rules``, ``forget_refused``). Left out as
+    #: ``unread_path`` is.
     missing_id_path: str | None = dataclasses.field(default=None, repr=False)
     #: What a person is asked about (``EngineConfig.ask_first_time``). Left out as the two above.
     asks: Ask | None = dataclasses.field(default=None, repr=False)

@@ -94,6 +94,32 @@ def test_a_call_that_is_let_through_is_not_said_to_break_a_rule() -> None:
         assert [r.missing_id_path for r in res.reasons if r.detector == "sequence"] == [name]
 
 
+NUMBER: Final = 9912837465
+
+
+def order(eng: Engine, e: ActionEnvelope) -> list[object]:
+    (hit,) = (d for d in eng.score(e).per_detector if d.detector == "sequence")
+    return [hit.score, hit.evidence["missing_id_path"]]
+
+
+@pytest.mark.parametrize("cfg", [EngineConfig(), LOOSE, STRICT])
+def test_a_target_sent_as_a_number_is_looked_up_like_any_other(cfg: EngineConfig) -> None:
+    """An API that takes ``"destination": "9912837465"`` often takes the bare number as well."""
+    eng = ready(cfg)
+    s = Session()
+    s.observe(READ, {"charge": charge(5)})
+    forms: list[Args] = [{"charge": NUMBER}, {"charge": str(NUMBER)}, {"charge": float(NUMBER)}]
+    for form in forms:
+        assert order(eng, s.env(WRITE, form)) == [pytest.approx(87 / 90), "charge"]
+    if cfg is not STRICT:
+        return  # these two know only what looks like an id
+    for named in forms:  # one call named it, in either form
+        s = Session()
+        s.observe(READ, named)
+        for form in forms:
+            assert order(eng, s.env(WRITE, form))[1] is None
+
+
 def returned(s: Session) -> set[str]:
     e = s.env(WRITE, {})
     assert e.executed is not None

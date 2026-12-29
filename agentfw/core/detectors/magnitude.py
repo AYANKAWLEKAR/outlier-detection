@@ -50,9 +50,9 @@ envelope (call k+1), so a blocked k+1 never moves the response baseline ("score 
 update"). The envelope's own ``response_meta.item_count`` is never pushed directly; as a
 consequence a session's last response is never learned (accepted trade-off). With
 ``mag_resp_signal=False`` (Open Decision 5 sweep) the response signal is neither scored nor learned.
-Under ``strict_rules`` a refused call leaves the answer before it the last one, so one large answer
-would stop every later call of the session: once a call was refused after it
-(``PrevResponse.judged``) its size only asks (evidence ``asks: "answer"``, ``fusion.ask_line``).
+Under ``forget_refused`` and ``strict_rules`` a refused call leaves the answer before it the last
+one, so one large answer would stop every later call of the session: once a call was refused after
+it (``PrevResponse.judged``) its size only asks (evidence ``asks: "answer"``, ``fusion.ask_line``).
 
 Every score's evidence carries ``n`` (0 when no record exists), ``direction`` and
 ``prior_used``, including cold and non-finite scores.
@@ -64,7 +64,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, ClassVar, Self, get_args
@@ -155,6 +155,12 @@ class MagRecord:
         self.ewma.add(y)
         self.ewma2.add(y * y)
         self.n += 1
+
+    def push_call(self, ys: Sequence[float]) -> None:
+        """Fold one call in by the one of its transformed values that it is judged by, the largest
+        or the one farthest from the median (``learn_per_call``)."""
+        mid = 0.0 if self.direction == "up" or not self.n else self.q.quantile(0.5)
+        self.push_y(max(ys, key=lambda y: y if self.direction == "up" else abs(y - mid)))
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -352,6 +358,9 @@ class MagnitudeDetector:
                 cfg, direction_for(path, self._field_hints(tool), cfg.mag_direction_default)
             )
             self._store.put(key, rec)
+        if self._cfg.learn_per_call:
+            rec.push_call([signed_log1p(x) for x in xs])
+            return
         for x in xs:
             rec.push(x)
 
