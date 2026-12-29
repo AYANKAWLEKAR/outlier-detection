@@ -208,9 +208,9 @@ def _limits(log: Log, s: Summary, names: _Names, cfg: EngineConfig, known: int) 
         )
     if n := log.unread.count:
         out.append(
-            f"Results with JSON in a text where the firewall does not look: {n:,} ({log.unread}). "
-            "An id there counts as not looked up, and records there were not counted. `agentfw "
-            "replay --help` says how to write a result."
+            "Results with JSON where the firewall does not look, such as in a text inside the "
+            f"result: {n:,} ({log.unread}). An id there counts as not looked up, and records there "
+            "are not counted. `result_ids` and `result_items` can give both."
         )
     if n := log.uncounted.count:
         out.append(
@@ -319,23 +319,11 @@ def _learned(s: Summary, names: _Names, cfg: EngineConfig) -> list[str]:
         _when_learned(cfg),
     ]
     with_rules, checks = [(name, a.rules) for name, a in ranked if a.rules], list(_KEEPS)
-    sessions = (
-        f" at least {cfg.flow_min_obs} sessions that nearly all called the same other tool first,"
-    )
-    if cfg.seq_read_index:
-        sessions += (
-            f" at least {cfg.prereq_min_n} calls of a tool that changes what was nearly always "
-            "read before,"
-        )
-    known = ", and nearly always once the tool is no longer new to the agent"
     text.append(
         "The rules below are those at the end of the log. Their numbers count what was learned as "
         "normal."
         if with_rules
-        else "No rule holds at the end of the log. That takes at least "
-        f"{cfg.prereq_min_n} calls of a tool that nearly always come after the same other tool,"
-        f"{sessions if cfg.learn_per_call else ''} or at least {cfg.flow_min_obs} calls with an id "
-        f"that was mostly looked up before{known * cfg.ask_while_learning}."
+        else f"No rule holds at the end of the log. {_what_a_rule_takes(cfg)}"
     )
     for name, rules in with_rules[:_RULES]:
         best = sorted(rules, key=lambda r: (checks.index(r.check), -r.n))
@@ -344,6 +332,27 @@ def _learned(s: Summary, names: _Names, cfg: EngineConfig) -> list[str]:
     if len(with_rules) > _RULES:
         text.append(f"And rules of {_count(len(with_rules) - _RULES, 'more agent')}.")
     return text
+
+
+def _what_a_rule_takes(cfg: EngineConfig) -> str:
+    few, many = cfg.flow_min_obs, cfg.prereq_min_n
+    ways = [f"{many} calls of a tool that nearly always come after the same other tool"]
+    if cfg.learn_per_call:
+        ways.append(f"{few} sessions that nearly all called the same other tool first")
+    if cfg.seq_read_index:
+        ways.append(
+            f"{many} calls of a tool that by `--tools` changes what was nearly always read before"
+        )
+    if cfg.strict_rules and cfg.ask_first_time:
+        ways.append(
+            f"{few} calls of a tool that changes something, nearly all of them with something that "
+            "was looked up before"
+        )
+    known = ", and nearly always once the tool is no longer new to the agent"
+    last = (
+        f"{few} calls with an id that was mostly looked up before{known * cfg.ask_while_learning}"
+    )
+    return f"That takes at least {', at least '.join(ways)}, or at least {last}."
 
 
 def _when_learned(cfg: EngineConfig) -> str:

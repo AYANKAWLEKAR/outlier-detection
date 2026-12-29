@@ -348,9 +348,9 @@ def test_results_in_a_form_that_the_firewall_does_not_know(tmp_path: Path) -> No
         lines.append(x if ids is None else x | {"result": said})
     text = report(tmp_path, lines)
     words = (
-        "- Results with JSON in a text where the firewall does not look: 320 (lines 1, 3, 5 and "
-        "317 more). An id there counts as not looked up, and records there were not counted. "
-        "`agentfw replay --help` says how to write a result."
+        "- Results with JSON where the firewall does not look, such as in a text inside the "
+        "result: 320 (lines 1, 3, 5 and 317 more). An id there counts as not looked up, and "
+        "records there are not counted. `result_ids` and `result_items` can give both."
     )
     assert words in section(text, LIMITS).splitlines()
     for x in lines:
@@ -727,7 +727,8 @@ def test_an_id_that_was_mostly_looked_up_but_not_nearly_always(
 def test_strict_has_rules_of_what_was_read_as_well(
     sessions: int, held: bool, tmp_path: Path
 ) -> None:
-    """Three tools read the pages in turn, so there is no step, and a title is no id."""
+    """Three tools read the pages in turn, so there is no step, and a title is no id. If no rule
+    holds, the report names what each kind of rule takes, and this profile has two kinds more."""
     kinds = {"wiki.get": True, "wiki.find": True, "wiki.open": True, "wiki.edit": False}
     tools = {"tools": [{"name": k, "annotations": {"readOnlyHint": v}} for k, v in kinds.items()]}
     lines = []
@@ -737,7 +738,11 @@ def test_strict_has_rules_of_what_was_read_as_well(
     text = report(tmp_path, lines, "--profile", "strict", tools=tools)
     read = "- What the `title` of `wiki.edit` names was read earlier in the session"
     assert rules(text) == [f"{read} 100 % of the time (50 cases)."] * held
-    ways = " at least 50 calls of a tool that changes what was nearly always read before,"
+    ways = (
+        " at least 50 calls of a tool that by `--tools` changes what was nearly always read before,"
+        " at least 20 calls of a tool that changes something, nearly all of them with something "
+        "that was looked up before,"
+    )
     assert (FEW.format(sessions=SESSIONS + ways, known=KNOWN_TOOL) in text) != held
 
 

@@ -46,15 +46,24 @@ def document(texts: Sequence[object], structured: object = None) -> object:
     if isinstance(structured, dict) and structured.keys() == {"result"}:
         whole = structured["result"]
         if isinstance(whole, list):
-            return whole
+            docs = [*map(parsed, whole)]  # each record can be a text that is JSON
+            return docs if all(isinstance(d, dict | list) for d in docs) else whole
     first = parsed(texts[0]) if texts else None
     if first is None:
         return structured
     if len(texts) > 1 and item_count(first) is None:
         docs = [first, *map(parsed, texts[1:])]
-        if None not in docs:
+        if _one_list(docs):
             return docs
     return first
+
+
+def _one_list(docs: Sequence[object]) -> bool:
+    """Do they look like the records of one list, so do all begin with the same key? A tool can as
+    well say in one text what it did and in the next how that went. Counting those would make a
+    write pass for a read (RM1)."""
+    kinds = {(type(d), next(iter(d), None) if isinstance(d, dict) else None) for d in docs}
+    return len(kinds) == 1
 
 
 def item_count(doc: object) -> int | None:

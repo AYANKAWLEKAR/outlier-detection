@@ -40,6 +40,12 @@ A, B, C = {"id": "ch_0000000001"}, {"id": "ch_0000000002"}, {"id": "ch_000000000
         ([[A], B], None, [A]),  # the first is a list of its own
         ([{"data": [A]}, B], None, {"data": [A]}),
         ([A, "and one more"], None, A),
+        # what a tool did, and a text on how that went: no list, or a write would pass for a read
+        ([A, {"request": "req_000000001"}], None, A),
+        ([A, '"ok"'], None, A),
+        ([{"ok": True}, {"data": [A, B]}], None, {"ok": True}),
+        ([{"ok": True}, {}], None, {"ok": True}),
+        ([1, True], None, 1),
         (["Found 2 charges", [A, B]], None, None),
         (["Found 2 charges"], {"data": [A, B]}, {"data": [A, B]}),
         (["Found none"], None, None),
@@ -49,6 +55,10 @@ A, B, C = {"id": "ch_0000000001"}, {"id": "ch_0000000002"}, {"id": "ch_000000000
         ([A], {"result": [A]}, [A]),
         ([], {"result": []}, []),
         (["x", "y"], {"result": ["x", "y"]}, ["x", "y"]),
+        (["1", "2"], {"result": ["1", "2"]}, ["1", "2"]),
+        ([A, B], {"result": ['{"id": "ch_0000000001"}', '{"id": "ch_0000000002"}']}, [A, B]),
+        ([A], {"result": ['{"id": "ch_0000000001"}']}, [A]),
+        ([A, "x"], {"result": ['{"id": "ch_0000000001"}', "x"]}, ['{"id": "ch_0000000001"}', "x"]),
         (["ch_0000000001"], {"result": "ch_0000000001"}, {"result": "ch_0000000001"}),
         ([A], {"result": [B], "page": 1}, A),
     ],

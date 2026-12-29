@@ -360,14 +360,15 @@ VERCEL = {"type": "tool-result", "toolCallId": "call_abc123DEF456ghi789JKL012", 
         ({"tool_use_id": CLAUDE["tool_use_id"], "is_error": None}, "content"),  # of the Agent SDK
         ({"type": "tool_result"}, "content"),
         (CHAT, "content"),
+        ({"role": "tool", "tool_name": "x"}, "content"),  # Ollama's has no id
         (OUTPUT, "output"),
     ],
 )
 def test_a_result_as_the_message_to_a_model_has_it(
     message: dict[str, Any], key: str, tmp_path: Path
 ) -> None:
-    """Anthropic's, and two of OpenAI. The result is a text there or blocks, and the text can be a
-    whole MCP answer. The id of the call is never one that the tool returned."""
+    """Anthropic's, two of OpenAI, Ollama's. The result is a text there or blocks, and the text can
+    be a whole MCP answer. The id of the call is never one that the tool returned."""
     block = TEXT | ({"type": "input_text"} if message is OUTPUT else {"index": 0})
     whole = orjson.dumps({"content": [TEXT], "isError": False}).decode()
     alone = orjson.dumps({"result": ROWS}).decode()
@@ -378,6 +379,40 @@ def test_a_result_as_the_message_to_a_model_has_it(
     empty: tuple[object, ...] = ("Found 2 charges", None, [block | {"text": "Found 2"}], [])
     for held in empty:
         assert answer(tmp_path, result=message | {key: held}) == ResponseMeta()
+
+
+@pytest.mark.parametrize(("message", "key"), [(CLAUDE, "content"), (CHAT, "content")])
+@pytest.mark.parametrize("text", ["hello", "42", TEXT["text"]])
+def test_records_of_the_type_text_in_a_message(
+    message: dict[str, Any], key: str, text: str, tmp_path: Path
+) -> None:
+    """LangChain hands on a list of objects as it is where each has a type that a block can have. A
+    chat message is a record: it has an id of its own."""
+    records = [{"id": charge(i), "type": "text", "text": text} for i in (1, 2)]
+    assert answer(tmp_path, result=message | {key: records}) == FOUND
+
+
+def test_a_row_of_a_chat_is_no_message_to_a_model(tmp_path: Path) -> None:
+    row = {"id": charge(1), "role": "user", "content": "hello", "tool_call_id": None}
+    assert answer(tmp_path, result=row) == ResponseMeta(ids=(charge(1),))
+
+
+def test_what_a_message_has_for_a_program(tmp_path: Path) -> None:
+    """LangChain keeps the structured content of an MCP answer as an \"artifact\" of the message. It
+    counts as in the proxy: where the text is a sentence, or one record of a list."""
+    words = "Found 2 charges"
+    for held in (words, [{"type": "text", "text": words}]):
+        for records in ({"data": ROWS}, {"result": ROWS}):
+            said = CHAT | {"content": held, "artifact": {"structured_content": records}}
+            assert answer(tmp_path, result=said) == FOUND
+    one = [{"type": "text", "text": orjson.dumps(ROWS[1]).decode()}]
+    last = CHAT | {"content": one, "artifact": {"structured_content": {"result": ROWS[1:]}}}
+    assert answer(tmp_path, result=last) == ResponseMeta(item_count=1, ids=(charge(1),))
+    more = {"structured_content": {"data": [{"id": charge(3)}]}}
+    nothing: tuple[object, ...] = (None, {}, {"structured_content": None}, more)
+    for artifact in nothing:  # that would be used
+        whole = CHAT | {"content": TEXT["text"], "artifact": artifact}
+        assert answer(tmp_path, result=whole) == FOUND
 
 
 @pytest.mark.parametrize("key", ["output", "result"])
@@ -395,6 +430,65 @@ def test_the_part_of_a_message_in_the_sdk_of_vercel(key: str, tmp_path: Path) ->
     for flag in (False, True):  # of an older version
         for part in (ROWS, CHAT | {"content": "x"}):
             assert answer(tmp_path, result=said | {key: part, "isError": flag}).error == flag
+
+
+def test_a_whole_message_in_the_sdk_of_vercel(tmp_path: Path) -> None:
+    """It has a part for each call that was answered. Where there are several, the log does not say
+    which one is meant: the ids of all are read, and the report says that none was counted."""
+    part = VERCEL | {"output": {"type": "json", "value": ROWS}}
+    for part_of in (part, VERCEL | {"result": ROWS}):
+        assert answer(tmp_path, result={"role": "tool", "content": [part_of]}) == FOUND
+    log = read(tmp_path, call(result={"role": "tool", "content": [part, part]}))
+    assert (log.with_ids, log.counted, log.uncounted) == (1, 0, Lines(1, [1]))
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        CLAUDE | {"content": [{"type": "image", "source": {"type": "base64", "data": "AAAA"}}]},
+        CLAUDE | {"content": [{"type": "text", "text": "Done"}, {"type": "image"}]},
+        CHAT | {"content": [{"type": "image_url", "image_url": {"url": "https://x.example/a"}}]},
+        CHAT | {"content": [{"type": "image", "id": "lc_1", "url": "https://x.example/a"}]},
+        OUTPUT | {"output": [{"type": "input_image", "image_url": "https://x.example/a"}] * 2},
+        OUTPUT | {"output": [{"type": "input_file", "file_url": "https://x.example/a"}]},
+        VERCEL | {"output": {"type": "content", "value": [{"type": "media", "data": "AAAA"}]}},
+        {"toolResult": {"toolUseId": "tooluse_1", "content": [{"image": {"format": "png"}}]}},
+        {"toolResult": {"toolUseId": "tooluse_1", "content": [{"video": {"format": "mp4"}}]}},
+    ],
+)
+def test_a_picture_is_no_record(result: dict[str, Any], tmp_path: Path) -> None:
+    """Or a tool that hands back a screenshot of what it did would pass for one that reads."""
+    log = read(tmp_path, call(result=result))
+    assert (log.counted, log.uncounted, log.unread) == (0, Lines(), Lines())
+
+
+def test_the_blocks_of_an_mcp_answer_alone(tmp_path: Path) -> None:
+    """A picture is known by its data: files can have a type as well."""
+    picture = {"type": "image", "data": "AAAA", "mimeType": "image/png"}
+    assert answer(tmp_path, result=[picture, picture]) == ResponseMeta()
+    files = [{"type": "image", "name": "a.png"}, {"type": "image", "name": "b.png"}]
+    assert answer(tmp_path, result=files) == ResponseMeta(item_count=2)
+    assert answer(tmp_path, result=[picture, *files]) == ResponseMeta(item_count=3)
+    assert answer(tmp_path, result=[picture | {"id": charge(1)}]).item_count == 1
+
+
+def test_records_with_a_type_in_a_message(tmp_path: Path) -> None:
+    """They are counted where they have an id; else they could be parts of the message, and the
+    report says that they were not. What has no type is no part of one."""
+    for more, counted in (({"type": "order", "id": 7}, 1), ({"type": "order"}, 0), ({}, 1)):
+        rows = [{"total": 5} | more, {"total": 7} | more]
+        log = read(tmp_path, call(result=CHAT | {"content": rows}))
+        assert (log.counted, log.uncounted.count) == (counted, 1 - counted)
+
+
+def test_a_document_in_a_message_to_a_model(tmp_path: Path) -> None:
+    """It can hold a text, so the report says that nothing in it was counted."""
+    for whole in (
+        CLAUDE | {"content": [{"type": "document", "source": {"type": "base64", "data": "AAAA"}}]},
+        {"toolResult": {"toolUseId": "tooluse_1", "content": [{"document": {"format": "pdf"}}]}},
+    ):
+        log = read(tmp_path, call(result=whole))
+        assert (log.counted, log.uncounted.count) == (0, 1)
 
 
 def test_a_message_can_say_of_what_kind_the_result_is(tmp_path: Path) -> None:
@@ -418,6 +512,11 @@ def test_the_blocks_of_a_message_can_have_no_type(tmp_path: Path) -> None:
             assert answer(tmp_path, result=whole) == FOUND
         assert answer(tmp_path, result={"toolResult": said | {"status": "error"}}).error
         assert charge(3) in answer(tmp_path, result={"toolResult": said, "id": charge(3)}).ids
+        for blocks in ([block, {"text": "Found 2"}], [{"json": {"data": ROWS}}, {"text": "x"}]):
+            assert answer(tmp_path, result={"toolResult": said | {"content": blocks}}) == FOUND
+    said = {"toolUseId": "tooluse_kZJMlvQmRJ6eAyJE5GIl7Q"}
+    after = [{"text": "Found 2 charges"}, {"json": {"data": ROWS}}]
+    assert answer(tmp_path, result={"toolResult": said | {"content": after}}) == FOUND
     page = {"content": [{"text": TEXT["text"]}]}  # no message, so it is a text among others
     assert answer(tmp_path, result=page) == ResponseMeta()
 
@@ -434,6 +533,12 @@ def test_the_part_of_a_message_to_gemini(key: str, tmp_path: Path) -> None:
     for name in ("x", "error"):
         said = {"name": "x", "response": {name: "no such charge", "at": charge(3)}}
         assert answer(tmp_path, result={key: said}).error == (name == "error")
+    fine: tuple[object, ...] = (False, "", 0, {}, [])
+    for no in fine:  # so the tool itself says that nothing went wrong
+        own = {"name": "x", "response": {"error": no, "data": ROWS}}
+        assert answer(tmp_path, result={key: own}) == FOUND
+    as_text = {"name": "x", "response": '{"error": "no such charge"}'}
+    assert answer(tmp_path, result={key: as_text}).error
     nothing: tuple[object, ...] = ({"id": VERCEL["toolCallId"], "name": "x"}, "x", [], {})
     for part in nothing:
         assert answer(tmp_path, result={key: part}).ids == ()
@@ -503,6 +608,7 @@ def test_a_block_of_an_mcp_answer_alone(tmp_path: Path) -> None:
         ({"items": ROWS}, FOUND),
         ({"content": [{"id": charge(1), "name": "Alice"}]}, ResponseMeta(ids=(charge(1),))),
         ({"content": []}, ResponseMeta()),
+        ({"_meta": {"request": charge(1), "data": ROWS}}, ResponseMeta()),  # MCP's, not the tool's
     ],
 )
 def test_what_stands_next_to_a_text_that_is_not_json(
@@ -683,6 +789,14 @@ JSON_TEXT = TEXT["text"]
         ({"file": '{"name": "a", "tags": ["b"]}', "code": "[x for x in y]"}, False),
         (JSON_TEXT, False),
         (ROWS, False),
+        # LangChain's: what a tool has for a program
+        (CHAT | {"content": "Found 2", "artifact": ROWS}, True),
+        (CHAT | {"content": "Found 2", "artifact": [{"name": "a"}, {"name": "b"}]}, True),
+        (CHAT | {"content": "Found 2", "artifact": "as " + JSON_TEXT}, False),
+        (CHAT | {"content": "Found 2", "artifact": JSON_TEXT}, True),
+        (CHAT | {"content": JSON_TEXT, "artifact": ROWS}, False),
+        (CHAT | {"content": JSON_TEXT, "artifact": {"structured_content": ROWS}}, False),
+        (CHAT | {"content": JSON_TEXT, "artifact": [{"id": charge(3)}]}, True),
     ],
 )
 def test_json_in_a_text_where_nobody_looks(result: object, unread: bool, tmp_path: Path) -> None:

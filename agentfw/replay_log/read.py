@@ -70,7 +70,13 @@ _ALONE: Final = "_"  # stands for the server of a tool whose name has none
 _FAILED: Final = ("isError", "is_error")
 _RECORDS: Final = ("structuredContent", "structured_content")  # what it has for a program
 _TEXTS: Final = ("text", "input_text")  # its blocks that hold a text; the second is OpenAI's
-_NO_TEXT: Final = ("image", "audio", "resource", "resource_link")  # its other blocks
+#: Its other blocks, and those that OpenAI, Vercel's SDK and Amazon Bedrock have for a picture or a
+#: file in a message.
+_NO_TEXT: Final = (
+    *("image", "audio", "resource", "resource_link"),
+    *("image_url", "input_image", "input_file"),
+    *("media", "image-data", "image-url", "file-data", "file-url", "video"),
+)
 #: What names the call in a message to a model that has the result under ``content``: Anthropic's,
 #: the older one of OpenAI and LangChain's, Amazon Bedrock's.
 _CALL: Final = frozenset({"tool_use_id", "tool_call_id", "toolUseId"})
@@ -384,7 +390,7 @@ def _answer(doc: Mapping[str, Any]) -> tuple[bool, bool, bool, ResponseMeta]:
     """What the engine is told of a result: the ids it names and how many records it lists. Before
     it: does the result name more ids than are kept, does it hold a list that is not counted, and
     is there more in a text that was not looked at?"""
-    result, whole, says_so = _opened(doc.get("result"))
+    result, whole, beside, says_so = _opened(doc.get("result"))
     failed = says_so or _value(doc, "ok", bool) is False
     count = _value(doc, "result_items", int)
     if count is not None and count < 0:
@@ -397,7 +403,7 @@ def _answer(doc: Mapping[str, Any]) -> tuple[bool, bool, bool, ResponseMeta]:
     if ids is None:
         ids = id_values(result, MAX_IDS + 1)
         if not failed and len(ids) <= MAX_IDS:
-            unread = _overlooked(whole, ids, count is not None or uncounted)
+            unread = _overlooked(whole, beside, ids, count is not None or uncounted)
     elif all(isinstance(v, str | int) and not isinstance(v, bool) for v in ids):
         ids = tuple(dict.fromkeys(map(str, ids)))
     else:
@@ -421,10 +427,17 @@ def _lists(result: object) -> bool:
     return False
 
 
-def _overlooked(doc: object, ids: Collection[str], counted: bool) -> bool:
+def _overlooked(doc: object, beside: object, ids: Collection[str], counted: bool) -> bool:
     """Is there JSON in a text of the document, with an id that was not found, or with records where
-    none were noticed? Then it is in a form of message that is not known here."""
-    inside = [doc]
+    none were noticed? Then it is in a form of message that is not known here. Or is there such an
+    id, or such records, in what stands beside the document?"""
+
+    def missed(held: object) -> bool:
+        return (_lists(held) and not counted) or not set(id_values(held)) <= set(ids)
+
+    if missed(beside):
+        return True
+    inside = [doc, beside]
     while inside:
         v = inside.pop()
         if isinstance(v, dict):
@@ -433,44 +446,56 @@ def _overlooked(doc: object, ids: Collection[str], counted: bool) -> bool:
             inside += v
         elif isinstance(v, str) and v.lstrip()[:1] in ("[", "{"):
             held = parsed(v)
-            if (_lists(held) and not counted) or not set(id_values(held)) <= set(ids):
+            if missed(held):
                 return True
             inside.append(held)
     return False
 
 
-def _opened(result: object) -> tuple[object, object, bool]:
-    """The document in a result, the answer that it is in, and whether the result says that the tool
-    failed.
+def _opened(result: object) -> tuple[object, object, object, bool]:
+    """The document in a result, the answer that it is in, what the message has beside that for a
+    program, and whether the result says that the tool failed.
 
     The document is what the tool returned. A log can have it as JSON or as a text that is JSON; in
     an MCP answer, in the blocks of one, or in its only block; and the answer in the message that
     brought it, from a server or to a model. An answer of MCP is opened once, as in the proxy: a
     page that a tool returns can hold an answer of another."""
     doc, failed = _unwrapped(parsed(result))
-    sure = False
+    sure, records, beside = False, None, None
     if isinstance(doc, dict) and (key := _held_under(doc)):  # a message to a model
         failed = failed or _says_failed(doc) or doc.get("status") in ("failed", "error")
-        held = doc[key] or None
-        if sure := isinstance(held, list):
+        held, beside = doc[key] or None, doc.get("artifact")  # LangChain's
+        if isinstance(beside, dict):
+            records = beside.get("structured_content")  # what an MCP answer had for a program
+        doc, says_so = _unwrapped(parsed(held))
+        failed = failed or says_so
+        if isinstance(held, list) and doc is held:  # blocks, or records: LangChain hands on both
             doc = [_typed(b) for b in held]
+            sure = not any(map(_has_id, doc))
         else:
-            doc, says_so = _unwrapped(parsed(held))
-            failed = failed or says_so
+            doc, records = document((), records) if doc is None else doc, None
     said: dict[str, Any] = doc if isinstance(doc, dict) else {}
     failed = failed or _says_failed(said)
-    records = next((said[k] for k in _RECORDS if k in said), None)
+    records = next((said[k] for k in _RECORDS if k in said), records)
     sure = sure or any(k in said for k in _FAILED)
     blocks = said.get("content", [said]) if said else doc
     if not isinstance(blocks, list):
-        return doc, doc, failed
+        return doc, doc, beside, failed
     texts = [b for b in blocks if _has_text(b)]
     if records is None and not (texts and (sure or all(map(_is_block, texts)))):
-        return doc, doc, failed
-    found = document([b.get("text") for b in texts], records)
+        if doc is blocks and doc and not any(map(_has_id, doc)):
+            if sure and None not in map(_kind, doc):  # parts of a message, none of them a text
+                return {"content": doc}, doc, beside, failed
+            if all(_is_block(b) and "data" in b for b in doc):  # pictures in an MCP answer
+                return None, doc, beside, failed
+        return doc, doc, beside, failed
+    in_texts = [b.get("text") for b in texts]
+    in_texts.sort(key=lambda x: isinstance(x, str))  # what Bedrock has as JSON before a sentence
+    found = document(in_texts, records)
     if found is None and not sure and "content" in said:  # or is it a record, with texts in it?
-        found = said | {"content": [b for b in blocks if not _has_text(b)]}
-    return found, doc, failed
+        found = {k: v for k, v in said.items() if k != "_meta"}  # which is of the protocol
+        found["content"] = [b for b in blocks if not _has_text(b)]
+    return found, doc, beside, failed
 
 
 def _unwrapped(doc: object) -> tuple[object, bool]:
@@ -478,6 +503,8 @@ def _unwrapped(doc: object) -> tuple[object, bool]:
     There can be more in the message of a server (JSON-RPC) and in the part of one in Vercel's AI
     SDK, but nothing that the tool returned."""
     failed = False
+    if isinstance(doc, list) and len(doc) == 1 and _kind(doc[0]) == "tool-result":
+        doc = doc[0]  # Vercel's whole message has one for each call
     while isinstance(doc, dict):
         full, kind = {k: v for k, v in doc.items() if v is not None}, doc.get("type")
         if "jsonrpc" in doc:
@@ -490,7 +517,8 @@ def _unwrapped(doc: object) -> tuple[object, bool]:
             held = full[key]
             if key in _GOOGLE and isinstance(held, dict):
                 held = held.get("response")
-                failed = failed or (isinstance(held, dict) and held.get("error") is not None)
+                said = parsed(held)
+                failed = failed or (isinstance(said, dict) and bool(said.get("error")))
         else:
             break
         inside = parsed(held)
@@ -499,18 +527,22 @@ def _unwrapped(doc: object) -> tuple[object, bool]:
 
 
 def _typed(block: object) -> object:
-    """Amazon Bedrock gives a block no type, and one can hold JSON as it is."""
-    if isinstance(block, dict) and block.keys() in ({"text"}, {"json"}):
-        return {"type": "text", "text": next(iter(block.values()))}
+    """Amazon Bedrock gives a block no type but as its only key, and one can hold JSON as it is."""
+    if isinstance(block, dict) and len(block) == 1:
+        ((kind, held),) = block.items()
+        if kind in ("text", "json"):
+            return {"type": "text", "text": held}
+        if kind in ("image", "video", "document"):
+            return {"type": kind, kind: held}
     return block
 
 
 def _held_under(doc: Mapping[str, Any]) -> str | None:
     """The key that holds the result in a message to a model, ``None`` if it is no such message."""
-    key = "content"
-    if doc.get("type") == "function_call_output":  # OpenAI's newer one
+    kind, key = doc.get("type"), "content"
+    if kind == "function_call_output":  # OpenAI's newer one
         key = "output"
-    elif doc.get("type") != "tool_result" and not doc.keys() & _CALL:
+    elif not (kind == "tool_result" or doc.get("role") == "tool" or any(map(doc.get, _CALL))):
         return None
     return key if key in doc else None
 
@@ -519,16 +551,24 @@ def _says_failed(doc: Mapping[str, Any]) -> bool:
     return any(doc.get(k) is True for k in _FAILED)
 
 
+def _has_id(x: object) -> bool:
+    """One of its own. LangChain gives a block one as well (``lc_...``)."""
+    return isinstance(x, dict) and not str(x.get("id", "lc_")).startswith("lc_")
+
+
+def _kind(x: object) -> object:
+    return x.get("type") if isinstance(x, dict) else None
+
+
 def _has_text(x: object) -> bool:
-    return isinstance(x, dict) and x.get("type") in _TEXTS
+    return _kind(x) in _TEXTS
 
 
 def _is_block(x: object) -> bool:
     """Is it a block of an MCP answer? A record of the type "text", such as a chat message, is
-    none: it has more to say than its text, an id, a time, a page. (LangChain gives a block an id
-    as well, ``lc_...``.)"""
-    if not isinstance(x, dict) or x.get("type") not in _TEXTS:
-        return isinstance(x, dict) and x.get("type") in _NO_TEXT
+    none: it has more to say than its text, an id, a time, a page."""
+    if not isinstance(x, dict) or not _has_text(x):
+        return _kind(x) in _NO_TEXT
     more = [v for k, v in x.items() if k not in ("type", "text", "mimeType")]
     return isinstance(x.get("text"), str) and not any(
         isinstance(v, str | int | float) and not str(v).startswith("lc_") for v in more
