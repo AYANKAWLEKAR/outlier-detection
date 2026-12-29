@@ -9,7 +9,6 @@ from collections import Counter
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
-from time import perf_counter_ns
 
 import numpy as np
 import pytest
@@ -39,11 +38,26 @@ FAKE60 = Path(__file__).resolve().parents[1] / "tier2" / "data" / "fake60"
 DAY_MS = 86_400_000
 
 
-def _busy(us: float) -> None:
-    """Spin for ``us`` microseconds (``time.sleep`` oversleeps by far more than 5 % here)."""
-    end = perf_counter_ns() + int(us * 1000)
-    while perf_counter_ns() < end:
-        pass
+class _Clock:
+    """Stands in for the tool's ``perf_counter_ns``. Only the stub's calls move it, so what the tool
+    measures is the same on a busy machine as on a quiet one."""
+
+    def __init__(self) -> None:
+        self.ns = 0
+
+    def __call__(self) -> int:
+        return self.ns
+
+    def spend(self, us: float) -> None:
+        self.ns += int(us * 1000)
+
+
+CLOCK = _Clock()
+
+
+@pytest.fixture
+def stub_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("agentfw.bench.latency.perf_counter_ns", CLOCK)
 
 
 def _pairs(n: int) -> list[Pair]:
@@ -85,7 +99,7 @@ class _Stub:
         if j >= 0:
             if j in self.gc_score_at:
                 gc.collect()
-            _busy(_delay(j) * self.scale)
+            CLOCK.spend(_delay(j) * self.scale)
         return DetectorResult(fused_score=0.0, per_detector=(), reasons=(), latency_us=0.0)
 
     def update(self, e: ActionEnvelope, outcome: Outcome) -> None:
@@ -95,7 +109,7 @@ class _Stub:
         if j >= 0:
             if j in self.gc_update_at:
                 gc.collect()
-            _busy(self.upd_us)
+            CLOCK.spend(self.upd_us)
 
 
 @pytest.fixture
@@ -110,7 +124,7 @@ def no_auto_gc() -> Iterator[None]:
             gc.enable()
 
 
-def test_percentiles_within_five_percent() -> None:
+def test_percentiles_are_those_of_the_known_costs(stub_clock: None) -> None:
     n_warm, n_timed = 10, 200
     pairs = _pairs(n_warm + n_timed)
     rep = measure(lambda: _Stub(n_warm), pairs, n_warm=n_warm, n_timed=n_timed, passes=2)
@@ -118,14 +132,14 @@ def test_percentiles_within_five_percent() -> None:
     p50, p95, p99 = np.percentile(want, [50, 95, 99])
     assert len(rep.passes) == 2 and rep.n_warm == n_warm and rep.n_timed == n_timed
     for p in rep.passes:
-        assert p.p50 == pytest.approx(p50, rel=0.05)
-        assert p.p95 == pytest.approx(p95, rel=0.05)
-        assert p.p99 == pytest.approx(p99, rel=0.05)
-        assert p.max >= want.max()
+        assert p.p50 == pytest.approx(p50)
+        assert p.p95 == pytest.approx(p95)
+        assert p.p99 == pytest.approx(p99)
+        assert p.max == want.max()
         assert p.p50 <= p.p95 <= p.p99 <= p.max
 
 
-def test_pooled_median_min_max_are_computed_as_named() -> None:
+def test_pooled_median_min_max_are_computed_as_named(stub_clock: None) -> None:
     n_warm, n_timed = 5, 100
     pairs = _pairs(n_warm + n_timed)
     scales = iter([1.0, 2.0, 0.5])
@@ -138,7 +152,7 @@ def test_pooled_median_min_max_are_computed_as_named() -> None:
     assert rep.min_p99 == min(p99s) == p99s[2]
     assert rep.max_p99 == max(p99s) == p99s[1]
     pooled = np.concatenate([[_delay(j) * s for j in range(n_timed)] for s in (1.0, 2.0, 0.5)])
-    assert rep.pooled_p99 == pytest.approx(float(np.percentile(pooled, 99)), rel=0.05)
+    assert rep.pooled_p99 == pytest.approx(float(np.percentile(pooled, 99)))
 
 
 def test_a_gc_forced_inside_a_timed_call_is_counted(no_auto_gc: None) -> None:
@@ -157,7 +171,9 @@ def test_a_gc_forced_inside_a_timed_call_is_counted(no_auto_gc: None) -> None:
     assert [p.gc_in_timed for p in rep.passes] == [2, 2]
 
 
-def test_what_update_times_update_on_the_second_envelope_after_an_untimed_score() -> None:
+def test_what_update_times_update_on_the_second_envelope_after_an_untimed_score(
+    stub_clock: None,
+) -> None:
     n_warm, n_timed = 4, 30
     pairs = _pairs(n_warm + n_timed)
     stubs: list[_Stub] = []
@@ -169,8 +185,7 @@ def test_what_update_times_update_on_the_second_envelope_after_an_untimed_score(
     rep = measure(make, pairs, n_warm=n_warm, n_timed=n_timed, passes=1, what="update")
     assert rep.what == "update"
     # score costs 100 to 10,000 us here; only update's 100 us is in the timed numbers
-    assert rep.passes[0].p50 == pytest.approx(100.0, rel=0.05)
-    assert rep.passes[0].p99 < 200.0
+    assert rep.passes[0].p50 == rep.passes[0].max == 100.0
     want = [
         x
         for s, u in pairs[: n_warm + n_timed]
@@ -179,7 +194,7 @@ def test_what_update_times_update_on_the_second_envelope_after_an_untimed_score(
     assert stubs[0].calls == want
 
 
-def test_score_is_timed_and_update_follows_on_the_second_envelope() -> None:
+def test_score_is_timed_and_update_follows_on_the_second_envelope(stub_clock: None) -> None:
     n_warm, n_timed = 4, 30
     pairs = _pairs(n_warm + n_timed)
     stubs: list[_Stub] = []
@@ -189,7 +204,7 @@ def test_score_is_timed_and_update_follows_on_the_second_envelope() -> None:
         return stubs[-1]
 
     rep = measure(make, pairs, n_warm=n_warm, n_timed=n_timed, passes=1)
-    assert rep.what == "score" and rep.passes[0].p99 < 1_000.0  # update's 3 ms is not timed
+    assert rep.what == "score" and rep.passes[0].max == 0.0  # update's 3 ms is not timed
     assert stubs[0].calls[1::2] == [("update", u.envelope_id) for _, u in pairs]
 
 
@@ -342,6 +357,7 @@ def test_cli_writes_the_report_json_and_prints_the_diagnostic_line(
     assert doc["config"] == "default" and doc["what"] == "score"
     assert doc["n_warm"] == 100 and doc["n_timed"] == 200 and len(doc["passes"]) == 2
     assert {"pooled_p99", "median_p99", "min_p99", "max_p99", "idle"} <= set(doc)
+    assert doc["min_p99"] > 0.0  # a real engine on the real clock
     printed = capsys.readouterr().out
     assert DIAGNOSTIC_LINE in printed and "pooled" in printed
 
