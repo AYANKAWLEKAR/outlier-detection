@@ -1737,15 +1737,38 @@ def test_the_report_gives_the_new_agents_added_up_and_only_so(
         over = sum(blocked > 0.02 * n for n, blocked, _ in x["agents"].values())
         assert r["agents over 2 %"] == f"{over} of {len(x['agents'])}"
         met = f"{x['met']} of {len(NEW)}"
-        assert r["draws that meet the criterion, spikes left out"] == met
+        assert r["draws that meet the criterion, spikes left out"].startswith(met)
     less = [x | {"draws": x["draws"][:1]} for x in ran[0]["new_agents"]]
     for r in table(section(render(HEAD | ran[0] | {"new_agents": less}), "Agents nobody")):
         met = r["draws that meet the criterion, spikes left out"]
-        assert met.endswith(" of 1 (1 not measured)")
+        assert " of 1 (1 without" in met and met.endswith(" (1 not measured)")
     assert "new-agents" not in section(report, "Every row")
     assert "new mixes of the same jobs" in part and "none with exactly the jobs of" in part
     assert "14 earlier sets" in part and "none of them is in this table" in part
     assert "other jobs" not in part and "spikes included" not in part
+
+
+@pytest.mark.parametrize(
+    ("missing", "said"),
+    [
+        (["magnitude_spike"], ""),  # withheld there, so its absence decides nothing
+        (["magnitude_spike", "prereq_skip"], " (1 without an attack of some family)"),
+    ],
+)
+def test_a_draw_of_new_agents_without_a_family_is_told_from_one_that_fails(
+    missing: list[str], said: str, ran: tuple[dict[str, Any], Path, list[str]]
+) -> None:
+    """It cannot meet the criterion, but no attack was missed: two of the ten draws of the second
+    rehearsal had no skipped look-up at all, and the report said "8 of 10"."""
+    cells = [
+        c | {"gate": c["gate"] | {"missing": missing if c["seed"] == NEW[0] else []}}
+        for c in ran[0]["cells"]
+    ]
+    less = [x | {"met": 1} for x in ran[0]["new_agents"]]
+    part = section(render(HEAD | ran[0] | {"cells": cells, "new_agents": less}), "Agents nobody")
+    for r in table(part):
+        assert r["draws that meet the criterion, spikes left out"] == f"1 of {len(NEW)}{said}"
+    assert "A draw that happens to hold no attack of one of them does not." in part
 
 
 def test_an_attack_on_new_agents_is_blocked_by_the_answer_it_got(

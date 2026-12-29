@@ -338,6 +338,18 @@ def _every_row(r: Mapping[str, Any]) -> list[str]:
     return [*out, *_table(head, rows)]
 
 
+def _without(r: Mapping[str, Any], x: Mapping[str, Any]) -> str:
+    """How many draws of a line hold no attack of a family that counts there, if any do."""
+    k = sum(
+        c["data"] == "new-agents"
+        and c["seed"] in x["draws"]
+        and all(c[key] == x[key] for key in ("name", "view", "outcomes"))
+        and not set(c["gate"]["missing"]) <= {SPIKES}
+        for c in r["cells"]
+    )
+    return f" ({k} without an attack of some family)" if k else ""
+
+
 def _new_agents(r: Mapping[str, Any]) -> list[str]:
     if not r["new_agents"]:
         return []
@@ -355,7 +367,7 @@ def _new_agents(r: Mapping[str, Any]) -> list[str]:
                 _share(b["blocked"], b["n"]),
                 _share(b["asked"], b["n"]),
                 *_spread(x),
-                f"{x['met']} of {len(x['draws'])}"
+                f"{x['met']} of {len(x['draws'])}{_without(r, x)}"
                 + _lost(len(r["new_agent_draws"]) - len(x["draws"])),
             ]
         )
@@ -371,8 +383,8 @@ def _new_agents(r: Mapping[str, Any]) -> list[str]:
         "parts of all draws together. Attacks blocked of all, with the exact "
         "95 % interval of independent attacks. Spikes are withheld (spec A1.5 rule 4: there is no "
         "sensitivity dataset) and left out of the last column, which says in how many draws every "
-        "other family and the ordinary calls meet their limits. This table is not part of the "
-        "verdict.",
+        "other family and the ordinary calls meet their limits. A draw that happens to hold no "
+        "attack of one of them does not. This table is not part of the verdict.",
         "",
         *_table(
             [*head, _OVER, "worst agent", "draws that meet the criterion, spikes left out"], rows
