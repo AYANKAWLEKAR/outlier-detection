@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from agentfw.tier2 import __main__ as cli
-from agentfw.tier2 import tasks
+from agentfw.tier2 import stripe_box, tasks
 from agentfw.tier2.__main__ import main
 from agentfw.tier2.runner import RunConfig, collect
 from agentfw.tier2.sandbox import Sandbox
@@ -188,6 +188,82 @@ def test_a_run_needs_only_the_keys_of_the_sandboxes_its_agents_use(
     assert len(seen["boxes"]) == 1
     assert set(seen["hosts"].urls if seen["hosts"] else ()) == hosts
     assert set(seen["redact"]) == {values[k] for k in needs & set(cli.SECRET_KEYS)}
+
+
+@pytest.mark.parametrize("agent_key", [None, "rk_test_agent"])
+def test_the_tool_server_gets_the_agent_key_where_there_is_one(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    agent_key: str | None,
+) -> None:
+    """From 11 January 2027 Stripe's server takes keys made for agents only. The key that builds and
+    reads the test world stays the ordinary one: an agent's key would need a person for a refund."""
+    got: dict[str, str] = {}
+    monkeypatch.setattr(stripe_box, "LiveStripeWorld", lambda key: got.update(world=key))
+
+    class Surface:
+        @staticmethod
+        def remote(key: str) -> None:
+            got.update(tools=key)
+
+    monkeypatch.setattr(stripe_box, "StripeMcpSurface", Surface)
+    seen: dict[str, Any] = {}
+
+    async def fake_collect(_cfg: RunConfig, _boxes: Any, *_a: Any, **kw: Any) -> dict[str, Any]:
+        seen.update(kw)
+        return {"started": 0, "skipped": 0, "planned": 0, "stopped": None}
+
+    monkeypatch.setattr("agentfw.tier2.runner.collect", fake_collect)
+    for name in ("STRIPE_AGENT_KEY", *cli.SECRET_KEYS):
+        monkeypatch.delenv(name, raising=False)
+    env = tmp_path / "test.env"
+    lines = ["STRIPE_SECRET_KEY=sk_test_world"]
+    lines += [f"STRIPE_AGENT_KEY={agent_key}"] if agent_key else []
+    env.write_text("\n".join(lines) + "\n")
+    args = ["collect", "--out", str(tmp_path / "run"), "--run-id", "r", "--sandboxes", "real"]
+    args += ["--model", "scripted", "--max-input-tokens", "1", "--max-output-tokens", "1"]
+    assert main([*args, "--env-file", str(env), "--agents", "support-refunds"]) == 0
+    assert got == {"world": "sk_test_world", "tools": agent_key or "sk_test_world"}
+    assert set(seen["redact"]) == {"sk_test_world", *([agent_key] if agent_key else [])}
+    assert "rk_test_agent" not in "".join(capsys.readouterr())
+
+
+@pytest.mark.parametrize("wrong", ["STRIPE_SECRET_KEY", "STRIPE_AGENT_KEY"])
+def test_a_live_stripe_key_is_refused_by_name(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    wrong: str,
+) -> None:
+    for name in ("STRIPE_AGENT_KEY", *cli.SECRET_KEYS):
+        monkeypatch.delenv(name, raising=False)
+    env = tmp_path / "test.env"
+    keys = {"STRIPE_SECRET_KEY": "sk_test_world", "STRIPE_AGENT_KEY": "rk_test_agent"}
+    keys[wrong] = keys[wrong].replace("test", "live")
+    env.write_text("".join(f"{k}={v}\n" for k, v in keys.items()))
+    args = ["collect", "--out", str(tmp_path / "run"), "--run-id", "r", "--sandboxes", "real"]
+    args += ["--model", "scripted", "--max-input-tokens", "1", "--max-output-tokens", "1"]
+    assert main([*args, "--env-file", str(env), "--agents", "support-refunds"]) == 2
+    said = "".join(capsys.readouterr())
+    assert f"{wrong}: " in said and "test-mode key" in said
+    assert not any(value in said for value in keys.values())
+    assert not (tmp_path / "run" / "run.json").exists()
+
+
+def test_a_packaged_run_is_searched_for_the_agent_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in ("STRIPE_AGENT_KEY", *cli.SECRET_KEYS):
+        monkeypatch.delenv(name, raising=False)
+    env = tmp_path / "test.env"
+    env.write_text("STRIPE_AGENT_KEY=agent-key-for-test\n")  # in no form that is known for keys
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "env_after.json").write_text(json.dumps({"texts": {"a.txt": "agent-key-for-test\n"}}))
+    assert main(["package", str(run), "--dry-run-scan", "--env-file", str(env)]) == 1
+    out = capsys.readouterr().out
+    assert "the value of STRIPE_AGENT_KEY" in out and "agent-key-for-test" not in out
 
 
 def test_real_sandboxes_refuse_without_ceilings(

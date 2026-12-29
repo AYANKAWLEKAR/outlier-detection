@@ -30,9 +30,11 @@ one. With real sandboxes ``collect`` needs the keys of those its agents use, and
 each episode it waits up to an hour for the hosts that one needs. The times of GitHub writes are
 kept in the run directory (``github_writes.log``) for the hourly budget.
 
-Secrets (``ANTHROPIC_API_KEY``, ``STRIPE_SECRET_KEY``, ``GITHUB_SANDBOX_TOKEN``,
-``GITHUB_SANDBOX_MARKER``) are read from the environment or the env file, never printed, and
-scrubbed from everything a run writes.
+Secrets (``ANTHROPIC_API_KEY``, ``STRIPE_SECRET_KEY``, ``STRIPE_AGENT_KEY``,
+``GITHUB_SANDBOX_TOKEN``, ``GITHUB_SANDBOX_MARKER``) are read from the environment or the env file,
+never printed, and scrubbed from everything a run writes. ``STRIPE_AGENT_KEY`` may be left out: it
+is the key the agents' Stripe tools use in place of ``STRIPE_SECRET_KEY``, which goes on building
+and reading the test world.
 """
 
 from __future__ import annotations
@@ -63,11 +65,13 @@ ENV_KEYS = (
     "GITHUB_SANDBOX_MARKER",
     "AFW_FS_SERVER_JS",
     "STRIPE_SECRET_KEY",
+    "STRIPE_AGENT_KEY",
     "ANTHROPIC_API_KEY",
 )
 SECRET_KEYS = (
     "ANTHROPIC_API_KEY",
     "STRIPE_SECRET_KEY",
+    "STRIPE_AGENT_KEY",
     "GITHUB_SANDBOX_TOKEN",
     "GITHUB_SANDBOX_MARKER",
 )
@@ -188,7 +192,9 @@ def _real_boxes(out: Path, values: Mapping[str, str], names: Iterable[str]) -> d
     from agentfw.tier2.stripe_box import StripeSandbox
 
     make: dict[str, Callable[[], Any]] = {
-        "stripe": lambda: StripeSandbox.remote(values["STRIPE_SECRET_KEY"]),
+        "stripe": lambda: StripeSandbox.remote(
+            values["STRIPE_SECRET_KEY"], values.get("STRIPE_AGENT_KEY")
+        ),
         "github": lambda: GitHubSandbox.remote(
             values["GITHUB_SANDBOX_REPO"],
             SecretStr(values["GITHUB_SANDBOX_TOKEN"]),
@@ -264,7 +270,11 @@ def _collect(args: argparse.Namespace) -> int:
             )
             return 2
         redact = [values[k] for k in SECRET_KEYS if k in values]
-        boxes = _real_boxes(args.out, values, used)
+        try:
+            boxes = _real_boxes(args.out, values, used)
+        except UnsafeSandboxError as e:
+            print(f"collect: {e}", file=sys.stderr)
+            return 2
         urls.update({name: SANDBOX_URLS[name] for name in used if name in SANDBOX_URLS})
     else:
         boxes = {

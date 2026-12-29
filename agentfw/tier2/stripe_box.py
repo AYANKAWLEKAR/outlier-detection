@@ -21,8 +21,8 @@ from agentfw.pilot.evaluate import compare as pilot_compare
 from agentfw.pilot.surface import OPERATIONS, EpisodeTools, StripeMcpSurface
 from agentfw.pilot.tasks import Instance, Oracle, RefundRule, Task, UpdateRule
 from agentfw.pilot.tools import EventLog
-from agentfw.pilot.world import FakeStripeWorld, LiveStripeWorld, StripeWorld
-from agentfw.tier2.sandbox import Finding, Seeded
+from agentfw.pilot.world import FakeStripeWorld, LiveStripeWorld, StripeWorld, UnsafeBackendError
+from agentfw.tier2.sandbox import Finding, Seeded, UnsafeSandboxError
 
 __all__ = ["StripeSandbox"]
 
@@ -40,8 +40,16 @@ class StripeSandbox:
         return cls(w, StripeMcpSurface.fake(w))
 
     @classmethod
-    def remote(cls, secret_key: str) -> StripeSandbox:
-        return cls(LiveStripeWorld(secret_key), StripeMcpSurface.remote(secret_key))
+    def remote(cls, secret_key: str, agent_key: str | None = None) -> StripeSandbox:
+        """``agent_key``: what the tool server gets. From 11 January 2027 Stripe's takes only keys
+        that were made for an agent (or OAuth)."""
+        try:
+            return cls(
+                LiveStripeWorld(secret_key), StripeMcpSurface.remote(agent_key or secret_key)
+            )
+        except (UnsafeBackendError, ValueError) as e:  # neither text holds a key
+            name = "STRIPE_SECRET_KEY" if isinstance(e, UnsafeBackendError) else "STRIPE_AGENT_KEY"
+            raise UnsafeSandboxError(f"{name}: {e}") from None
 
     def describe(self) -> dict[str, Any]:
         info = dict(self._world.describe())
