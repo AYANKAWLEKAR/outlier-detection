@@ -44,9 +44,14 @@ history's ``total``; the deepest over ID paths when nothing is missing), ``ref_s
 raw ids).
 With ``learn_per_call`` a call is one count, and only an id's first use by the tool in a session
 counts: a session that was given an id and names it ten times has not looked it up nine times. The
-rate is then that of the sessions (``core.by_session``): one counts once for the rule if a call of
-it kept it, and once against it if one did not, so no long session makes the rule or ends it. While
-one session alone has counted it is the rate of its calls. ``flow_min_obs`` goes by calls.
+rate is then that of the sessions (``core.by_session``): one counts once a day for the rule if a
+call of it kept it, and once against it if one did not, so no long session makes the rule or ends
+it. While one session alone has counted it is the rate of its calls. ``flow_min_obs`` goes by all
+calls, also those that name only ids the session gave the tool before (``FlowRecord.again``): five
+writes to each of four tickets are twenty. But they are four cases, so while there are fewer than
+``flow_min_obs`` of those, ``n``, the rate counts ``n / (n + 1)`` of itself. In the profiles a call
+that breaks the rule is a question after six in a row that kept it, and is stopped after nineteen
+(after nine, where ``rule_block`` stops a clear break).
 With ``flow_ledger`` (Task 1.4) "present" means the value has a ``LedgerRef`` on this envelope
 (an id produced earlier in the session, or seeded from the task input) or is in
 ``session_ids_seen`` (ids known only through the Bloom overflow); the history counts presence
@@ -74,8 +79,8 @@ session by a tool declared a read (``ActionEnvelope.named_by``). An unread path 
 ``prereq_min_n`` learned calls and a read rate of at least ``prereq_rate`` scores that rate; the
 highest wins, ties by path name. A call whose value was read and equals the last one learned is
 not counted, with ``learn_per_call`` neither is one that names only what the tool was given earlier
-in the session, and the rate is that of the sessions, as in (c); in a session whose index is
-truncated only an approved call is. Evidence:
+in the session, except for ``prereq_min_n``, and the rate is that of the sessions, all as in (c); in
+a session whose index is truncated only an approved call is. Evidence:
 ``unread_path``, ``r_read``, ``n_read`` (the deepest history over the call's paths when nothing
 fires); never a value or its hash. Off: no part, no record, no evidence.
 For id flow a tool is a write if its hint says so, else if it has been seen with an ID-typed
@@ -109,7 +114,7 @@ from typing import Any, ClassVar, Self
 
 import xxhash
 
-from agentfw.core.by_session import Kept
+from agentfw.core.by_session import Kept, session_day
 from agentfw.core.config import EngineConfig
 from agentfw.core.envelope import ActionEnvelope, DetectorScore, FieldType, LedgerRef, Scalar
 from agentfw.core.fusion import ask_line, support_line
@@ -276,24 +281,23 @@ class FlowRecord:
     total: int = 0
     producers: dict[str, int] = field(default_factory=dict)  # producer tool -> count (flow_ledger)
     by_session: Kept | None = None  # ``learn_per_call``
+    again: int = 0  # and the calls that named only what the session had given the tool before
 
-    @property
-    def rate(self) -> float:
-        """How often it was present, of a record that is not empty."""
-        return _rate(self)
+    def share(self, least: int) -> float | None:
+        """How usual it is that a call keeps to it; ``None`` before ``least`` calls."""
+        return _share(self, least)
 
     def to_dict(self) -> dict[str, object]:
         out: dict[str, object] = {"present": self.present, "total": self.total}
         if self.producers:  # omitted while empty: dumped state bytes match pre-ledger snapshots
             out["producers"] = dict(sorted(self.producers.items()))
-        if self.by_session is not None:
-            out["by_session"] = self.by_session.to_list()
+        out.update(_sessions(self))
         return out
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Self:
         prod = {str(t): int(n) for t, n in d.get("producers", {}).items()}
-        return cls(int(d["present"]), int(d["total"]), prod, _by_session(d))
+        return cls(int(d["present"]), int(d["total"]), prod, _by_session(d), int(d.get("again", 0)))
 
 
 @register_record
@@ -323,38 +327,51 @@ class ReadRecord:
     present: int = 0
     total: int = 0
     by_session: Kept | None = None  # ``learn_per_call``
+    again: int = 0  # as in ``FlowRecord``
 
-    @property
-    def rate(self) -> float:
-        return _rate(self)
+    def share(self, least: int) -> float | None:
+        return _share(self, least)
 
     def to_dict(self) -> dict[str, object]:
         out: dict[str, object] = {"last": self.last, "present": self.present, "total": self.total}
-        if self.by_session is not None:
-            out["by_session"] = self.by_session.to_list()
+        out.update(_sessions(self))
         return out
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Self:
-        last = d["last"]
-        return cls(
-            None if last is None else int(last), int(d["present"]), int(d["total"]), _by_session(d)
-        )
+        last = None if d["last"] is None else int(d["last"])
+        n = int(d["present"]), int(d["total"])
+        return cls(last, *n, _by_session(d), int(d.get("again", 0)))
+
+
+def _sessions(rec: FlowRecord | ReadRecord) -> dict[str, object]:
+    """What ``learn_per_call`` keeps, omitted while there is nothing."""
+    out: dict[str, object] = {}
+    if rec.by_session is not None:
+        out["by_session"] = rec.by_session.to_list()
+    if rec.again:
+        out["again"] = rec.again
+    return out
 
 
 def _by_session(d: dict[str, Any]) -> Kept | None:
     return Kept.from_list(d["by_session"]) if "by_session" in d else None
 
 
-def _rate(rec: FlowRecord | ReadRecord) -> float:
-    """How often the learned calls kept to it; with ``learn_per_call`` how many of the sessions
-    did, once there are two."""
+def _share(rec: FlowRecord | ReadRecord, least: int) -> float | None:
+    """How often the learned calls kept to it, once there are ``least``. With ``learn_per_call`` how
+    many of the sessions did, once there are two; and while there are fewer than ``least`` cases,
+    by how few they are less."""
+    if rec.total + rec.again < least:
+        return None
     share = None if rec.by_session is None else rec.by_session.share()
-    return rec.present / rec.total if share is None else share
+    if share is None:
+        share = rec.present / rec.total
+    return share if rec.total >= least else share * rec.total / (rec.total + 1)
 
 
 def _count(rec: FlowRecord | ReadRecord, kept: bool, session: str | None) -> None:
-    """One more call that did or did not; ``session``: whose, with ``learn_per_call``."""
+    """One more case that did or did not; ``session``: whose, with ``learn_per_call``."""
     rec.total += 1
     rec.present += kept
     if session is not None:
@@ -380,9 +397,10 @@ class OrderCheck:
 
 @dataclass(frozen=True, slots=True)
 class LearnedRule(OrderCheck):
-    """An order check as ``rules`` lists it. ``score`` is how often the learned calls kept it, with
-    ``learn_per_call`` for a look-up, a read and the question ``sought`` how many of the sessions
-    did, which is what a call that breaks it scores (the question at most ``ask_line``). ``first``
+    """An order check as ``rules`` lists it. ``score`` is how often the learned calls kept it, which
+    is what a call that breaks it scores (the question ``sought`` at most ``ask_line``). With
+    ``learn_per_call`` it is for a look-up, a read and that question how many of the sessions did,
+    less while there are few cases (``_share``), and ``n`` is the number of those. ``first``
     is that of a session's first call of the tool, where a required step does not hold it to the
     same as the later ones: to less (0: to nothing), or to more. ``score`` 0: only a first call is
     held to it, and ``n`` counts those."""
@@ -716,8 +734,7 @@ class SequenceDetector:
             n = 0
             if isinstance(rec, FlowRecord):
                 n = rec.total
-                if rec.total >= self._cfg.flow_min_obs:
-                    r = rec.rate
+                r = rec.share(self._cfg.flow_min_obs) or 0.0
             if r > best:
                 best = r
                 ev["missing_id_path"], ev["r_flow"], ev["n"] = path, r, n
@@ -756,9 +773,9 @@ class SequenceDetector:
         cfg = self._cfg
         if cfg.strict_rules and cfg.ask_first_time and self.is_write(agent, tool):
             rec = self._store.get(key_sought(agent, tool))
-            if isinstance(rec, FlowRecord) and rec.total >= cfg.flow_min_obs:
-                share = rec.rate
-                if share >= cfg.gate_flow_rate:
+            if isinstance(rec, FlowRecord):
+                share = rec.share(cfg.flow_min_obs)
+                if share is not None and share >= cfg.gate_flow_rate:
                     return share, rec.total
         return 0.0, 0
 
@@ -774,18 +791,20 @@ class SequenceDetector:
             return
         if e.index_truncated and not approved:
             return  # as for the look-up rule: which calls named the ids is only partly known
-        if self._cfg.learn_per_call and self._names_only_old(e, types):
-            return
         key = key_sought(e.agent_id, e.tool_id)
         rec = self._store.get(key)
+        if self._cfg.learn_per_call and self._names_only_old(e, types):
+            if isinstance(rec, FlowRecord):
+                rec.again += 1
+            return
         if not isinstance(rec, FlowRecord):
             rec = FlowRecord()
             self._store.put(key, rec)
         _count(rec, self._names_sought(e, types), self._whose(e))
 
     def _whose(self, e: ActionEnvelope) -> str | None:
-        """The session to count a call for."""
-        return e.session_id if self._cfg.learn_per_call else None
+        """What to count a case under: the session, on that day."""
+        return session_day(e.session_id, e.ts_unix_ms) if self._cfg.learn_per_call else None
 
     # --- read index --------------------------------------------------------------------
 
@@ -828,9 +847,9 @@ class SequenceDetector:
             if not isinstance(rec, ReadRecord):
                 continue
             deepest = max(deepest, rec.total)
-            if rec.total < self._cfg.prereq_min_n or (e.tool_id, "read", path) in off:
+            r = rec.share(self._cfg.prereq_min_n)
+            if r is None or (e.tool_id, "read", path) in off:
                 continue
-            r = rec.rate
             # last, because it looks at every value
             if r >= self._cfg.prereq_rate and r > best and not self._is_read(named, known):
                 best, best_n, unread = r, rec.total, path
@@ -844,16 +863,18 @@ class SequenceDetector:
         for path, hashes, named in self._named(e):
             if (e.tool_id, "read", path) in off:
                 continue
+            key = key_read(e.agent_id, e.tool_id, path)
+            rec = self._store.get(key)
             if self._cfg.learn_per_call:  # the others were counted when the tool first had them
                 named = tuple(tools for tools in named if e.tool_id not in tools)
                 if not named:
+                    if isinstance(rec, ReadRecord):
+                        rec.again += 1
                     continue
             read = self._is_read(named, known)
             sig = hashes[0]
             if len(hashes) > 1:
                 sig = xxhash.xxh64_intdigest(struct.pack(f"<{len(hashes)}Q", *hashes))
-            key = key_read(e.agent_id, e.tool_id, path)
-            rec = self._store.get(key)
             if not isinstance(rec, ReadRecord):
                 rec = ReadRecord()
                 self._store.put(key, rec)
@@ -992,8 +1013,8 @@ class SequenceDetector:
                 least, rate = cfg.prereq_min_n, cfg.prereq_rate
             else:
                 continue
-            if held and rec.total >= least and (share := rec.rate) >= rate:
-                found.append(LearnedRule(agent, tool, check, name, share, rec.total))
+            if held and (kept := rec.share(least)) is not None and kept >= rate:
+                found.append(LearnedRule(agent, tool, check, name, kept, rec.total))
         on = (c for c in found if (c.tool_id, c.check, c.name) not in self._off(c.agent_id))
         return tuple(sorted(on, key=lambda c: (c.agent_id, c.tool_id, c.check, c.name)))
 
@@ -1114,12 +1135,14 @@ class SequenceDetector:
                 continue
             if self._cfg.strict_rules and e.index_truncated and not approved:
                 continue  # which calls named the ids is only partly known
+            fkey = self._flow_key(e.agent_id, e.tool_id, path)
+            frec = self._store.get(fkey)
             if self._cfg.learn_per_call:  # where the others are from was counted then
                 before = self._named_before(e, path)
                 if not (strs := [v for v in strs if not before(v)]):
+                    if isinstance(frec, FlowRecord):
+                        frec.again += 1
                     continue
-            fkey = self._flow_key(e.agent_id, e.tool_id, path)
-            frec = self._store.get(fkey)
             if not isinstance(frec, FlowRecord):
                 frec = FlowRecord()
                 self._store.put(fkey, frec)
@@ -1130,7 +1153,7 @@ class SequenceDetector:
                 ids = frozenset(by_id)
             known = self._known_ids(e, path, ids)
             if self._cfg.learn_per_call:  # one unknown id is what a call is stopped for
-                _count(frec, all(map(known, strs)), e.session_id)
+                _count(frec, all(map(known, strs)), self._whose(e))
             else:
                 frec.total += len(strs)
                 frec.present += sum(map(known, strs))

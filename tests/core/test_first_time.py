@@ -10,6 +10,7 @@ from typing import Any, Final
 
 import pytest
 
+from agentfw.core.by_session import SESSIONS_MIN
 from agentfw.core.config import EngineConfig
 from agentfw.core.detectors import first_time
 from agentfw.core.detectors.first_time import (
@@ -968,14 +969,15 @@ def test_the_places_kept_are_bounded() -> None:
     """Also those of one session. What went longest without a new name goes first, so the arguments
     themselves are always among them."""
     rec = NameCounts()
-    rec.push({"usual": {}}, session="s0")
+    for i in range(SESSIONS_MIN):
+        rec.push({"usual": {}}, session=f"s{i}")
     for i in range(NAMES_MAX + 20):
-        rec.push({f"object {i}.x": {}}, session="s1")
+        rec.push({f"object {i}.x": {}}, session="busy")
     assert len(rec.fresh) == NAMES_MAX
     assert {"", f"object {NAMES_MAX + 19}"} < set(rec.fresh) and "object 0" not in rec.fresh
-    assert rec.rate() == pytest.approx(1.0)
-    first, second = rec.sessions.values()
-    assert first == set() and len(second) == NAMES_MAX and "" in second
+    assert rec.rate() == pytest.approx(1.0, abs=0.01)
+    *first, busy = rec.sessions.values()
+    assert not any(first) and len(busy) == NAMES_MAX and "" in busy
 
 
 def test_a_full_record_keeps_its_names_while_nothing_new_comes() -> None:

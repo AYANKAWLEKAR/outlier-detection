@@ -19,6 +19,8 @@ in one place says nothing about the next: a name counts, and is judged, where it
 arguments themselves or inside one of them. A session that names a thing of its own twenty times
 over would hide how usual that is; so with ``learn_per_call`` it is the share of the latest sessions
 (``core.by_session``), where that is more and at least ``hold_min_sessions`` brought a new name.
+What the first ``SESSIONS_MIN`` bring does not count there: an agent finds its tools, and what they
+take, one by one, and would be asked about none of them.
 
 A tool, an argument, a switch and that an argument's texts can be long are known once they were
 learned (of a tool's arguments the ``NAMES_MAX`` used most are remembered). A text in place of a
@@ -48,7 +50,7 @@ from functools import lru_cache
 from itertools import chain
 from typing import Any, ClassVar, Final, Self
 
-from agentfw.core.by_session import drop_oldest, session_hash
+from agentfw.core.by_session import SESSIONS_MIN, drop_oldest, session_day, session_hash
 from agentfw.core.config import EngineConfig
 from agentfw.core.detectors.novelty import NAME
 from agentfw.core.envelope import ActionEnvelope, Ask, DetectorScore, FieldType
@@ -128,8 +130,8 @@ class NameCounts:
     or inside one of them (``metadata``). ``fresh``: by the place, the calls after the first that
     brought a new one there, faded, and ``n`` at the last of them. ``sessions``
     (``learn_per_call``): the latest, each by a hash of its name, with the places where it brought
-    one (to the first of all everything is new, which says nothing) and the arguments in which it
-    brought a text, each with its kind."""
+    one while ``SESSIONS_MIN`` others were known, and the arguments in which it brought a text, each
+    with its kind."""
 
     KIND: ClassVar[str] = "names"
     n: int = 0
@@ -184,10 +186,10 @@ class NameCounts:
         self.n += 1
         if session is not None:
             who = session_hash(session)
-            says = not first if who not in self.sessions else len(self.sessions) > 1
+            others = len(self.sessions) - (who in self.sessions)
             mine = self.sessions.setdefault(who, set())
             if len(mine) < NAMES_MAX:
-                mine.update(texts, new if says else ())
+                mine.update(texts, new if others >= SESSIONS_MIN else ())
             drop_oldest(self.sessions)
         if first:
             return
@@ -397,4 +399,4 @@ class FirstTime:
             args.count(set(chain.from_iterable(args.places(new).values())), self._session(e))
 
     def _session(self, e: ActionEnvelope) -> str | None:
-        return e.session_id if self._cfg.learn_per_call else None
+        return session_day(e.session_id, e.ts_unix_ms) if self._cfg.learn_per_call else None

@@ -87,8 +87,9 @@ default. The first five need ``"hold"``:
   record it never read before, up to a number a day (``core.detectors.novelty``).
 - ``learn_per_call``: one call is one example, however long a list it carries. How usual something
   is (a new value, a look-up, a read before a write, a new name, a text) goes by how many sessions
-  have it (``core.by_session``), and a step that a session takes again in the same place says
-  nothing new about the order. Amounts, types, rates and sums still count every call.
+  have it, and one that goes on for days counts once a day (``core.by_session``). A step that a
+  session takes again in the same place says nothing new about the order. Amounts, types, rates and
+  sums still count every call.
 - ``strict`` alone: ``seq_read_index`` and ``rule_block`` (A4), without which the read rule and the
   block for a clear break do not exist.
 
@@ -1092,10 +1093,12 @@ class Engine:
                 continue
             path = p.count_path
             if not p.counts:
-                self._novelty.note_new(e.agent_id, e.tool_id, path, e.session_id)
+                self._novelty.note_new(e.agent_id, e.tool_id, path, e.session_id, e.ts_unix_ms)
                 continue
             values = e.flat_args.get(path) or e.derived.get(path, ())
-            self._novelty.count_unseen(e.agent_id, e.tool_id, path, values, e.session_id)
+            self._novelty.count_unseen(
+                e.agent_id, e.tool_id, path, values, e.session_id, e.ts_unix_ms
+            )
             self._hold_stats["nov_counted"] += 1
 
     def _nov_count(self, hit: DetectorScore | None, view: _CallTypes) -> tuple[str | None, bool]:
@@ -1151,7 +1154,7 @@ class Engine:
                     priors.observe_numbers(tool, path, ys)
                 elif cat and ft in _CATEGORICAL:
                     keys = [value_key(v, max_len) for v in values if v is not None]
-                    priors.observe_values(tool, path, keys, e.session_id)
+                    priors.observe_values(tool, path, keys, e.session_id, e.ts_unix_ms)
         prev = e.prev_response  # magnitude learns the same value under the same field
         if not (num and self.cfg.mag_resp_signal) or prev is None:
             return

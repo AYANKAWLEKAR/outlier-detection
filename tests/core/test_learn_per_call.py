@@ -13,7 +13,7 @@ from typing import Any, Final
 import orjson
 import pytest
 
-from agentfw.core.by_session import session_hash
+from agentfw.core.by_session import SESSIONS_MIN, session_hash
 from agentfw.core.config import EngineConfig, ProfileName, profile_config
 from agentfw.core.detectors.base import signed_log1p
 from agentfw.core.detectors.first_time import NameCounts
@@ -51,6 +51,7 @@ from tests.factories import make_env
 
 ON: Final = EngineConfig().replace(learn_per_call=True)
 LIST: Final = "ccy[]"
+T0: Final = 1_700_000_000_000  # when a call of ``call`` is made
 EACH: Final = pytest.mark.parametrize("on", [False, True])
 
 
@@ -190,7 +191,7 @@ def test_of_agents_that_share_one_session_name_the_calls_count() -> None:
     store = DictStore()
     priors = PooledPriors(store, ON)
     for i in range(200):
-        priors.observe_values(TOOL, "currency", [f"queue {i % 3}"], "default")
+        priors.observe_values(TOOL, "currency", [f"queue {i % 3}"], "default", T0)
     rec = store.get(key_prior_nov(TOOL, "currency"))
     assert isinstance(rec, NoveltyRecord)
     assert rec.p_unseen(session_hash("default")) == pytest.approx(3 / 200)
@@ -203,8 +204,8 @@ def test_a_new_agent_is_judged_by_the_share_of_the_pool() -> None:
     store = DictStore()
     priors = PooledPriors(store, ON)
     for i in range(60):
-        priors.observe_values(TOOL, "currency", ["main"], f"s{i}")
-        priors.observe_values(TOOL, "currency", [f"own {i}"], f"s{i}")
+        priors.observe_values(TOOL, "currency", ["main"], f"s{i}", T0)
+        priors.observe_values(TOOL, "currency", [f"own {i}"], f"s{i}", T0)
     nov = NoveltyDetector(store, ON, priors)
     for i in range(10):
         use(nov, "main", session=f"t{i % 2}")
@@ -307,16 +308,16 @@ def test_a_restart_knows_which_session_used_a_value() -> None:
     raw = orjson.dumps(record(nov, LIST).to_dict())
     rec = NoveltyRecord.from_dict(orjson.loads(raw))
     assert orjson.dumps(rec.to_dict()) == raw
-    rec.push_call(["a"], "s1", ON)
+    rec.push_call(["a"], "s1", T0, ON)
     assert rec.n_singletons == pytest.approx(1)
-    rec.push_call(["b"], "s2", ON)
+    rec.push_call(["b"], "s2", T0, ON)
     assert rec.n_singletons == pytest.approx(2 / 3)
     raw = orjson.dumps(rec.to_dict())
     again = NoveltyRecord.from_dict(orjson.loads(raw))
     assert orjson.dumps(again.to_dict()) == raw
     for r in (rec, again):
-        r.push_call(["b"], "s1", ON)
-        r.push_call(["b"], "s2", ON)
+        r.push_call(["b"], "s1", T0, ON)
+        r.push_call(["b"], "s2", T0, ON)
         assert (r.n_total, r.n_uses) == (5, 2)
 
 
@@ -324,9 +325,9 @@ def test_a_restart_knows_that_one_session_alone_was_there() -> None:
     nov = NoveltyDetector(DictStore(), ON)
     use(nov, "main", session="s1", times=20)
     rec, s1, s2 = reload(record(nov, "currency")), session_hash("s1"), session_hash("s2")
-    rec.push_call(["side"], "s1", ON)
+    rec.push_call(["side"], "s1", T0, ON)
     assert (rec.p_unseen(s1), rec.p_unseen(s2)) == pytest.approx((2 / 21, 1.0))
-    rec.push_call(["side"], "s2", ON)
+    rec.push_call(["side"], "s2", T0, ON)
     for r in (rec, reload(rec)):
         assert r.p_unseen(s1) == r.p_unseen(s2) == pytest.approx(1 / 3)
 
@@ -344,7 +345,7 @@ def test_no_session_name_is_kept() -> None:
     for s in ("order 4711 of acme", "order 4712 of acme"):
         use(nov, "main", session=s)
         use(nov, f"own {s[6:10]}", session=s)
-        nov.count_unseen(AGENT, TOOL, "currency", ("x",), s)
+        nov.count_unseen(AGENT, TOOL, "currency", ("x",), s, T0)
         assert b"acme" not in orjson.dumps(record(nov, "currency").to_dict())
     d = record(nov, "currency").to_dict()
     assert "shared" in d and "one_session" in d
@@ -379,7 +380,7 @@ def test_a_held_call_goes_on_from_the_calls_of_a_record_from_before() -> None:
         use(old, "main", session=f"s{i}")
     new = NoveltyDetector(DictStore(), ON)
     new._store.put(key_nov(AGENT, TOOL, "currency"), reload(record(old, "currency")))
-    new.count_unseen(AGENT, TOOL, "currency", ("x",), "t1")
+    new.count_unseen(AGENT, TOOL, "currency", ("x",), "t1", T0)
     assert record(new, "currency").n_uses == 100
     assert score(new, "currency", "y") == pytest.approx(0.99)
 
@@ -398,7 +399,7 @@ def test_without_the_switch_the_share_goes_by_calls_again(held: bool, sessions: 
         if i % 50:
             use(old, "main", session=f"t{i}")
         elif held:
-            old.count_unseen(AGENT, TOOL, "currency", (f"one-off {i}",), f"t{i}")
+            old.count_unseen(AGENT, TOOL, "currency", (f"one-off {i}",), f"t{i}", T0)
         else:
             use(old, f"one-off {i}", session=f"t{i}")
         assert (rec.n_uses, rec.only) == (0, "")  # from the first call on
@@ -444,9 +445,9 @@ def test_a_held_call_of_another_session_ends_the_time_of_the_first() -> None:
     """One that ran shows what a session brings as well as one that was learned."""
     nov = NoveltyDetector(DictStore(), ON)
     use(nov, "main", session="s1", times=99)
-    nov.count_unseen(AGENT, TOOL, "currency", ("x",), "s1")
+    nov.count_unseen(AGENT, TOOL, "currency", ("x",), "s1", T0)
     assert score(nov, "currency", "y") == pytest.approx(0.98)
-    nov.count_unseen(AGENT, TOOL, "currency", ("x",), "s2")
+    nov.count_unseen(AGENT, TOOL, "currency", ("x",), "s2", T0)
     assert score(nov, "currency", "y") == 0.0
     use(nov, "main", session="s2")
     assert score(nov, "currency", "y") == pytest.approx(1 / 2)
@@ -585,13 +586,13 @@ def test_what_all_agents_share_learns_the_same_way(
 ) -> None:
     store = DictStore()
     priors = PooledPriors(store, cfg(on))
-    priors.observe_values(TOOL, LIST, ["usd", "eur"], "s1")
-    priors.observe_values(TOOL, LIST, ["usd", "gbp", "usd"], "s2")
-    priors.observe_values(TOOL, LIST, [], "s2")
+    priors.observe_values(TOOL, LIST, ["usd", "eur"], "s1", T0)
+    priors.observe_values(TOOL, LIST, ["usd", "gbp", "usd"], "s2", T0)
+    priors.observe_values(TOOL, LIST, [], "s2", T0)
     rec = store.get(key_prior_nov(TOOL, LIST))
     assert isinstance(rec, NoveltyRecord)
     assert (rec.n_total, rec.n_singletons) == values
-    priors.observe_values(TOOL, LIST, ["usd"], "s2")
+    priors.observe_values(TOOL, LIST, ["usd"], "s2", T0)
     assert rec.n_uses == (2 if on else 0)
     priors.observe_numbers(TOOL, "amount", [signed_log1p(x) for x in (1.0, 9.0, 2.0)])
     priors.observe_numbers(TOOL, "amount", [])
@@ -922,12 +923,13 @@ def test_a_last_post_somewhere_else_is_no_exception(profile: ProfileName) -> Non
 
 
 @pytest.mark.parametrize(
-    ("on", "sessions", "asks"), [(True, 19, False), (True, 20, True), (False, 7, True)]
+    ("on", "sessions", "asks"), [(True, 8, False), (True, 9, True), (False, 7, True)]
 )
 def test_a_target_is_one_example_of_a_look_up_however_often_it_is_named(
     on: bool, sessions: int, asks: bool
 ) -> None:
-    """``strict`` asks about a post that names nothing looked up after twenty that did."""
+    """``strict`` asks about a post that names nothing looked up after twenty that did. If they are
+    in fewer than nine threads they say too little."""
     bot = Threads(profile_config("strict").replace(learn_per_call=on))
     for i in range(sessions):
         bot.find(i)
@@ -1029,30 +1031,34 @@ def test_names_of_its_own_in_every_session_are_soon_no_question(
     profile: ProfileName, name: Callable[[int], str], yes: Outcome
 ) -> None:
     """Counted by call, one in twenty would bring a new name, and a person would be asked about each
-    for ever. With an approval one call a session is asked about; without one all twenty are."""
+    for ever. What the first ten sessions bring says only that the agent is young; when three more
+    have brought one it is usual. With an approval one call a session is asked about; without one
+    up to all twenty are."""
     flagged = files(profile, yes, 60, name)
-    assert sum(1 for n in flagged if n) in range(1, 13), flagged
-    assert not any(flagged[13:]), flagged
-    if yes is Outcome.APPROVED:
-        assert sum(flagged) in (1, 2, 3)
+    assert [n > 0 for n in flagged] == [False] * 2 + [True] * 11 + [False] * 47, flagged
+    assert max(flagged) == (1 if yes is Outcome.APPROVED else 20)
 
 
 @PROFILES
-@pytest.mark.parametrize(("yes", "all_of_it"), [(Outcome.APPROVED, 1), (Outcome.ALLOWED, 60)])
-def test_long_sessions_with_a_name_each_are_asked_about_three_times(
-    profile: ProfileName, yes: Outcome, all_of_it: int
+@pytest.mark.parametrize(("yes", "most"), [(Outcome.APPROVED, 1), (Outcome.ALLOWED, 60)])
+def test_long_sessions_with_a_name_each_are_soon_no_question_either(
+    profile: ProfileName, yes: Outcome, most: int
 ) -> None:
     """What ran without an approval shows it as well, though it stays unknown."""
-    flagged = files(profile, yes, 8, word, calls=60)
-    assert flagged == [0, all_of_it, all_of_it, 1, 0, 0, 0, 0]
+    flagged = files(profile, yes, 20, word, calls=60)
+    assert [n > 0 for n in flagged] == [False] + [True] * 12 + [False] * 7, flagged
+    assert max(flagged) == most
 
 
 @PROFILES
 def test_a_tool_of_its_own_in_every_session_is_soon_no_question(profile: ProfileName) -> None:
+    """Later than an argument is: about a tool with few calls a person is asked from .5 on, so more
+    than half of the sessions must have brought one."""
     flagged = files(
         profile, Outcome.APPROVED, 60, lambda i: "text", 60, tool=lambda i: f"run.{word(i)}"
     )
-    assert any(flagged[:6]) and not any(flagged[6:]), flagged
+    assert [n > 0 for n in flagged] == [False] + [True] * 20 + [False] * 39, flagged
+    assert set(flagged[2:21]) == {1}
 
 
 def names(rec: NameCounts, session: str, *new: str) -> None:
@@ -1060,29 +1066,39 @@ def names(rec: NameCounts, session: str, *new: str) -> None:
     rec.push({x: {} for x in ("usual", *new)}, session=session)
 
 
-def test_a_session_that_brings_a_name_counts_once() -> None:
-    """Three sessions must have done it, the first of all aside: to that one everything is new."""
+def old_enough() -> NameCounts:
+    """The names that ten sessions used, all the same: what the next ones bring counts."""
     rec = NameCounts()
-    for k in range(50):
-        names(rec, "first", *(["a", "b"] if k == 7 else []))
+    for i in range(SESSIONS_MIN):
+        names(rec, f"old {i}")
+    return rec
+
+
+def test_a_session_that_brings_a_name_counts_once() -> None:
+    """Three sessions must have done it, the first ten aside: they find what the tool takes."""
+    rec = NameCounts()
+    for i in range(10):
+        for k in range(50):
+            names(rec, f"first {i}", *([f"a {i}", f"b {i}"] if k == 7 else []))
     for i in range(2):
         for k in range(50):
             names(rec, f"s{i}", f"own {i}", *([f"more {i} {k}"] if k < 9 else []))
-    assert list(rec.sessions.values()) == [set(), {""}, {""}]
+    assert list(rec.sessions.values()) == [set()] * 10 + [{""}] * 2
     assert rec.share(3) == rec.rate() < 0.15
     names(rec, "s2", "own 2")
-    assert rec.share(3) == 3 / 4 and rec.share(4) == rec.rate() < 0.15
+    assert rec.share(3) == 3 / 13 and rec.share(4) == rec.rate() < 0.15
 
 
 def test_a_session_counts_where_it_brought_a_name() -> None:
-    """One in ``metadata`` says nothing about the arguments themselves."""
-    rec = NameCounts()
-    for i in range(10):
+    """One in ``metadata`` says nothing about the arguments themselves. (The first of all does:
+    ``metadata`` is new as well.)"""
+    rec = old_enough()
+    for i in range(9):
         for k in range(20):
             names(rec, f"s{i}", *([f"metadata.order {i}"] if k == 9 else []))
-    names(rec, "s10", "owner")
-    assert rec.share(3, "metadata") == 9 / 11 and rec.share(3) == rec.rate() < 0.05
-    assert list(rec.sessions.values()) == [set(), *[{"metadata"}] * 9, {""}]
+    names(rec, "s9", "owner")
+    assert rec.share(3, "metadata") == 9 / 20 and rec.share(3) == rec.rate() < 0.05
+    assert list(rec.sessions.values())[10:] == [{"", "metadata"}, *[{"metadata"}] * 8, {""}]
 
 
 def test_the_calls_count_where_they_say_more() -> None:
@@ -1094,11 +1110,11 @@ def test_the_calls_count_where_they_say_more() -> None:
 
 
 def test_a_name_that_a_later_call_of_a_session_brings_counts_for_the_session() -> None:
-    rec = NameCounts()
+    rec = old_enough()
     for i in range(5):
         for k in range(20):
             names(rec, f"s{i}", *([f"own {i}"] if k > 10 else []))
-    assert list(rec.sessions.values()) == [set(), {""}, {""}, {""}, {""}]
+    assert list(rec.sessions.values()) == [set()] * 10 + [{""}] * 5
 
 
 def test_only_the_latest_sessions_are_kept() -> None:
@@ -1109,21 +1125,13 @@ def test_only_the_latest_sessions_are_kept() -> None:
     assert rec.share(3) < 0.15
 
 
-def test_what_was_learned_before_the_switch_says_that_a_name_is_new() -> None:
-    rec = NameCounts()
-    for _ in range(9):
-        rec.push({"usual": {}})
-    names(rec, "s0", "own")
-    assert list(rec.sessions.values()) == [{""}]
-
-
 def test_a_held_first_use_counts_for_its_session() -> None:
-    rec = NameCounts()
+    rec = old_enough()
     for i in range(4):
         names(rec, f"s{i}")
         for _ in range(3):
             rec.count({""}, session=f"s{i}")
-    assert list(rec.sessions.values()) == [set(), {""}, {""}, {""}]
+    assert list(rec.sessions.values()) == [set()] * 10 + [{""}] * 4
 
 
 def test_a_held_first_use_of_a_tool_counts_for_its_session() -> None:
@@ -1147,10 +1155,10 @@ def test_a_held_first_use_of_a_tool_counts_for_its_session() -> None:
 
 
 def test_the_sessions_of_names_survive_a_restart_and_have_no_name() -> None:
-    rec = NameCounts()
+    rec = old_enough()
     for i in range(5):
         names(rec, f"the case of client {i}", f"own {i}", *(["a.b.c"] if i == 3 else []))
-    assert list(rec.sessions.values())[3] == {"", "a", "a.b"}
+    assert list(rec.sessions.values())[13] == {"", "a", "a.b"}
     dump = orjson.dumps(rec.to_dict())
     assert NameCounts.from_dict(orjson.loads(dump)) == rec and b"client" not in dump
 
@@ -1189,14 +1197,14 @@ def test_two_sessions_with_a_new_name_do_not_end_the_question() -> None:
         tr.observe(e, outcome)
         return decision
 
-    for i in range(6):
+    for i in range(10):
         for k in range(20):
             assert save(i, k) is Decision.ALLOW
     ask = Decision.REQUIRE_APPROVAL
-    assert save(6, 0, Outcome.APPROVED, owner="me") is ask
-    assert save(7, 0, Outcome.APPROVED, group="us") is ask
-    assert save(8, 0, Outcome.APPROVED, target="them") is ask
-    assert save(9, 0, share="all") is Decision.ALLOW  # three of the last ten did
+    assert save(10, 0, Outcome.APPROVED, owner="me") is ask
+    assert save(11, 0, Outcome.APPROVED, group="us") is ask
+    assert save(12, 0, Outcome.APPROVED, target="them") is ask
+    assert save(13, 0, share="all") is Decision.ALLOW  # three of the last thirteen did
 
 
 Step = tuple[str, str | list[str]]

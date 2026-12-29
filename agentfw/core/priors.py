@@ -51,7 +51,9 @@ class PooledPriors:
         for y in ys:
             rec.push_y(y)
 
-    def observe_values(self, tool: str, path: str, values: Sequence[str], session: str) -> None:
+    def observe_values(
+        self, tool: str, path: str, values: Sequence[str], session: str, ts_unix_ms: int
+    ) -> None:
         """Fold in the categorical/ID values (their string form) of one call of ``session``."""
         if self._cfg.priors_mode == "off" or not values:
             return
@@ -61,7 +63,7 @@ class PooledPriors:
             rec = NoveltyRecord()
             self._store.put(key, rec)
         if self._cfg.learn_per_call:
-            rec.push_call(list(dict.fromkeys(values)), session, self._cfg)
+            rec.push_call(list(dict.fromkeys(values)), session, ts_unix_ms, self._cfg)
             return
         for v in values:
             rec.push(v, self._cfg)

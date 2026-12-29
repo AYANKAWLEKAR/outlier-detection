@@ -218,11 +218,11 @@ def test_a_record_from_before_goes_by_its_calls_until_two_sessions_have_counted(
     kind: type[FlowRecord] | type[ReadRecord],
 ) -> None:
     rec = kind(present=57, total=60)
-    assert rec.rate == 57 / 60 and "by_session" not in rec.to_dict()
+    assert rec.share(60) == 57 / 60 and "by_session" not in rec.to_dict()
     rec.by_session = kept(("a", False))
-    assert rec.rate == 57 / 60
+    assert rec.share(60) == 57 / 60
     rec.by_session.add("b", True)
-    assert rec.rate == 1 / 2
+    assert rec.share(60) == 1 / 2
     assert kind.from_dict(orjson.loads(orjson.dumps(rec.to_dict()))) == rec
 
 

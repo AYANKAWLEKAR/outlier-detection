@@ -10,7 +10,7 @@ from typing import Final
 import orjson
 import pytest
 
-from agentfw.core.by_session import SESSIONS_MAX, session_hash
+from agentfw.core.by_session import SESSIONS_MAX, session_day
 from agentfw.core.config import ProfileName, profile_config
 from agentfw.core.detectors.novelty import NoveltyDetector, NoveltyRecord
 from agentfw.core.engine import Engine
@@ -19,7 +19,18 @@ from agentfw.core.fusion import support_line
 from agentfw.core.normalize import SessionTracker
 from agentfw.core.priors import PooledPriors
 from agentfw.core.state import DictStore, key_nov
-from tests.core.test_learn_per_call import EACH, ON, PROFILES, call, cfg, desk, record, reload, use
+from tests.core.test_learn_per_call import (
+    EACH,
+    ON,
+    PROFILES,
+    T0,
+    call,
+    cfg,
+    desk,
+    record,
+    reload,
+    use,
+)
 from tests.core.test_novelty import AGENT, CAT, TOOL, StubTypes
 from tests.factories import make_env
 
@@ -42,7 +53,7 @@ def is_usual(det: NoveltyDetector) -> bool:
 
 def brought(det: NoveltyDetector) -> list[bool]:
     """Of each session that is known, whether it brought a new value."""
-    return list(record(det, "currency").sessions.values())
+    return [bool(did) for did in record(det, "currency").sessions.values()]
 
 
 # -- the record ------------------------------------------------------------------------------------
@@ -108,7 +119,7 @@ def test_what_the_first_session_brings_says_nothing_until_there_is_a_second() ->
     nov = NoveltyDetector(DictStore(), HF)
     for i in range(60):
         use(nov, f"queue {i}", session="s0")
-    assert record(nov, "currency").sessions == {session_hash("s0"): False}
+    assert record(nov, "currency").sessions == {session_day("s0", T0): False}
     use(nov, "queue 1", session="s1")
     use(nov, "queue 1", session="s0")
     assert brought(nov) == [False, False]
@@ -146,9 +157,9 @@ def test_a_held_call_that_ran_shows_what_its_session_brings(counted: bool) -> No
     for i, session in enumerate(("a", "a", "a", "b", "b", "c")):
         assert is_usual(nov) is False
         if counted:
-            nov.count_unseen(AGENT, TOOL, "currency", (f"side {i}",), session)
+            nov.count_unseen(AGENT, TOOL, "currency", (f"side {i}",), session, T0)
         else:
-            nov.note_new(AGENT, TOOL, "currency", session)
+            nov.note_new(AGENT, TOOL, "currency", session, T0)
     assert is_usual(nov) is True and brought(nov) == [False] * 10 + [True] * 3
     rec = record(nov, "currency")
     assert ((rec.n_singletons, rec.n_total) != was) is counted
@@ -156,7 +167,7 @@ def test_a_held_call_that_ran_shows_what_its_session_brings(counted: bool) -> No
 
 def test_a_session_is_noted_only_where_something_is_known() -> None:
     nov = NoveltyDetector(DictStore(), HF)
-    nov.note_new(AGENT, TOOL, "currency", "s0")
+    nov.note_new(AGENT, TOOL, "currency", "s0", T0)
     assert nov._store.get(key_nov(AGENT, TOOL, "currency")) is None
 
 
@@ -181,7 +192,7 @@ def test_a_new_agent_is_judged_by_what_the_sessions_of_the_others_bring() -> Non
     store = DictStore()
     priors = PooledPriors(store, HF)
     for i in range(120):
-        priors.observe_values(TOOL, "currency", [f"case {i // 2}"], f"s{i}")
+        priors.observe_values(TOOL, "currency", [f"case {i // 2}"], f"s{i}", T0)
     nov = NoveltyDetector(store, HF, priors)
     use(nov, "case 1", session="t0")
     hit = judged(nov)
@@ -206,7 +217,7 @@ def test_a_session_after_a_record_from_before_can_bring_something_new() -> None:
     for i in range(60):
         old.push(f"case {i}", HF)
     assert old.sessions == {} and "sessions" not in old.to_dict()
-    old.push_call(["case 60"], "s60", HF)
+    old.push_call(["case 60"], "s60", T0, HF)
     assert list(old.sessions.values()) == [True]
     old.push("case 61", HF)
     assert old.sessions == {}
@@ -217,7 +228,7 @@ def test_sessions_are_kept_for_values_only_with_the_switch(on: bool) -> None:
     nov = NoveltyDetector(DictStore(), HF.replace(learn_per_call=on))
     for i in range(60):
         use(nov, f"case {i // 2}", session=f"s{i}")
-        nov.count_unseen(AGENT, TOOL, "currency", (f"side {i}",), f"s{i}")
+        nov.count_unseen(AGENT, TOOL, "currency", (f"side {i}",), f"s{i}", T0)
     assert bool(record(nov, "currency").sessions) is on
     assert is_usual(nov) is on
     assert ("sessions" in record(nov, "currency").to_dict()) is on

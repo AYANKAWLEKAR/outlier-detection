@@ -17,7 +17,7 @@ from agentfw.core.engine import Engine
 from agentfw.core.envelope import ActionEnvelope, Decision, FieldType, Outcome
 from agentfw.core.normalize import SessionTracker
 from agentfw.core.state import DictStore, key_args
-from tests.core.test_learn_per_call import word
+from tests.core.test_learn_per_call import old_enough, word
 from tests.core.test_novelty import AGENT, StubTypes
 from tests.factories import make_env
 
@@ -268,7 +268,7 @@ def test_a_text_is_no_new_name() -> None:
 
 
 def test_the_kinds_of_a_session_survive_a_restart() -> None:
-    rec = NameCounts()
+    rec = old_enough()
     for i in range(4):
         for _ in range(20):
             rec.push({"q": {}}, session=f"case of client {i}")
@@ -278,15 +278,14 @@ def test_the_kinds_of_a_session_survive_a_restart() -> None:
     dump = orjson.dumps(rec.to_dict())
     again = NameCounts.from_dict(orjson.loads(dump))
     assert again == rec and b"client" not in dump
-    assert (again.in_sessions(4, ("q", "text")), again.share(3, "m")) == (1.0, 3 / 4)
+    assert again.in_sessions(4, ("q", "text")) == again.share(3, "m") == 4 / 14
 
 
 def test_what_is_saved_of_a_session() -> None:
-    rec = NameCounts()
-    rec.push({"q": {}}, session="s0")
+    rec = old_enough()
     rec.push({"q": {"plain": ["x"]}, "m.a": {}, "b": {}}, session="s1")
     assert rec.to_dict()["sessions"] == [
-        [session_hash("s0")],
+        *([session_hash(f"old {i}")] for i in range(10)),
         [session_hash("s1"), "", ["q", "plain"], "m"],
     ]
 

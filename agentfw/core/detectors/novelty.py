@@ -79,11 +79,18 @@ the LRU is new again.
 
 Where new values come back, as a case does when its customer writes again, few uses are new though
 most sessions bring one. So the record keeps the latest sessions that used the path too
-(``sessions``, ``core.by_session``), each with whether it brought a new value. When more of them did
-than the line for an approval leaves (one less ``fusion.ask_line``), and at least
-``hold_min_sessions``, a new value is no reason by itself: it scores at most
-``fusion.support_line`` with ``supports: "any"``, as above. This takes a fixed threshold
-(``cal_fixed``).
+(``sessions``, ``core.by_session``; one that goes on for days is another one every day), each with
+whether it brought a new value. When more of them did than the line for an approval leaves (one less
+``fusion.ask_line``), and at least ``hold_min_sessions``, a new value is no reason by itself: it
+scores at most ``fusion.support_line`` with ``supports: "any"``, as above. This takes a fixed
+threshold (``cal_fixed``).
+
+A session that goes on for days has days of its own to be held to. Two threads with a project each
+share none, so by who else uses a value a new one is no news in either, and a foreign project would
+pass in both. So where the session that asks used the path on a day before, a new value scores at
+least ``(n - k) / (n + 1)``: of ``n`` such later days, of any session, ``k`` brought one (evidence
+``later_days``: ``n``, where that is what decides). A session on its first day is not held to it.
+That goes by the agent's own record, not by a prior.
 
 Amendment A2 revision 2 (``hold_nov_count``): the engine calls ``count_unseen`` for a held first
 sighting. It adds one to ``n_total``, ``n_singletons`` and ``n_distinct`` (creating the record if
@@ -107,7 +114,7 @@ from typing import Any, ClassVar, Self
 
 import xxhash
 
-from agentfw.core.by_session import SESSIONS_MAX, drop_oldest, session_hash
+from agentfw.core.by_session import DAY_MS, SESSIONS_MAX, drop_oldest, session_day, session_hash
 from agentfw.core.config import EngineConfig
 from agentfw.core.detectors.base import PriorSource, iter_fields, value_key
 from agentfw.core.envelope import ActionEnvelope, DetectorScore, FieldType, Scalar
@@ -125,9 +132,13 @@ NAME = "novelty"
 FRESH_DAYS = 7  # days with new records that today is compared with
 _FRESH_MIN_DAYS = 2  # fewer say nothing about what is usual
 _FRESH_TIMES = 3  # so many times the most of one of them is too many
-_DAY_MS = 86_400_000
 _SCORED = frozenset({FieldType.CATEGORICAL, FieldType.ID})
 _TRACKED = _SCORED | {FieldType.BOOL}  # BOOL: only type-violating values are scored
+
+# What a session did on a day that it used a path (``NoveltyRecord.sessions``), added up.
+_BROUGHT = 1  # a value nobody had used, after another session had used the path
+_LATER = 2  # it had used the path on a day before
+_BROUGHT_LATER = 4  # on such a day a value nobody had used
 
 
 @register_record
@@ -147,8 +158,8 @@ class NoveltyRecord:
     n_uses: float
     #: The hash of the session, while all that was learned of the path is from that one.
     only: str
-    #: The latest sessions that used the path, each with whether it brought a value nobody had used.
-    sessions: dict[str, bool]
+    #: The latest sessions that used the path, by ``session_day``, each with what it did that day.
+    sessions: dict[str, int]
 
     def __init__(
         self,
@@ -161,7 +172,7 @@ class NoveltyRecord:
         shared: dict[str, list[str]] | None = None,
         n_uses: float = 0,
         only: str = "",
-        sessions: dict[str, bool] | None = None,
+        sessions: dict[str, int] | None = None,
     ) -> None:
         self.seen = OrderedDict() if seen is None else seen
         self.n_total = n_total
@@ -217,35 +228,52 @@ class NoveltyRecord:
     def usual(self, least: int, rare: float) -> bool:
         """Whether more than ``rare`` of the latest sessions, and at least ``least`` of them,
         brought a value nobody had used."""
-        some = sum(self.sessions.values())
+        some = sum(did & _BROUGHT for did in self.sessions.values())
         return some >= least and some > rare * len(self.sessions)
+
+    def new_to(self, who: str, today: str) -> tuple[float, int]:
+        """How new a value nobody had used is to a session that used the path on a day before, and
+        the later days, of all sessions, which say so. To any other one: 0."""
+        did = self.sessions.get(today)
+        if not (self._was_here(who) if did is None else did & _LATER):
+            return 0.0, 0
+        later = [did for did in self.sessions.values() if did & _LATER]
+        none = sum(not did & _BROUGHT_LATER for did in later)
+        return none / (len(later) + 1), len(later)
+
+    def _was_here(self, who: str) -> bool:
+        return any(day.startswith(who) for day in self.sessions)
 
     def forget_sessions(self) -> None:
         """Without ``learn_per_call`` nobody counts them."""
         self.n_uses, self.only = 0, ""
         self.sessions.clear()
 
-    def used_by(self, session: str) -> str:
-        """Note the session of a call before the call is counted. Returns its hash."""
-        who = session_hash(session)
+    def used_by(self, session: str, ts_unix_ms: int) -> str:
+        """Note the session of a call before the call is counted. Returns its ``session_day``."""
+        who, today = session_hash(session), session_day(session, ts_unix_ms)
         if not self.n_total:
             self.only = who
         elif self.only != who:
             self.only = ""
-        if who not in self.sessions:
-            self.sessions[who] = False
+        if today not in self.sessions:
+            self.sessions[today] = _LATER if self._was_here(who) else 0
             drop_oldest(self.sessions)
-        return who
+        return today
 
-    def brought(self, who: str) -> None:
+    def brought(self, today: str) -> None:
         """Note that a session named a value nobody had used. To the first of all everything is
-        new, so while it is alone that says nothing."""
+        new, so while it is alone that says nothing to the others."""
         if not self.only:
-            self.sessions[who] = True
+            self.sessions[today] |= _BROUGHT
+        if self.sessions[today] & _LATER:
+            self.sessions[today] |= _BROUGHT_LATER
 
-    def push_call(self, values: Sequence[str], session: str, cfg: EngineConfig) -> None:
+    def push_call(
+        self, values: Sequence[str], session: str, ts_unix_ms: int, cfg: EngineConfig
+    ) -> None:
         """Fold one call in by its different ``values``, at least one (``learn_per_call``)."""
-        who = self.used_by(session)
+        who, today = session_hash(session), self.used_by(session, ts_unix_ms)
         uses = self.n_uses or self.n_total  # of what was learned without the switch: the values
         self.n_total += 1
         weight = 1 / len(values)
@@ -255,7 +283,7 @@ class NoveltyRecord:
                 self.one_session[v] = who, weight
                 self.n_singletons += weight
                 self.n_distinct += 1
-                self.brought(who)
+                self.brought(today)
             if not count or self._first_use(v, who):
                 uses += weight
             self.seen[v] = count + 1
@@ -300,7 +328,7 @@ class NoveltyRecord:
         if self.only:
             out["only"] = self.only
         if self.sessions:
-            out["sessions"] = [[who, new] for who, new in self.sessions.items()]
+            out["sessions"] = [[day, did] for day, did in self.sessions.items()]
         return out
 
     @classmethod
@@ -316,7 +344,7 @@ class NoveltyRecord:
             {str(v): [str(s) for s in users] for v, *users in d.get("shared", ())},
             float(d.get("n_uses", 0)),
             str(d.get("only", "")),
-            {str(who): bool(new) for who, new in d.get("sessions", ())},
+            {str(day): int(did) for day, did in d.get("sessions", ())},
         )
 
 
@@ -409,8 +437,10 @@ class NoveltyDetector:
         field_name: str,
         is_id: bool,
         who: str,
+        today: str,
         violation: str | None = None,
     ) -> DetectorScore | None:
+        """``who`` asks, ``today``: its ``session_day``; both empty without ``learn_per_call``."""
         basis = prior if prior is not None else rec
         n_total = basis.n_total if basis is not None else 0
         n_distinct = basis.n_distinct if basis is not None else 0
@@ -420,12 +450,19 @@ class NoveltyDetector:
             s_unseen = (1.0 - p_unseen) * min(1.0, n_total / self._cfg.novelty_full_n)
         if prior is not None:
             s_unseen *= self._cfg.prior_novelty_discount
+        own = rec if today and prior is None else None  # to be asked about a new value, once
+        later_days = 0
         best: tuple[float, str] | None = None
         for raw in values:
             if raw is None:
                 continue
             v = value_key(raw, self._cfg.freetext_min_len)
             seen = (rec is not None and rec.is_seen(v)) or (prior is not None and prior.is_seen(v))
+            if not seen and own is not None:
+                s, n = own.new_to(who, today)
+                own = None
+                if s > s_unseen:
+                    s_unseen, later_days = s, n
             s = 0.0 if seen else s_unseen
             if best is None or s > best[0]:
                 best = (s, v)
@@ -440,6 +477,8 @@ class NoveltyDetector:
             "value_hash": _vhash(v),
             "prior_used": prior is not None,
         }
+        if later_days:
+            ev["later_days"] = later_days
         if not is_id:
             ev["value"] = v
         if violation is not None:
@@ -450,7 +489,9 @@ class NoveltyDetector:
         out: list[DetectorScore] = []
         numeric_ref = self._numeric_ref
         lenient = self._lenient(e.tool_id)
-        who = session_hash(e.session_id) if self._cfg.learn_per_call else ""
+        who = today = ""
+        if self._cfg.learn_per_call:
+            who, today = session_hash(e.session_id), session_day(e.session_id, e.ts_unix_ms)
         for path, values in iter_fields(e):
             ft = types(path)
             if lenient and ft is FieldType.NUMERIC and path in e.flat_args:
@@ -467,7 +508,7 @@ class NoveltyDetector:
                     numeric_ref is not None and numeric_ref(e.agent_id, e.tool_id, path)
                 ):
                     rec = self._record(key_nov(e.agent_id, e.tool_id, path))
-                    ds = self._score_path(rec, None, bad, path, False, who, violation="bool")
+                    ds = self._score_path(rec, None, bad, path, False, who, today, "bool")
                     if ds is not None:
                         out.append(ds)
                 continue
@@ -475,7 +516,7 @@ class NoveltyDetector:
                 continue
             rec = self._record(key_nov(e.agent_id, e.tool_id, path))
             prior = self._prior(rec, e.tool_id, path)
-            ds = self._score_path(rec, prior, values, path, ft is FieldType.ID, who)
+            ds = self._score_path(rec, prior, values, path, ft is FieldType.ID, who, today)
             if ds is None:
                 continue
             if ds.score > 0.0 and self._usual(rec if prior is None else prior):
@@ -519,7 +560,7 @@ class NoveltyDetector:
         fresh: FreshRecord,
     ) -> list[DetectorScore]:
         """The question about a read that brings more new records than any recent day."""
-        today, recent = fresh.on(e.ts_unix_ms // _DAY_MS)
+        today, recent = fresh.on(e.ts_unix_ms // DAY_MS)
         if len(recent) < _FRESH_MIN_DAYS:
             return []
         new = rec.count_new(keys)
@@ -528,12 +569,12 @@ class NoveltyDetector:
         ev = {"asks": "records", "observed": today + new, "n_total": rec.n_total}
         return [DetectorScore(NAME, path, ask_line(self._cfg), ev)]
 
-    def note_new(self, agent: str, tool: str, path: str, session: str) -> None:
+    def note_new(self, agent: str, tool: str, path: str, session: str, ts_unix_ms: int) -> None:
         """``learn_per_call``: note that a call of ``session`` named a new value of the path, and
         count nothing else of it."""
         rec = self._record(key_nov(agent, tool, path))
         if rec is not None:
-            rec.brought(rec.used_by(session))
+            rec.brought(rec.used_by(session, ts_unix_ms))
 
     def count_unseen(
         self,
@@ -542,6 +583,7 @@ class NoveltyDetector:
         path: str,
         values: tuple[Scalar, ...] = (),
         session: str = "",
+        ts_unix_ms: int = 0,
     ) -> None:
         """Count one new singleton value of the path without learning the value (A2 rev. 2). Of a
         call of ``session`` that named ``values`` its new ones, by their share
@@ -553,7 +595,7 @@ class NoveltyDetector:
             self._store.put(key, rec)
         new = 1
         if self._cfg.learn_per_call:
-            rec.brought(rec.used_by(session))
+            rec.brought(rec.used_by(session, ts_unix_ms))
             weight = 1.0
             if keys := set(self._keys(values)):
                 new = sum(not rec.is_seen(k) for k in keys)
@@ -592,13 +634,13 @@ class NoveltyDetector:
             if names_records and (new := rec.count_new(keys)):
                 self._count_fresh(e, path, new)
             if self._cfg.learn_per_call:
-                rec.push_call(list(dict.fromkeys(keys)), e.session_id, self._cfg)
+                rec.push_call(list(dict.fromkeys(keys)), e.session_id, e.ts_unix_ms, self._cfg)
                 continue
             for k in keys:
                 rec.push(k, self._cfg)
 
     def _count_fresh(self, e: ActionEnvelope, path: str, new: int) -> None:
-        key, day = key_fresh(e.agent_id, e.tool_id, path), e.ts_unix_ms // _DAY_MS
+        key, day = key_fresh(e.agent_id, e.tool_id, path), e.ts_unix_ms // DAY_MS
         fresh = self._store.get(key)
         if not isinstance(fresh, FreshRecord):
             fresh = FreshRecord(day)
