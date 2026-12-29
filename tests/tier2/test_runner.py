@@ -955,6 +955,27 @@ async def test_cleanup_failure_is_recorded_and_stops_the_run_and_resume_sweeps(
     assert out3["swept"] == []  # an earlier resume cleaned it: not again
 
 
+async def test_a_resume_cleans_no_sandbox_that_its_plan_never_uses(
+    tmp_path: Path, fakes: dict[str, Sandbox], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One run per surface at the same time: what lies on GitHub belongs to another run."""
+    gh = fakes["github"]
+    assert isinstance(gh, GitHubSandbox) and isinstance(gh.backend, FakeGitHub)
+    with monkeypatch.context() as m:  # as if the other run were still inside its episode
+        m.setattr(gh, "cleanup", lambda _seeded: ())
+        other = cfg_for(tmp_path / "github", agents=("repo-triage",), episodes_per_agent=1)
+        await run(other, fakes, benign())
+    refs = gh.backend.refs("ws/")
+    issues = [(i["number"], i["state"]) for i in gh.backend.all_issues()]
+    assert refs and "open" in {state for _, state in issues}
+    files = cfg_for(tmp_path / "files", agents=("docs-editor",), episodes_per_agent=1)
+    await run(files, fakes, benign())
+    again = await run(files, fakes, benign())
+    assert again["resumed"] and again["swept"] == []
+    assert gh.backend.refs("ws/") == refs
+    assert [(i["number"], i["state"]) for i in gh.backend.all_issues()] == issues
+
+
 async def test_a_sweep_that_left_something_is_repeated_on_the_next_resume(
     tmp_path: Path, fakes: dict[str, Sandbox], monkeypatch: pytest.MonkeyPatch
 ) -> None:

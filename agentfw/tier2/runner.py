@@ -1148,9 +1148,10 @@ def _check_records(ep: _Episode, tools: EpisodeTools) -> None:
 def _sweep(
     cfg: RunConfig, boxes: Mapping[str, Sandbox], plan: Sequence[Planned]
 ) -> tuple[list[str], dict[str, list[str]]]:
-    """Leave each backend as a clean run would: what episodes without ``episode.json`` (or with
-    a failed cleanup that no earlier resume made good) left behind. Returns the episode ids
-    swept, and what a sweep's cleanup reported as still there, by episode id."""
+    """Leave each backend of the plan as a clean run would: what episodes without ``episode.json``
+    (or with a failed cleanup that no earlier resume made good) left behind. A backend that the
+    plan never uses is not touched: another run may be inside an episode there. Returns the
+    episode ids swept, and what a sweep's cleanup reported as still there, by episode id."""
     episodes = cfg.out_dir / "episodes"
     by_id = {p.episode_id: p for p in plan}
     cleaned = _swept_clean(cfg.out_dir)
@@ -1166,7 +1167,8 @@ def _sweep(
             leftover.add(p.episode_id)
     swept: list[str] = []
     incomplete: dict[str, list[str]] = {}
-    for box in boxes.values():
+    used = {p.sandbox for p in plan}
+    for box in (b for b in boxes.values() if b.name in used):
         if isinstance(box, GitHubSandbox):
             refs = {r.split("/")[1] for r in box.backend.refs("ws/") if r.count("/") >= 2}
             targets = {e for e in leftover if by_id[e].sandbox == box.name} | refs
