@@ -206,6 +206,12 @@ def _limits(log: Log, s: Summary, names: _Names, cfg: EngineConfig, known: int) 
             f"Results with more than {MAX_IDS} ids: {n:,} ({log.more_ids}). Only the first "
             f"{MAX_IDS} of each were read, so one further down can count as not looked up."
         )
+    if n := log.unread.count:
+        out.append(
+            f"Results with JSON in a text where the firewall does not look: {n:,} ({log.unread}). "
+            "An id there counts as not looked up, and records there were not counted. `agentfw "
+            "replay --help` says how to write a result."
+        )
     if n := log.uncounted.count:
         out.append(
             f"Results with a list under a key that the firewall does not know: {n:,} "

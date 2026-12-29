@@ -125,7 +125,8 @@ def test_the_help_explains_the_whole_format(
     for words in (
         "one run of one agent",
         "an MCP answer with JSON in its first text, in each of its texts or in structuredContent",
-        'as a model gets it (tool_result, role "tool", function_call_output)',
+        'as a model gets it: tool_result, role "tool", function_call_output, tool-result (Vercel), '
+        "toolResult (Amazon Bedrock), functionResponse (Google)",
         f"The first {MAX_IDS} ids in it",
         f"under {', '.join(LIST_KEYS[:-1])} or {LIST_KEYS[-1]}, or",
         "for a text with one JSON object in each line result_ids too",

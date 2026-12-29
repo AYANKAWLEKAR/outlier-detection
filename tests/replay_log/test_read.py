@@ -349,6 +349,7 @@ def test_an_mcp_answer_can_have_a_text_for_each_record(tmp_path: Path) -> None:
 CLAUDE = {"type": "tool_result", "tool_use_id": "toolu_01A09q90qw90lq917835lq9"}
 CHAT = {"role": "tool", "tool_call_id": "call_abc123DEF456ghi789JKL012"}
 OUTPUT = {"type": "function_call_output", "call_id": "call_abc123DEF456ghi789JKL012"}
+VERCEL = {"type": "tool-result", "toolCallId": "call_abc123DEF456ghi789JKL012", "toolName": "x"}
 
 
 @pytest.mark.parametrize(
@@ -369,13 +370,87 @@ def test_a_result_as_the_message_to_a_model_has_it(
     whole MCP answer. The id of the call is never one that the tool returned."""
     block = TEXT | ({"type": "input_text"} if message is OUTPUT else {"index": 0})
     whole = orjson.dumps({"content": [TEXT], "isError": False}).decode()
-    full: tuple[object, ...] = (TEXT["text"], whole, [block], ROWS)
+    alone = orjson.dumps({"result": ROWS}).decode()
+    full: tuple[object, ...] = (TEXT["text"], whole, alone, [block], ROWS)
     for held in full:
         assert answer(tmp_path, result=message | {key: held}) == FOUND
     assert answer(tmp_path, result=message | {key: "[]"}) == ResponseMeta(item_count=0)
     empty: tuple[object, ...] = ("Found 2 charges", None, [block | {"text": "Found 2"}], [])
     for held in empty:
         assert answer(tmp_path, result=message | {key: held}) == ResponseMeta()
+
+
+@pytest.mark.parametrize("key", ["output", "result"])
+def test_the_part_of_a_message_in_the_sdk_of_vercel(key: str, tmp_path: Path) -> None:
+    """The result as the tool returned it, so a list there is one of records. The id of the call
+    and its arguments are none that the tool returned."""
+    said = VERCEL | {"input": {"charge": charge(3)}}
+    for held in (ROWS, TEXT["text"], {"content": [TEXT], "isError": False}):
+        assert answer(tmp_path, result=said | {key: held}) == FOUND
+    assert answer(tmp_path, result=said | {key: []}) == ResponseMeta(item_count=0)
+    for nothing in ("Found 2 charges", None):
+        assert answer(tmp_path, result=said | {key: nothing}) == ResponseMeta()
+    chat = [{"type": "text", "text": "hello", "id": charge(1)}]
+    assert answer(tmp_path, result=said | {key: chat}).ids == (charge(1),)
+    for flag in (False, True):  # of an older version
+        for part in (ROWS, CHAT | {"content": "x"}):
+            assert answer(tmp_path, result=said | {key: part, "isError": flag}).error == flag
+
+
+def test_a_message_can_say_of_what_kind_the_result_is(tmp_path: Path) -> None:
+    """As it does in the messages of Vercel's SDK. A log can have this part of one alone."""
+    for kind, value in (("json", ROWS), ("text", TEXT["text"]), ("content", [TEXT])):
+        said = {"type": kind, "value": value}
+        assert answer(tmp_path, result=VERCEL | {"output": said}) == FOUND
+        assert answer(tmp_path, result=said) == FOUND
+        assert answer(tmp_path, result=said | {"providerOptions": None}) == FOUND
+        failed = answer(tmp_path, result=VERCEL | {"output": said | {"type": f"error-{kind}"}})
+        assert failed == ResponseMeta(error=kind != "content", ids=failed.ids)
+    record = {"type": "json", "value": ROWS, "id": charge(3)}  # its own, so it is no such part
+    assert charge(3) in answer(tmp_path, result=record).ids
+
+
+def test_the_blocks_of_a_message_can_have_no_type(tmp_path: Path) -> None:
+    """As Amazon Bedrock has them, with JSON as it is or as a text."""
+    for block in ({"json": {"data": ROWS}}, {"text": TEXT["text"]}):
+        said = {"toolUseId": "tooluse_kZJMlvQmRJ6eAyJE5GIl7Q", "content": [block]}
+        for whole in (said, said | {"status": "success"}, {"toolResult": said}):
+            assert answer(tmp_path, result=whole) == FOUND
+        assert answer(tmp_path, result={"toolResult": said | {"status": "error"}}).error
+        assert charge(3) in answer(tmp_path, result={"toolResult": said, "id": charge(3)}).ids
+    page = {"content": [{"text": TEXT["text"]}]}  # no message, so it is a text among others
+    assert answer(tmp_path, result=page) == ResponseMeta()
+
+
+@pytest.mark.parametrize("key", ["functionResponse", "function_response"])
+def test_the_part_of_a_message_to_gemini(key: str, tmp_path: Path) -> None:
+    """The result is under a name in its ``response``, and what went wrong under ``error``. The
+    other parts can be there as well, empty."""
+    for held in (ROWS, TEXT["text"], {"content": [TEXT], "isError": False}):
+        for name in ("result", "output"):
+            said = {"id": VERCEL["toolCallId"], "name": "x", "response": {name: held}}
+            assert answer(tmp_path, result={key: said}) == FOUND
+            assert answer(tmp_path, result={key: said, "text": None}) == FOUND
+    for name in ("x", "error"):
+        said = {"name": "x", "response": {name: "no such charge", "at": charge(3)}}
+        assert answer(tmp_path, result={key: said}).error == (name == "error")
+    nothing: tuple[object, ...] = ({"id": VERCEL["toolCallId"], "name": "x"}, "x", [], {})
+    for part in nothing:
+        assert answer(tmp_path, result={key: part}).ids == ()
+    said = {"name": "x", "response": {"result": ROWS, "error": None}}
+    assert answer(tmp_path, result={key: said}) == FOUND
+    assert charge(3) in answer(tmp_path, result={key: said, "id": charge(3)}).ids
+
+
+@pytest.mark.parametrize("key", ["output", "result"])
+def test_an_object_with_nothing_in_it_but_the_result(key: str, tmp_path: Path) -> None:
+    """As LangSmith keeps what a tool returned, and as the Python library of MCP writes a list."""
+    for held in (ROWS, TEXT["text"], {"data": ROWS}, CHAT | {"content": TEXT["text"]}):
+        assert answer(tmp_path, result={key: held}) == FOUND
+        assert answer(tmp_path, result={"error": None, key: held}) == FOUND
+    assert answer(tmp_path, result={key: charge(3)}) == ResponseMeta(ids=(charge(3),))
+    log = read(tmp_path, call(result={key: ROWS, "page": 1}))
+    assert (log.with_ids, log.uncounted) == (1, Lines(1, [1]))
 
 
 def test_a_message_without_a_result_is_read_as_it_stands(tmp_path: Path) -> None:
@@ -389,10 +464,12 @@ def test_a_message_can_say_in_a_word_that_the_tool_failed(tmp_path: Path) -> Non
     about the tool."""
     for message, bad, good in ((CLAUDE, "failed", "completed"), (CHAT, "error", "success")):
         for status, failed in ((bad, True), (good, False)):
-            got = answer(tmp_path, result=message | {"content": [TEXT], "status": status})
-            assert (got.error, got.item_count) == (failed, None if failed else 2)
-        inner = orjson.dumps({"content": [TEXT], "isError": True}).decode()
-        assert answer(tmp_path, result=message | {"content": inner}).error
+            for held in ([TEXT], TEXT["text"]):
+                got = answer(tmp_path, result=message | {"content": held, "status": status})
+                assert (got.error, got.item_count) == (failed, None if failed else 2)
+        for inner in ({"content": [TEXT], "isError": True}, {"jsonrpc": "2.0", "error": {}}):
+            text = orjson.dumps(inner).decode()
+            assert answer(tmp_path, result=message | {"content": text}).error
     for flag in (True, False, None):
         said = CLAUDE | {"is_error": flag, "content": [TEXT], "status": "running"}
         assert answer(tmp_path, result=said).error == (flag is True)
@@ -404,6 +481,7 @@ def test_an_mcp_answer_in_the_message_that_brought_it(tmp_path: Path) -> None:
     """As a log of what an MCP server wrote has it: with the number of the request around it."""
     message = {"jsonrpc": "2.0", "id": 7}
     assert answer(tmp_path, result=message | {"result": {"content": [TEXT]}}) == FOUND
+    assert answer(tmp_path, result=message | {"result": ROWS, "error": None}) == FOUND
     failed = answer(tmp_path, result=message | {"result": {"content": [TEXT], "isError": True}})
     assert failed == ResponseMeta(error=True, ids=FOUND.ids)
     error = {"code": -32602, "message": f"no charge {charge(3)}", "data": {"id": charge(3)}}
@@ -583,6 +661,43 @@ def test_a_list_whose_records_are_not_counted(
     assert log.uncounted == (Lines(1, [2]) if uncounted else Lines())
     told = read(tmp_path, call(result=result, result_items=2), call(result=result, ok=False))
     assert told.uncounted == Lines()
+
+
+JSON_TEXT = TEXT["text"]
+
+
+@pytest.mark.parametrize(
+    ("result", "unread"),
+    [
+        ({"id": "call_abc123DEF456ghi789JKL012", "said": JSON_TEXT}, True),  # a wrapper of its own
+        ({"said": {"by": "x", "all": ["Found 2", "  " + JSON_TEXT]}}, True),
+        ({"said": orjson.dumps({"all": JSON_TEXT}).decode()}, True),
+        ({"said": '[{"name": "a"}, {"name": "b"}]'}, True),  # records without an id
+        ({"content": [{"type": "text", "text": "Found 2"}, TEXT]}, True),
+        ({"content": [TEXT, {"type": "text", "text": f'["{charge(3)}"]'}]}, True),
+        ({"content": [TEXT, TEXT, {"type": "text", "text": "[]"}]}, False),  # nothing new in them
+        ({"content": [TEXT]}, False),
+        ({"content": [{"type": "text", "text": f'{{"charges": {JSON_TEXT}}}'}]}, False),
+        ({"data": ROWS, "as_text": JSON_TEXT}, False),
+        (VERCEL | {"input": {"body": JSON_TEXT}, "output": {"ok": True}}, False),  # not returned
+        ({"file": '{"name": "a", "tags": ["b"]}', "code": "[x for x in y]"}, False),
+        (JSON_TEXT, False),
+        (ROWS, False),
+    ],
+)
+def test_json_in_a_text_where_nobody_looks(result: object, unread: bool, tmp_path: Path) -> None:
+    """Such as in a form of message that the reader does not know."""
+    log = read(tmp_path, call(), call(result=result))
+    assert log.unread == (Lines(1, [2]) if unread else Lines())
+    told = {"result_ids": [], "result_items": 2}, {"ok": False}, {"refused": True}
+    assert read(tmp_path, *(call(result=result, **x) for x in told)).unread == Lines()
+
+
+def test_ids_that_were_read_and_not_kept_are_told_once(tmp_path: Path) -> None:
+    """Three hundred records with a text for each: the last ones are more than are kept."""
+    texts = [{"type": "text", "text": f'{{"id": "{charge(i)}"}}'} for i in range(300)]
+    log = read(tmp_path, call(result={"content": texts}))
+    assert (log.more_ids, log.unread, log.counted) == (Lines(1, [1]), Lines(), 1)
 
 
 def test_session_names_that_agents_share(tmp_path: Path) -> None:

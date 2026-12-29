@@ -71,6 +71,14 @@ _FAILED: Final = ("isError", "is_error")
 _RECORDS: Final = ("structuredContent", "structured_content")  # what it has for a program
 _TEXTS: Final = ("text", "input_text")  # its blocks that hold a text; the second is OpenAI's
 _NO_TEXT: Final = ("image", "audio", "resource", "resource_link")  # its other blocks
+#: What names the call in a message to a model that has the result under ``content``: Anthropic's,
+#: the older one of OpenAI and LangChain's, Amazon Bedrock's.
+_CALL: Final = frozenset({"tool_use_id", "tool_call_id", "toolUseId"})
+_VERCEL: Final = ("text", "json", "content", "error-text", "error-json")  # its kinds of result
+_GOOGLE: Final = ("functionResponse", "function_response")
+#: What can have a result under it and nothing beside it: in LangSmith, in the Python library of
+#: MCP, in a message of Amazon Bedrock and in one of Google's.
+_AROUND: Final = ("output", "result", "toolResult", *_GOOGLE)
 
 
 class LogError(Exception):
@@ -134,6 +142,7 @@ class _Said(NamedTuple):
     refused: bool
     more_ids: bool  # in the result than are kept
     uncounted: bool  # a list that ``item_count`` does not know
+    unread: bool  # JSON in a text where ``_opened`` does not look
     answer: ResponseMeta
     answered: bool
     started: bool  # by another session
@@ -150,13 +159,14 @@ class Log:
     repeated: Lines = field(default_factory=Lines)
     copies: Lines = field(default_factory=Lines)  # of an earlier line, without an id: calls as well
     in_order: bool = True
-    # The next six are of the calls that ran: what a refused one returned is not used.
+    # The next seven are of the calls that ran: what a refused one returned is not used.
     answered: int = 0  # with a result, or with ids or a number in its place
     with_ids: int = 0  # whose result names an id
     failed_ids: int = 0  # so many of these failed: only the default profile takes an id from them
     counted: int = 0  # whose result has a number of records
     more_ids: Lines = field(default_factory=Lines)  # than ``MAX_IDS``, in the result
     uncounted: Lines = field(default_factory=Lines)  # a list in the result, its length not known
+    unread: Lines = field(default_factory=Lines)  # JSON in a text of the result, not looked at
     started: int = 0  # sessions that another one started
     shared: int = 0  # session names that more than one agent uses: a session for each
     agents: list[Named] = field(default_factory=list)
@@ -250,6 +260,8 @@ def read_log(path: Path, now_ms: int) -> Log:
                     log.more_ids.add(number)
                 if said.uncounted:
                     log.uncounted.add(number)
+                if said.unread:
+                    log.unread.add(number)
     except OSError as e:
         raise LogError(f"the log cannot be read: {e.strerror}") from None
     if not log.lines:
@@ -368,25 +380,30 @@ def _is_altered(args: object) -> bool:
     return False
 
 
-def _answer(doc: Mapping[str, Any]) -> tuple[bool, bool, ResponseMeta]:
+def _answer(doc: Mapping[str, Any]) -> tuple[bool, bool, bool, ResponseMeta]:
     """What the engine is told of a result: the ids it names and how many records it lists. Before
-    it: does the result name more ids than are kept, and does it hold a list that is not counted?"""
-    result, says_so = _opened(doc.get("result"))
+    it: does the result name more ids than are kept, does it hold a list that is not counted, and
+    is there more in a text that was not looked at?"""
+    result, whole, says_so = _opened(doc.get("result"))
     failed = says_so or _value(doc, "ok", bool) is False
     count = _value(doc, "result_items", int)
     if count is not None and count < 0:
         raise _Unusable("`result_items` has the wrong kind of value")
     if count is None:
         count = item_count(result)
+    uncounted = count is None and not failed and _lists(result)
+    unread = False
     ids = _value(doc, "result_ids", list)
     if ids is None:
         ids = id_values(result, MAX_IDS + 1)
+        if not failed and len(ids) <= MAX_IDS:
+            unread = _overlooked(whole, ids, count is not None or uncounted)
     elif all(isinstance(v, str | int) and not isinstance(v, bool) for v in ids):
         ids = tuple(dict.fromkeys(map(str, ids)))
     else:
         raise _Unusable("`result_ids` has the wrong kind of value")
     answer = ResponseMeta(item_count=None if failed else count, error=failed, ids=ids[:MAX_IDS])
-    return len(ids) > MAX_IDS, count is None and not failed and _lists(result), answer
+    return len(ids) > MAX_IDS, uncounted, unread, answer
 
 
 def _lists(result: object) -> bool:
@@ -404,45 +421,96 @@ def _lists(result: object) -> bool:
     return False
 
 
-def _opened(result: object) -> tuple[object, bool]:
-    """The document in a result, and whether the result says that the tool failed.
+def _overlooked(doc: object, ids: Collection[str], counted: bool) -> bool:
+    """Is there JSON in a text of the document, with an id that was not found, or with records where
+    none were noticed? Then it is in a form of message that is not known here."""
+    inside = [doc]
+    while inside:
+        v = inside.pop()
+        if isinstance(v, dict):
+            inside += v.values()
+        elif isinstance(v, list):
+            inside += v
+        elif isinstance(v, str) and v.lstrip()[:1] in ("[", "{"):
+            held = parsed(v)
+            if (_lists(held) and not counted) or not set(id_values(held)) <= set(ids):
+                return True
+            inside.append(held)
+    return False
+
+
+def _opened(result: object) -> tuple[object, object, bool]:
+    """The document in a result, the answer that it is in, and whether the result says that the tool
+    failed.
 
     The document is what the tool returned. A log can have it as JSON or as a text that is JSON; in
     an MCP answer, in the blocks of one, or in its only block; and the answer in the message that
-    brought it, from a server or to a model. Each of these is opened once, as in the proxy: a page
-    that a tool returns can hold an answer of another."""
-    doc, failed, sure = parsed(result), False, False
-    if isinstance(doc, dict) and "jsonrpc" in doc:  # from a server
-        failed = "error" in doc
-        doc = doc.get("result")
-    if isinstance(doc, dict) and (key := _held_under(doc)):  # to a model
-        failed = _says_failed(doc) or doc.get("status") in ("failed", "error")
-        held = doc[key]
-        doc, sure = parsed(held) if held else None, isinstance(held, list)
+    brought it, from a server or to a model. An answer of MCP is opened once, as in the proxy: a
+    page that a tool returns can hold an answer of another."""
+    doc, failed = _unwrapped(parsed(result))
+    sure = False
+    if isinstance(doc, dict) and (key := _held_under(doc)):  # a message to a model
+        failed = failed or _says_failed(doc) or doc.get("status") in ("failed", "error")
+        held = doc[key] or None
+        if sure := isinstance(held, list):
+            doc = [_typed(b) for b in held]
+        else:
+            doc, says_so = _unwrapped(parsed(held))
+            failed = failed or says_so
     said: dict[str, Any] = doc if isinstance(doc, dict) else {}
     failed = failed or _says_failed(said)
     records = next((said[k] for k in _RECORDS if k in said), None)
     sure = sure or any(k in said for k in _FAILED)
     blocks = said.get("content", [said]) if said else doc
     if not isinstance(blocks, list):
-        return doc, failed
+        return doc, doc, failed
     texts = [b for b in blocks if _has_text(b)]
     if records is None and not (texts and (sure or all(map(_is_block, texts)))):
-        return doc, failed
+        return doc, doc, failed
     found = document([b.get("text") for b in texts], records)
     if found is None and not sure and "content" in said:  # or is it a record, with texts in it?
         found = said | {"content": [b for b in blocks if not _has_text(b)]}
-    return found, failed
+    return found, doc, failed
+
+
+def _unwrapped(doc: object) -> tuple[object, bool]:
+    """A document without what a program put around it, and whether that says that the tool failed.
+    There can be more in the message of a server (JSON-RPC) and in the part of one in Vercel's AI
+    SDK, but nothing that the tool returned."""
+    failed = False
+    while isinstance(doc, dict):
+        full, kind = {k: v for k, v in doc.items() if v is not None}, doc.get("type")
+        if "jsonrpc" in doc:
+            failed, held = failed or "error" in full, doc.get("result")
+        elif kind == "tool-result" and doc.keys() & {"output", "result"}:  # the older one last
+            failed, held = failed or _says_failed(doc), doc.get("output", doc.get("result"))
+        elif full.keys() == {"type", "value"} and kind in _VERCEL:
+            failed, held = failed or kind.startswith("error-"), doc["value"]
+        elif len(full) == 1 and (key := next(iter(full))) in _AROUND:
+            held = full[key]
+            if key in _GOOGLE and isinstance(held, dict):
+                held = held.get("response")
+                failed = failed or (isinstance(held, dict) and held.get("error") is not None)
+        else:
+            break
+        inside = parsed(held)
+        doc = held if inside is None else inside
+    return doc, failed
+
+
+def _typed(block: object) -> object:
+    """Amazon Bedrock gives a block no type, and one can hold JSON as it is."""
+    if isinstance(block, dict) and block.keys() in ({"text"}, {"json"}):
+        return {"type": "text", "text": next(iter(block.values()))}
+    return block
 
 
 def _held_under(doc: Mapping[str, Any]) -> str | None:
-    """The key that holds the result in a message to a model, ``None`` if it is no such message.
-    Anthropic's names the call in ``tool_use_id``, LangChain's and the older one of OpenAI in
-    ``tool_call_id``."""
+    """The key that holds the result in a message to a model, ``None`` if it is no such message."""
     key = "content"
     if doc.get("type") == "function_call_output":  # OpenAI's newer one
         key = "output"
-    elif doc.get("type") != "tool_result" and not doc.keys() & {"tool_use_id", "tool_call_id"}:
+    elif doc.get("type") != "tool_result" and not doc.keys() & _CALL:
         return None
     return key if key in doc else None
 

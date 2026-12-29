@@ -7,6 +7,7 @@ from collections.abc import Collection, Iterable, Iterator
 from pathlib import Path
 from typing import Any, Final, get_args
 
+import orjson
 import pytest
 
 from agentfw import __version__
@@ -336,6 +337,25 @@ def test_a_list_whose_length_nobody_knows(key: str, tmp_path: Path) -> None:
     text = report(tmp_path, lines)
     assert "a key that the firewall does not know" not in text
     assert "returned more records than usual" in late(text)
+
+
+def test_results_in_a_form_that_the_firewall_does_not_know(tmp_path: Path) -> None:
+    """The charges are in a text, next to an id of the call."""
+    lines: list[Any] = []
+    for x in complete():
+        ids, _ = x.pop("result_ids", None), x.pop("result_items", None)
+        said = {"id": f"call_{len(lines):012d}", "said": orjson.dumps(ids).decode()}
+        lines.append(x if ids is None else x | {"result": said})
+    text = report(tmp_path, lines)
+    words = (
+        "- Results with JSON in a text where the firewall does not look: 320 (lines 1, 3, 5 and "
+        "317 more). An id there counts as not looked up, and records there were not counted. "
+        "`agentfw replay --help` says how to write a result."
+    )
+    assert words in section(text, LIMITS).splitlines()
+    for x in lines:
+        x.pop("result", None)
+    assert "where the firewall does not look" not in report(tmp_path, lines)
 
 
 def test_a_session_name_that_two_agents_share(tmp_path: Path) -> None:
