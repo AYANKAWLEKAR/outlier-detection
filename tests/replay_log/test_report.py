@@ -15,6 +15,7 @@ from agentfw.replay_log.report import SAYS
 from tests.replay_log.logs import (
     DAY,
     FLAGGED,
+    LIST,
     MINUTE,
     REFUND,
     T0,
@@ -82,8 +83,8 @@ The rules below are those at the end of the log. Their numbers count what was le
 
 Rules of `support-bot`:
 
-- The `charge` of `mcp__pay__create_refund` was looked up earlier in the session in 100 % of 290 \
-cases.
+- The `charge` of `mcp__pay__create_refund` was looked up earlier in the session 100 % of the time \
+(290 cases).
 - `mcp__pay__create_refund` comes after `mcp__pay__list_charges`, at most 4 calls later, in 100 % \
 of 300 calls.
 
@@ -540,21 +541,80 @@ def test_at_most_five_rules_and_none_where_there_is_none(tmp_path: Path) -> None
         for n, tool in enumerate(steps)
     ]
     text = section(report(tmp_path, lines), LEARNED)
-    assert text.count("comes after") == 5 and text.endswith("- and 13 more")
+    assert text.count("comes after") == 5 and text.endswith("- and 16 more")
     assert "`desk.step_b` comes after `desk.step_a`, at most 4 calls later, in 100 % of" in text
     lines = [call(ts=T0 + i * DAY // 9, session=i, tool=steps[i % 7]) for i in range(600)]
     assert "\n\nNo rule holds at the end of the log. " in section(report(tmp_path, lines), LEARNED)
 
 
-def test_how_many_calls_a_rule_takes(tmp_path: Path) -> None:
-    none, look_up, both = (section(report(tmp_path, refunds(n)), LEARNED) for n in (29, 30, 50))
-    assert none.endswith(
-        "No rule holds at the end of the log. That takes at least 50 calls of a tool that nearly "
-        "always come after the same other tool, or at least 20 cases of an id that was mostly "
-        "looked up before."
-    )
-    assert "in 100 % of 20 cases." in look_up and "comes after" not in look_up
-    assert "in 100 % of 50 calls." in both
+def rules(text: str) -> list[str]:
+    return [x for x in section(text, LEARNED).splitlines() if x.startswith("- ")]
+
+
+FEW: Final = (
+    "No rule holds at the end of the log. That takes at least 50 calls of a tool that nearly "
+    "always come after the same other tool,{sessions} or at least 20 calls with an id that was "
+    "mostly looked up before."
+)
+SESSIONS: Final = " at least 20 sessions that nearly all called the same other tool first,"
+LOOKED_UP: Final = f"- The `charge` of `{REFUND}` was looked up earlier in the session"
+AFTER: Final = f"- `{REFUND}` comes after `{LIST}`, at most 4 calls later, in"
+FIRST: Final = f"- A session's first call of `{REFUND}` comes after one of `{LIST}` in"
+
+
+@pytest.mark.parametrize(
+    ("sessions", "profile", "said"),
+    [
+        (19, "hold-fixed", []),
+        (20, "hold-fixed", [f"{FIRST} 100 % of 20 sessions."]),
+        (30, "hold-fixed", [f"{LOOKED_UP} 100 % of the time (20 cases).",
+                            f"{FIRST} 100 % of 30 sessions."]),
+        (50, "hold-fixed", [f"{LOOKED_UP} 100 % of the time (40 cases).",
+                            f"{AFTER} 100 % of 50 calls."]),
+        (29, "default", []),
+        (30, "default", [f"{LOOKED_UP} 100 % of the time (20 cases)."]),
+        (50, "default", [f"{LOOKED_UP} 100 % of the time (40 cases).",
+                         f"{AFTER} 100 % of 50 calls."]),
+    ],
+)  # fmt: skip
+def test_how_much_a_rule_takes(
+    sessions: int, profile: str, said: list[str], tmp_path: Path
+) -> None:
+    """The first ten refunds show only that a charge is an id."""
+    text = report(tmp_path, refunds(sessions), "--profile", profile)
+    assert rules(text) == said
+    none = FEW.format(sessions="" if profile == "default" else SESSIONS)
+    assert section(text, LEARNED).endswith(none) == (not said)
+
+
+@pytest.mark.parametrize(
+    ("sessions", "times", "said"),
+    [
+        (5, 5, None),  # of the calls with something that is known to be an id there are 15
+        (6, 5, "80 % of the time (4 cases)"),
+        (12, 5, "90 % of the time (10 cases)"),
+        (21, 5, "95 % of the time (19 cases)"),
+        (22, 5, "100 % of the time (20 cases)"),
+        (2, 20, "50 % of the time (1 case)"),
+    ],
+)
+def test_a_rule_with_few_cases_counts_one_more_that_broke_it(
+    sessions: int, times: int, said: str | None, tmp_path: Path
+) -> None:
+    """Each session lists a charge and refunds it in so many parts. That is one case, and the calls
+    are enough for a rule long before the cases are."""
+    lines = [
+        call(ts=T0 + i * 180 * MINUTE + n * 20 * MINUTE, session=i)
+        | (
+            {"tool": REFUND, "args": {"charge": charge(i), "amount": 40 + (i + n) % 9}}
+            if n
+            else {"result_ids": [charge(i)]}
+        )
+        for i in range(sessions)
+        for n in range(times + 1)
+    ]
+    found = [x for x in rules(report(tmp_path, lines)) if x.startswith(LOOKED_UP)]
+    assert found == ([f"{LOOKED_UP} {said}."] if said else [])
 
 
 def test_a_share_is_never_rounded_up(tmp_path: Path) -> None:
@@ -562,12 +622,16 @@ def test_a_share_is_never_rounded_up(tmp_path: Path) -> None:
     lines = list(refunds(300))
     lines[301]["args"]["charge"] = charge(9000)
     text = section(report(tmp_path, lines, "--profile", "default"), LEARNED)
-    assert "`mcp__pay__create_refund` was looked up earlier in the session in 99 % of 290" in text
+    assert f"{LOOKED_UP} 99 % of the time (290 cases)." in text.splitlines()
 
 
 @pytest.mark.parametrize(
     ("profile", "words"),
-    [("default", "87 % of 470"), ("hold-fixed", "88 % of 463"), ("strict", "99 % of 412")],
+    [
+        ("default", "87 % of the time (470 cases)"),
+        ("hold-fixed", "88 % of the time (463 cases)"),
+        ("strict", "99 % of the time (412 cases)"),
+    ],
 )
 def test_a_look_up_is_listed_where_a_call_without_it_is_flagged(
     profile: str, words: str, tmp_path: Path
@@ -578,8 +642,7 @@ def test_a_look_up_is_listed_where_a_call_without_it_is_flagged(
     for i, x in enumerate(lines[15::16]):
         x["args"]["charge"] = charge(9000 + i)
     text = report(tmp_path, lines, "--profile", profile)
-    rule = f"`{REFUND}` was looked up earlier in the session in {words} cases."
-    assert f"- The `charge` of {rule}" in section(text, LEARNED).splitlines()
+    assert f"{LOOKED_UP} {words}." in rules(text)
     assert f"`{REFUND}`: {ODD['lookup'][1].replace('ref', 'charge')}" in late(text)
     assert "no look-up rule" not in text
 
@@ -587,9 +650,14 @@ def test_a_look_up_is_listed_where_a_call_without_it_is_flagged(
 def test_the_rule_that_something_is_looked_up(tmp_path: Path) -> None:
     """It holds for all arguments together, and comes after the others."""
     text = report(tmp_path, bare_mail(), "--profile", "strict", tools=KINDS)
-    rule = f"`{SEND}` named something that was looked up earlier in the session in 100 % of 6"
-    items = [x for x in section(text, LEARNED).splitlines() if x.startswith("- ")]
+    rule = (
+        f"`{SEND}` named something that was looked up earlier in the session 100 % of the time (6"
+    )
+    items = rules(text)
     assert items[-1].startswith(f"- {rule}") and len(items) == 3
+
+
+NOT_APPROVED: Final = "no call of `desk.approve` ran before it in the session; one usually does"
 
 
 def payments(unasked: Collection[int], long_after: Collection[int] = ()) -> list[dict[str, Any]]:
@@ -642,8 +710,7 @@ def test_a_step_that_the_first_call_of_a_session_is_held_to_less(
         n = len(lines) + len(calls) - 500
         said = f"{blocked} of {n} calls blocked, {asked} sent to a person."
         assert text.startswith(f"After the first 500 calls of an agent: {said}")
-        why = "`desk.approve` was not one of the last 4 calls that ran before it in the session"
-        assert (why in text.split("Among the first")[0]) == (blocked + asked > 0)
+        assert (NOT_APPROVED in text.split("Among the first")[0]) == (blocked + asked > 0)
 
 
 def test_a_first_call_that_gets_the_same_answer_is_not_told_apart(tmp_path: Path) -> None:
@@ -656,8 +723,56 @@ def test_a_first_call_that_gets_the_same_answer_is_not_told_apart(tmp_path: Path
     pay = {"tool": "desk.pay", "args": {"amount": 44}}
     said = [late(report(tmp_path, [*lines, *odd(*[pay] * n)], tools=None)) for n in range(3)]
     assert [x.split(" to a person")[0].split(": ")[1] for x in said] == [
-        f"0 of {638 + n} calls blocked, {15 + n} sent" for n in range(3)
+        f"0 of {638 + n} calls blocked, {11 + n} sent" for n in range(3)
     ]
+
+
+def test_a_first_call_that_is_held_to_more_than_the_later_ones(tmp_path: Path) -> None:
+    """Forty sessions of a hundred end with a payment that comes too long after the last approval,
+    so of the later payments 92 % had one: a person is asked about the next that has none. But only
+    two sessions began without an approval, so a first payment without one is blocked."""
+    lines = payments(range(2), long_after=range(0, 80, 2))
+    text = report(tmp_path, lines, tools=None)
+    rule = "- `desk.pay` comes after `desk.approve`, at most 4 calls later, in 9"
+    (found,) = [x for x in rules(text) if x.startswith(rule)]
+    assert found.endswith(" calls, and before the first one of a session in 98 %.")
+    assert NOT_APPROVED not in late(text)
+    pay = {"tool": "desk.pay", "args": {"amount": 44}}
+    for calls, said in (([pay], "1 blocked, 0"), ([pay, pay], "1 blocked, 1")):
+        text = late(report(tmp_path, [*lines, *odd(*calls)], tools=None))
+        assert f"`desk.pay`: {NOT_APPROVED}. {said} sent to a person" in text
+
+
+def opened(begins: Iterable[str], replies: int = 1) -> list[dict[str, Any]]:
+    """A session for each, that begins in this way and looks at five things. One in so many
+    ``replies``."""
+    return [
+        call(ts=T0 + i * 180 * MINUTE + n, session=i, tool=f"desk.{tool}")
+        for i, begin in enumerate(begins)
+        for n, tool in enumerate(
+            (begin, *(f"look{(i + k) % 8}" for k in range(5)), *["reply"] * (i % replies == 0))
+        )
+    ]
+
+
+def test_a_step_that_only_the_first_call_of_a_session_is_held_to(tmp_path: Path) -> None:
+    """A case is opened, looked at five times and then answered. So the opening is never among the
+    four calls before an answer, but every session has one, and one without it is stopped."""
+    lines = opened(["open"] * 120)
+    text = report(tmp_path, lines, tools=None)
+    first = (
+        "- A session's first call of `desk.reply` comes after one of `desk.open` in 100 % of 120"
+    )
+    assert f"{first} sessions." in rules(text)
+    assert "`desk.reply` comes after `desk.open`" not in text
+    text = late(report(tmp_path, [*lines, *odd({"tool": "desk.reply"})], tools=None))
+    said = (
+        "`desk.reply`: no call of `desk.open` ran before it in the session; one usually does. 1 b"
+    )
+    assert said in text
+    looks = [{"tool": f"desk.look{k}"} for k in range(6)]
+    run = odd({"tool": "desk.open"}, *looks, {"tool": "desk.reply"})
+    assert "`desk.reply`" not in late(report(tmp_path, [*lines, *run], tools=None))
 
 
 def test_many_agents(tmp_path: Path) -> None:
@@ -731,6 +846,10 @@ ODD: Final[dict[str, tuple[list[dict[str, Any]], str]]] = {
         odd(look(1), send(ref="REF 17")),
         "the value of `ref` is usually looked up earlier in the session; this one is in a form "
         "that the firewall does not know as an id, so it cannot tell",
+    ),
+    "never": (
+        odd({"tool": NOTE, "result": ["ref_0000000001"]}, send(1)),
+        "no call of `mcp__pay__list_charges` ran before it in the session; one usually does",
     ),
     "step": (  # it was called, five calls earlier
         odd(look(2), *[{"tool": NOTE}] * 4, send(2)),
@@ -988,15 +1107,16 @@ def test_what_would_stop_a_call_of_a_known_tool_is_not_put_down_to_a_new_one(
 
 
 def test_a_session_that_begins_in_an_unusual_way(tmp_path: Path) -> None:
-    """The engine judges a session's first call as well, and there is none that it could follow."""
-    lines = [
-        call(ts=T0 + i * 180 * MINUTE + n, session=i, tool=f"desk.{tool}")
-        for i in range(120)
-        for n, tool in enumerate(("open", *(f"look{(i + k) % 8}" for k in range(5)), "reply"))
-    ]
-    text = section(report(tmp_path, [*lines, *odd({"tool": "desk.reply"})], tools=None), FLAGGED)
-    said = "`desk.reply`: it does not usually come at this point of a session. 0 blocked, 1 sent"
-    assert said in text.split("Among the first")[0]
+    """The engine judges a session's first call as well, and there is none that it could follow.
+    Two of the twenty that replied were begun in another way, so a reply needs no opening."""
+    lines = opened(["resume" if i in (6, 12) else "open" for i in range(120)], replies=6)
+    said = (
+        "`desk.reply`: it does not usually come at this point of a session. 0 blocked, 6 sent to a "
+    )
+    new = "6 of them only because the tool was still new to the agent, in"
+    assert f"{said}person, {new} 6 sessions" in late(report(tmp_path, lines, tools=None))
+    text = late(report(tmp_path, [*lines, *odd({"tool": "desk.reply"})], tools=None))
+    assert f"{said.replace('6', '7')}person, {new} 7 sessions" in text
 
 
 @pytest.mark.parametrize("profile", ["hold-fixed", "strict", "default"])
@@ -1102,8 +1222,8 @@ def test_a_change_of_what_nobody_read(tmp_path: Path) -> None:
         "1. `support-bot`, `wiki.save`: what `page` names was not read earlier in the session; it "
         "usually is. 1 blocked, 0 sent to a person"
     ) in section(text, FLAGGED)
-    rule = "What the `page` of `wiki.save` names was read earlier in the session in 100 % of 300"
-    assert rule in section(text, LEARNED)
+    rule = "What the `page` of `wiki.save` names was read earlier in the session 100 % of the time"
+    assert f"- {rule} (300 cases)." in rules(text)
 
 
 @pytest.mark.parametrize(("tags", "said"), [(1900, "1 blocked, 0"), (2000, "0 blocked, 1")])
@@ -1178,7 +1298,7 @@ def test_a_missing_step_is_the_reason_even_where_another_thing_is_odder(
     lines = [*payments(range(2)), *odd({"tool": "desk.pay", "args": {"amount": 9e6}})]
     text = section(report(tmp_path, lines, "--profile", profile, tools=None), FLAGGED)
     late = text.split("Among the first")[0]
-    assert "`desk.pay`: `desk.approve` was not one of the last 4 calls" in late
+    assert f"`desk.pay`: {NOT_APPROVED}" in late
     assert "`amount`" not in late
 
 
@@ -1188,7 +1308,7 @@ def test_a_step_that_is_often_left_out_at_first_is_not_the_reason(tmp_path: Path
     late = odd({"tool": "desk.pay", "args": {"amount": 9e6}})
     lines = [*payments(range(0, 100, 5)), *late]
     text = section(report(tmp_path, lines, tools=None), FLAGGED).split("Among the first")[0]
-    assert f"`desk.pay`: {HIGH}" in text and "was not one of the last" not in text
+    assert f"`desk.pay`: {HIGH}" in text and "ran before it" not in text
 
 
 @pytest.mark.parametrize("profile", ["hold-fixed", "default"])
@@ -1330,6 +1450,32 @@ def test_a_new_tool_is_not_the_only_reason_if_two_others_are_enough(tmp_path: Pa
         late = odd({"tool": "desk.list", "result_items": records}, {"tool": "desk.tag"})
         text = section(report(tmp_path, [*lines, *late], tools=None), FLAGGED)
         assert text.splitlines()[0].endswith(words) and "`desk.tag`: this tool is new" in text
+
+
+@pytest.mark.parametrize("own", [True, False])
+def test_a_new_value_where_new_ones_are_usual_is_not_enough_with_a_known_tool(
+    tmp_path: Path, own: bool
+) -> None:
+    """A note for a new case, at a point where the agent never wrote one. Where each session had a
+    case of its own, the new one only backs up the unusual place, and with a tool that the agent
+    knows the two would have passed. Where all sessions had the same cases it is a reason itself."""
+    lines = []
+    for i in range(6):
+        at = T0 + i * 120 * MINUTE
+        lines.append(call(ts=at, session=i, tool="desk.open"))
+        for n in range(8):
+            case = {"case": f"CASE-{100 + i if own and n == 0 else n}"}
+            at += 7 * MINUTE
+            lines.append(call(ts=at, session=i, tool="desk.note", args=case))
+    for i in range(6, 306):
+        at = T0 + i * 120 * MINUTE
+        lines.append(call(ts=at, session=i))
+        tool = "desk.close" if i % 10 < 3 else "desk.send"
+        lines.append(call(ts=at + MINUTE, session=i, tool=tool))
+    lines += odd({}, {"tool": "desk.note", "args": {"case": "CASE-999"}})
+    text = section(report(tmp_path, lines, tools=None), FLAGGED).splitlines()[0]
+    only = ", 1 of them only because the tool was still new to the agent" if own else ""
+    assert text.endswith(f"0 of 156 calls blocked, 1 sent to a person{only}.")
 
 
 # -- the rest -------------------------------------------------------------------------------------

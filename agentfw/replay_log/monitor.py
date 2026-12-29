@@ -28,7 +28,7 @@ from agentfw.core.envelope import (
     Outcome,
     RawCall,
 )
-from agentfw.core.fusion import ask_line, fuse
+from agentfw.core.fusion import ask_line, fuse, support_line
 from agentfw.core.hints import ToolHint
 from agentfw.core.hold import top_hit
 from agentfw.core.names import record_name, shown
@@ -50,11 +50,11 @@ __all__ = [
 ]
 
 Kind = Literal[
-    "unread", "lookup", "form", "step", "target", "order", "tool", "argument", "more", "text",
-    "plain", "long", "switch", "value", "domain", "host", "id", "higher", "lower", "list", "length",
-    "records", "answer", "rate", "sum", "low",
+    "unread", "lookup", "form", "never", "step", "target", "order", "tool", "argument", "more",
+    "text", "plain", "long", "switch", "value", "domain", "host", "id", "higher", "lower", "list",
+    "length", "records", "answer", "rate", "sum", "low",
 ]  # fmt: skip
-_RULES: Final[frozenset[Kind]] = frozenset({"unread", "lookup", "form", "step", "target"})
+_RULES: Final[frozenset[Kind]] = frozenset({"unread", "lookup", "form", "never", "step", "target"})
 _ODD: Final = 0.5  # what scores less is like many calls before, and gets no reason of its own
 #: What a person is asked about. The first use of a tool and a large answer are told apart before.
 _ASKS: Final[Mapping[object, Kind]] = {
@@ -257,16 +257,18 @@ def _is_new_tool(result: DetectorResult, cfg: EngineConfig) -> bool:
     others = [d for d in result.per_detector if d.evidence.get("asks") != "tool"]
     if not sooner and len(others) == len(result.per_detector):
         return False
-    return fuse([_in_full(d) for d in others], cfg).fused < ask_line(cfg)
+    return fuse([_in_full(d, cfg) for d in others], cfg).fused < ask_line(cfg)
 
 
-def _in_full(d: DetectorScore) -> DetectorScore:
+def _in_full(d: DetectorScore, cfg: EngineConfig) -> DetectorScore:
     """A new value or argument scores less while few calls are behind it. With more of them it
-    counts by how rare a new one is."""
+    counts by how rare a new one is. Where new ones are usual it only backs up another reason,
+    however many calls there are."""
     rare = d.evidence.get("p_unseen")
     if d.score <= 0.0 or not isinstance(rare, float):
         return d
-    return dataclasses.replace(d, score=max(d.score, 1.0 - rare))
+    most = support_line(cfg) if "supports" in d.evidence else 1.0
+    return dataclasses.replace(d, score=max(d.score, min(1.0 - rare, most)))
 
 
 def _why(env: ActionEnvelope, result: DetectorResult, engine: Engine) -> Why:
@@ -295,7 +297,8 @@ def _leading(env: ActionEnvelope, result: DetectorResult, engine: Engine) -> Why
     share = order.get("r_prereq", 1.0)  # not told where it is always one that is usually kept
     kept = isinstance(share, float) and share >= cfg.prereq_rate
     if step is not None and "supports" not in order and (kept or fired == "prereq"):
-        return Why("step", tool=str(step))
+        ran = None if env.executed is None else env.executed.used
+        return Why("step" if ran is None or step in ran else "never", tool=str(step))
     if any(d.evidence.get("asks") == "tool" for d in per):
         return Why("tool")
     name = top.field or ""

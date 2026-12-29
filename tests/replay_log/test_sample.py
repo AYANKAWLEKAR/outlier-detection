@@ -11,6 +11,7 @@ from typing import Final
 import pytest
 
 from agentfw.cli import FORMAT, main
+from agentfw.core.by_session import SESSIONS_MAX, SESSIONS_MIN
 from agentfw.core.config import profile_config
 from agentfw.core.detectors.first_time import ASKED_MAX
 from agentfw.core.detectors.novelty import _FRESH_TIMES, FRESH_DAYS
@@ -44,11 +45,11 @@ def test_the_report_of_the_sample(capsys: pytest.CaptureFixture[str]) -> None:
     assert "`stripe.create_refund` comes after `stripe.retrieve_charge`, at most 4 calls" in learned
     late, early = section(text, "What it would have stopped or asked about").split("\n\nAmong ")
     assert re.search(r"1\. .* value of `charge_id` was not looked up .* 1 blocked, .* 771\.", late)
-    assert "3. `support-refunds`, `stripe.create_refund`: `stripe.retrieve_charge` was not" in late
+    assert "3. `support-refunds`, `stripe.create_refund`: no call of `stripe.retrieve_ch" in late
     assert "`mail.send_email`: the mail domain in `to[]` is not one of the usual ones. 2" in late
     asked = r"`zendesk.add_comment`: this tool is new to the agent. 0 blocked, 6 sent .* line 548\."
     assert re.search(asked + " 1 of them was learned as normal, at line 704", late)
-    assert "`stripe.create_refund`: `stripe.retrieve_charge` was not one of the last 4" in early
+    assert "`stripe.create_refund`: no call of `stripe.retrieve_charge` ran before it" in early
     assert "- `support-refunds`: the tool `slack.post_message` (line 550)" in text
     assert re.findall(r"`(docs/[^`]+)`", text) == ["docs/replay-report.md"]
 
@@ -79,14 +80,26 @@ def test_the_numbers_in_the_guide_are_those_of_the_engine() -> None:
     c, top = HOLD, HOLD.cal_fixed
     assert top is not None and c.prereq_rate == c.gate_flow_rate
     ask, soon, minutes = top - c.cal_delta, ask_early_line(c), IN_WORDS[c.vel_short_min]
+    many = f"more than {1 - ask:.0%} of the latest {SESSIONS_MAX} sessions, and at least"
+    three = IN_WORDS[c.hold_min_sessions]
     for words in (
-        f"where it comes first in at least {c.gate_flow_rate:.0%} of the cases, then a tool",
-        f"in at least {c.prereq_rate:.0%} of those calls, counted over at least {c.prereq_min_n}",
-        f"in at least {IN_WORDS[_RULE_MIN]} of them, counted over at least {c.flow_min_obs}",
-        f"in fewer than {IN_WORDS[_RULE_MIN]} of the cases is not listed",
+        f"where it comes first at least {c.gate_flow_rate:.0%} of the time, then a tool",
+        f"at least {c.prereq_rate:.0%} of those calls, counted over at least {c.prereq_min_n}, or",
+        f"in at least {top:.0%} of at least {c.flow_min_obs} sessions. Said",
+        f"at least {c.gate_flow_rate:.0%} of the sessions, counted over at least {c.prereq_min_n}",
+        f"at least {IN_WORDS[_RULE_MIN]} of the sessions, counted over at least {c.flow_min_obs}",
+        f"first less than {IN_WORDS[_RULE_MIN]} of the time is not listed",
+        f"fewer than {c.flow_min_obs} cases of a look-up, or fewer than {c.prereq_min_n} of a read",
+        f"This takes {top:.0%} of at least {c.flow_min_obs} sessions",
+        f"among the {c.k_prior_tools} calls before this tool, or nearly all",
+        f"What the first {IN_WORDS[SESSIONS_MIN]} sessions brought does not count there",
+        f"where {many} {three}, brought one",
+        f"or of the latest {SESSIONS_MAX} sessions, if it was {three} or more. What",
+        f"such a text, and of the latest {SESSIONS_MAX} sessions, if it was {three} or more",
+        f"bring one, or of the latest {SESSIONS_MAX} sessions, if it is {three} or more",
         f"is new again once {c.novelty_lru:,} others have been used after it",
         f"the first {MAX_IDS} ids are read",
-        f"holds an id that was looked up, and in at least {c.gate_flow_rate:.0%} of the calls one",
+        f"holds an id that was looked up, and at least {c.gate_flow_rate:.0%} of the time one",
         f"If these two came up fewer than {c.trans_min_ctx} times",
         f"At most {1 - ask:.0%} of the latest calls with `X` brought such a text",
         f"{c.freetext_min_len} characters or more, where no text as long",
@@ -105,13 +118,14 @@ def test_the_numbers_in_the_guide_are_those_of_the_engine() -> None:
         f"`strict` blocks from {c.gate_flow_rate:.0%} on",
         f"(`hold-fixed` blocks the first from {top:.0%} on",
         f"in its first {IN_WORDS[c.type_min_obs]} calls is not listed one by one",
-        f"is missing that comes first in at least {c.gate_flow_rate:.0%} of the cases",
+        f"is missing that comes first at least {c.gate_flow_rate:.0%} of the time",
         f"for about the first {c.hold_warm_n} calls",
+        f"After an agent's first {c.hold_warm_n} calls none of that is learned: it takes {three}",
         f"in {IN_WORDS[c.hold_min_sessions]} sessions and on {IN_WORDS[c.hold_min_days]} days",
         f"in at least {c.hold_min_share:.0%} of the agent's sessions",
         f"about one of {c.freetext_min_len} characters or more every time",
         f"more than {1 - ask:.0%} of the latest calls",
-        f"where that is done first in at least {c.gate_flow_rate:.0%} of the calls",
+        f"where that is done first at least {c.gate_flow_rate:.0%} of the time",
         f"With more than {MAX_VALUES:,} different values or {MAX_TOOLS} tools in a session",
         f"a session with more than {MAX_VALUES:,} different values or {MAX_TOOLS} tools",
         f"Once {IN_WORDS[c.type_min_obs]} calls have each brought it an id",

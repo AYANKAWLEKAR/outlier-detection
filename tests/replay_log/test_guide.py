@@ -140,7 +140,7 @@ def test_a_failed_call_is_a_step(profile: str, tmp_path: Path) -> None:
         for i in range(300)
         for n, step in enumerate(("approve", "pay"))
     ]
-    said = "`desk.approve` was not one of the last 4 calls"
+    said = "`desk.pay`: no call of `desk.approve` ran before it in the session; one usually does"
     for how, missing in ({"ok": False}, False), ({"refused": True}, profile != "default"):
         run = odd({"tool": "desk.look"}, {"tool": "desk.approve"} | how, {"tool": "desk.pay"})
         text = report(tmp_path, [*lines, *run], "--profile", profile, tools=None)
@@ -203,7 +203,7 @@ def test_how_often_something_was_looked_up_decides_what_happens(
         x["args"]["charge"] = charge(9999)
     for profile, said in (("hold-fixed", hold_fixed), ("strict", strict)):
         text = report(tmp_path, [*lines, *odd(LISTED, pay_back(9998))], "--profile", profile)
-        assert f"`charge` of `{REFUND}` was looked up earlier in the session in {share} %" in text
+        assert f"`charge` of `{REFUND}` was looked up earlier in the session {share} % of" in text
         words = "the value of `charge` was not looked up earlier in the session; it usually is"
         assert f"{words}. {said} sent to a person, in 1 session, first at line 502" in late(text)
 
@@ -223,9 +223,9 @@ def in_parts(looked_up: bool) -> list[dict[str, Any]]:
 @pytest.mark.parametrize(
     ("profile", "looked_up", "given"),
     [
-        ("default", "in 100 % of 1,990 cases", "in 90 % of 1,990 cases"),
-        ("hold-fixed", "in 100 % of 199 cases", None),
-        ("strict", "in 100 % of 199 cases", None),
+        ("default", "100 % of the time (1,990 cases)", "90 % of the time (1,990 cases)"),
+        ("hold-fixed", "100 % of the time (199 cases)", None),
+        ("strict", "100 % of the time (199 cases)", None),
     ],
 )
 def test_a_session_that_names_an_id_ten_times_is_one_case(

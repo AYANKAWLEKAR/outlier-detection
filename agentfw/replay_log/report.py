@@ -36,6 +36,7 @@ SAYS: Final[Mapping[Kind, str]] = {
     "lookup": "the value of {argument} was not looked up earlier in the session; it usually is",
     "form": "the value of {argument} is usually looked up earlier in the session; this one is in a "
     "form that the firewall does not know as an id, so it cannot tell",
+    "never": "no call of {tool} ran before it in the session; one usually does",
     "step": "{tool} was not one of the last {steps} calls{ran} before it in the session; it "
     "usually is",
     "target": "nothing it names was looked up earlier in the session; something usually is",
@@ -63,15 +64,19 @@ SAYS: Final[Mapping[Kind, str]] = {
 }
 #: The rules by what they say of a call, the most first.
 _KEEPS: Final[Mapping[str, str]] = {
-    "flow": "The {name} of {tool} was looked up earlier in the session in {share} % of {n:,} "
-    "cases.",
-    "read": "What the {name} of {tool} names was read earlier in the session in {share} % of "
-    "{n:,} cases.",
+    "flow": "The {name} of {tool} was looked up earlier in the session {share} % of the time "
+    "({cases}).",
+    "read": "What the {name} of {tool} names was read earlier in the session {share} % of the time "
+    "({cases}).",
     "prereq": "{tool} comes after {name}, at most {steps} calls later, in {share} % of {n:,} "
     "calls{first}.",
-    "sought": "{tool} named something that was looked up earlier in the session in {share} % of "
-    "{n:,} calls.",
+    "sought": "{tool} named something that was looked up earlier in the session {share} % of the "
+    "time ({cases}).",
 }
+#: The same of a step that only a session's first call of the tool is held to.
+_BEGINS: Final = (
+    "A session's first call of {tool} comes after one of {name} in {share} % of {n:,} sessions."
+)
 
 
 class _Names:
@@ -307,13 +312,17 @@ def _learned(s: Summary, names: _Names, cfg: EngineConfig) -> list[str]:
         _when_learned(cfg),
     ]
     with_rules, checks = [(name, a.rules) for name, a in ranked if a.rules], list(_KEEPS)
+    sessions = (
+        f" at least {cfg.flow_min_obs} sessions that nearly all called the same other tool first,"
+    )
     text.append(
         "The rules below are those at the end of the log. Their numbers count what was learned as "
         "normal."
         if with_rules
         else "No rule holds at the end of the log. That takes at least "
-        f"{cfg.prereq_min_n} calls of a tool that nearly always come after the same other tool, or "
-        f"at least {cfg.flow_min_obs} cases of an id that was mostly looked up before."
+        f"{cfg.prereq_min_n} calls of a tool that nearly always come after the same other tool,"
+        f"{sessions if cfg.learn_per_call else ''} or at least {cfg.flow_min_obs} calls with an id "
+        "that was mostly looked up before."
     )
     for name, rules in with_rules[:_RULES]:
         best = sorted(rules, key=lambda r: (checks.index(r.check), -r.n))
@@ -344,26 +353,29 @@ def _when_learned(cfg: EngineConfig) -> str:
 
 
 def _rule(r: LearnedRule, names: _Names, cfg: EngineConfig) -> str:
-    return _KEEPS[r.check].format(
+    begins = r.check == "prereq" and not r.score
+    return (_BEGINS if begins else _KEEPS[r.check]).format(
         tool=names.tools[r.tool_id],
         name=names.tools[r.name] if r.check == "prereq" else f"`{shown(r.name)}`",
         steps=cfg.k_prior_tools,
-        share=_percent(r.score),
+        share=_percent(r.first or 0.0 if begins else r.score),
         n=r.n,
+        cases=_count(r.n, "case"),
         first=_first_call(r, cfg),
     )
 
 
 def _first_call(r: LearnedRule, cfg: EngineConfig) -> str:
     """How often the step came before a session's first call of the tool, where such a call without
-    it gets another answer than a later one."""
+    it gets another answer than a later one: it is held to less, or to more."""
     line = cfg.cal_fixed
     if r.first is None or (
         line is not None
         and band(r.first, line, cfg.cal_delta) is band(r.score, line, cfg.cal_delta)
     ):
         return ""
-    return f", but before the first one of a session only in {_percent(r.first)} %"
+    and_, only = (", and", "") if r.first > r.score else (", but", " only")
+    return f"{and_} before the first one of a session{only} in {_percent(r.first)} %"
 
 
 def _flagged(s: Summary, names: _Names, cfg: EngineConfig) -> list[str]:
