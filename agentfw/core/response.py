@@ -8,8 +8,8 @@ engine infers write tools as "no ``response_meta.item_count`` and >= 1 id-typed 
 counting a single object as 1 would turn ``create_refund`` / ``send_email`` / ``mass_update`` into
 reads and disable id-flow on real writes.
 
-``id_values``: up to ``MAX_IDS`` distinct id-like string *values* (``patterns.is_id_like``), in
-document order.
+``id_values``: the first ``MAX_IDS`` distinct id-like string *values* (``patterns.is_id_like``), in
+document order. An id further down is not known to the session.
 """
 
 from __future__ import annotations
@@ -52,11 +52,11 @@ def _strings(doc: object) -> Iterator[str]:
             stack.extend(reversed(v))
 
 
-def id_values(doc: object) -> tuple[str, ...]:
+def id_values(doc: object, most: int = MAX_IDS) -> tuple[str, ...]:
     seen: dict[str, None] = {}
     for s in _strings(doc):
         if s not in seen and is_id_like(s):
             seen[s] = None
-            if len(seen) == MAX_IDS:
+            if len(seen) == most:
                 break
     return tuple(seen)

@@ -16,10 +16,11 @@ from agentfw.cli import main
 from tests.replay_log.logs import DAY, LIST, MINUTE, REFUND, T0, call, charge, refunds, write
 
 #: One for every place, each found by its first word: a value, an argument's name, a result, an id
-#: and so on. All of them hold a word that must not come out.
+#: and so on. All of them hold a word that must not come out. The key mixes letters and digits, as
+#: keys do: a name that is words and a number (``customfield_10010``) is shown without the number.
 WORD: Final = "zebra"
 MAIL: Final = f"{WORD}.jones@example.com"
-KEY: Final = f"sk_live_{WORD}4242424242"
+KEY: Final = f"sk_live_4{WORD}2eC39Hq"
 
 
 def output(folder: Path, lines: Iterable[object], capfd: Any, *flags: str) -> str:

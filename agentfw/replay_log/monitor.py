@@ -9,6 +9,7 @@ line numbers, tools, and argument names as ``core.names`` shows them, never a va
 from __future__ import annotations
 
 import dataclasses
+import math
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -17,7 +18,7 @@ from typing import Final, Literal, NamedTuple
 from agentfw.core.config import EngineConfig
 from agentfw.core.detectors.first_time import argument_names
 from agentfw.core.detectors.magnitude import RESP_FIELD
-from agentfw.core.detectors.sequence import OrderCheck
+from agentfw.core.detectors.sequence import LearnedRule
 from agentfw.core.engine import Engine
 from agentfw.core.envelope import (
     ActionEnvelope,
@@ -30,8 +31,9 @@ from agentfw.core.envelope import (
 from agentfw.core.fusion import ask_line, fuse
 from agentfw.core.hints import ToolHint
 from agentfw.core.hold import top_hit
-from agentfw.core.names import shown
+from agentfw.core.names import record_name, shown
 from agentfw.core.normalize import SessionTracker, normalize
+from agentfw.core.patterns import try_number
 from agentfw.core.trajectory.rule_block import broken_rule
 from agentfw.replay_log.read import DAY_MS, Lines, Log, LogCall, LogError, Named
 
@@ -48,14 +50,22 @@ __all__ = [
 ]
 
 Kind = Literal[
-    "unread", "lookup", "step", "target", "order", "tool", "argument", "text", "value", "domain",
-    "host", "id", "higher", "lower", "list", "length", "records", "rate", "sum",
+    "unread", "lookup", "form", "step", "target", "order", "tool", "argument", "more", "text",
+    "plain", "long", "switch", "value", "domain", "host", "id", "higher", "lower", "list", "length",
+    "records", "answer", "rate", "sum", "low",
 ]  # fmt: skip
-_RULES: Final[frozenset[Kind]] = frozenset({"unread", "lookup", "step", "target"})
+_RULES: Final[frozenset[Kind]] = frozenset({"unread", "lookup", "form", "step", "target"})
+_ODD: Final = 0.5  # what scores less is like many calls before, and gets no reason of its own
+#: What a person is asked about. The first use of a tool and a large answer are told apart before.
 _ASKS: Final[Mapping[object, Kind]] = {
     "argument": "argument",
+    "more": "more",
     "text": "text",
+    "plain": "plain",
+    "long": "long",
+    "switch": "switch",
     "lookup": "target",
+    "records": "records",
 }
 #: What a field that was derived from an argument says of it.
 _DERIVED: Final[Mapping[str, Kind]] = {
@@ -103,22 +113,25 @@ class Group:
 
 
 class New(NamedTuple):
-    """A tool, or an argument of a tool it knew, that an agent first used after its first calls."""
+    """A tool, or an argument of a tool it knew, that an agent first used after its first calls. An
+    argument that never held anything (a list that was always empty) is new once it does."""
 
     agent: int
     tool: str
     argument: str  # as ``core.names`` shows it; empty: the tool itself
-    line: int
+    lines: Lines  # more than one: names that are shown alike
 
 
 @dataclass(slots=True)
 class Agent:
     name: Named
     calls: int = 0
+    ran: int = 0  # all but the refused ones
+    late: int = 0  # calls after its first ones
     sessions: int = 0
     days: set[int] = field(default_factory=set)
     learned_early: int = 0  # flagged calls among its first ones that moved the baselines
-    rules: list[OrderCheck] = field(default_factory=list)
+    rules: list[LearnedRule] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -133,6 +146,10 @@ class Summary:
     @property
     def calls(self) -> int:
         return sum(a.calls for a in self.agents)
+
+    @property
+    def ran(self) -> int:
+        return sum(a.ran for a in self.agents)
 
     @property
     def sessions(self) -> int:
@@ -178,12 +195,14 @@ def _judge(call: LogCall, tracker: SessionTracker, engine: Engine) -> Judged:
 
 
 def summary(log: Log, cfg: EngineConfig, hints: Mapping[str, ToolHint]) -> Summary:
-    """Replay the log. An agent's first ``hold_warm_n`` calls are told apart from the others: what
-    the engine says of them rests on little."""
+    """Replay the log. An agent's first ``hold_warm_n`` calls that ran are told apart from the
+    others: what the engine says of them rests on little."""
     engine = Engine(cfg, hints=hints)
     s = Summary([Agent(name) for name in log.agents])
     groups: dict[tuple[int, str, Why, bool], Group] = {}
-    used: dict[tuple[int, str, str], tuple[int, bool]] = {}  # the first line, and was it early
+    new: dict[tuple[int, str, str], Lines] = {}
+    seen: dict[tuple[int, str, str], bool] = {}  # by the name in full: can it not be new any more?
+    uses: Counter[tuple[int, str]] = Counter()
     for call, env, result, learned in watch(log, engine):
         s.first_ms, s.last_ms = s.first_ms or call.ts_ms, call.ts_ms
         s.tools[call.tool] += 1
@@ -191,13 +210,23 @@ def summary(log: Log, cfg: EngineConfig, hints: Mapping[str, ToolHint]) -> Summa
         a.calls += 1
         a.sessions += call.last
         a.days.add(call.ts_ms // DAY_MS)
-        early = a.calls <= cfg.hold_warm_n
-        for name in ("", *map(shown, argument_names(env))):  # the tool itself first
-            used.setdefault((call.agent, call.tool, name), (call.line, early))
+        early = a.ran < cfg.hold_warm_n
+        a.ran += not call.refused
+        a.late += not early
+        by = call.agent, call.tool
+        for name, holds in (("", True), *argument_names(env).items()):  # the tool itself first
+            what = *by, record_name(name) if name else ""
+            if what in seen and (seen[what] or not holds):
+                continue
+            seen[what] = holds or not early
+            known = (*by, "") not in new or uses[by] >= cfg.type_min_obs  # else all of it is new
+            if not early and (known or not name):
+                new.setdefault((*by, shown(name) if name else ""), Lines()).add(call.line)
+        uses[by] += not call.refused
         if result.decision is Decision.ALLOW:
             continue
         a.learned_early += early and learned
-        key = call.agent, call.tool, _why(result.per_detector, cfg), early
+        key = call.agent, call.tool, _why(env, result, engine), early
         g = groups.setdefault(key, Group(*key, call.line))
         g.blocked += result.decision is Decision.BLOCK
         g.asked += result.decision is Decision.REQUIRE_APPROVAL
@@ -210,58 +239,84 @@ def summary(log: Log, cfg: EngineConfig, hints: Mapping[str, ToolHint]) -> Summa
     s.groups = sorted(
         groups.values(), key=lambda g: (g.why.kind not in _RULES, -len(g.sessions), g.first)
     )
-    s.new = [
-        New(agent, tool, name, line)
-        for (agent, tool, name), (line, early) in used.items()
-        if not early and (not name or used[agent, tool, ""][1])  # all of a new tool is new
-    ]
+    s.new = [New(*x, lines) for x, lines in new.items()]
     return s
 
 
 def _is_new_tool(result: DetectorResult, cfg: EngineConfig) -> bool:
-    """Would a flagged call have passed if the agent had known the tool? A tool that is rarely used
-    is asked about sooner, and its first use is a reason of its own."""
-    if result.trajectory is not None and result.trajectory.asked_while_learning:
-        return True
+    """Is a person asked only because the tool is new to the agent? Such a tool is asked about
+    sooner, and its first use is a reason of its own. Not where the rest of what was found is enough
+    with a tool that the agent knows."""
+    sooner = result.trajectory is not None and result.trajectory.asked_while_learning
     others = [d for d in result.per_detector if d.evidence.get("asks") != "tool"]
-    return len(others) < len(result.per_detector) and fuse(others, cfg).fused < ask_line(cfg)
+    if not sooner and len(others) == len(result.per_detector):
+        return False
+    return fuse([_in_full(d) for d in others], cfg).fused < ask_line(cfg)
 
 
-def _why(per: Sequence[DetectorScore], cfg: EngineConfig) -> Why:
-    why = _leading(per, cfg)
+def _in_full(d: DetectorScore) -> DetectorScore:
+    """A new value or argument scores less while few calls are behind it. With more of them it
+    counts by how rare a new one is."""
+    rare = d.evidence.get("p_unseen")
+    if d.score <= 0.0 or not isinstance(rare, float):
+        return d
+    return dataclasses.replace(d, score=max(d.score, 1.0 - rare))
+
+
+def _why(env: ActionEnvelope, result: DetectorResult, engine: Engine) -> Why:
+    why = _leading(env, result, engine)
     return why._replace(argument=shown(why.argument)) if why.argument else why
 
 
-def _leading(per: Sequence[DetectorScore], cfg: EngineConfig) -> Why:
-    """A broken rule leads, whatever else scored higher; then the first use of a tool, whose place
-    in the order is then a surprise as well; then the highest score. The argument has its name from
-    the call."""
+def _leading(env: ActionEnvelope, result: DetectorResult, engine: Engine) -> Why:
+    """A broken rule that is usually kept leads, whatever else scored higher, and any other only
+    where nothing did; then the first use of a tool, whose place in the order is then a surprise as
+    well; then what the engine puts first. The argument has its name from the call. Where the line
+    is one that the engine learned, a call can be flagged that is hardly odd at all."""
+    if result.fused_score < _ODD:
+        return Why("low")
+    per, cfg = result.per_detector, engine.cfg
     order = next((d.evidence for d in per if d.detector == "sequence"), {})
-    top = top_hit(per)
-    assert top is not None  # else there is nothing to flag a call for
+    top = _top(per, cfg)
     fired = top.evidence.get("fired")
-    rule = broken_rule(per, cfg)
-    if rule == "read" or fired == "read":
+    rule = broken_rule(per, cfg, guess=True)
+    if rule == "read":
         return Why("unread", str(order["unread_path"]))
     if rule == "lookup" or fired == "flow":
-        return Why("lookup", str(order["missing_id_path"]))
-    if order.get("prereq_missing") is not None and "supports" not in order:
-        return Why("step", tool=str(order["prereq_missing"]))
+        path = str(order["missing_id_path"])
+        return Why("form" if engine.unknown_form(env, path) else "lookup", path)
+    step = order.get("prereq_missing")
+    share = order.get("r_prereq", 1.0)  # not told where it is always one that is usually kept
+    kept = isinstance(share, float) and share >= cfg.prereq_rate
+    if step is not None and "supports" not in order and (kept or fired == "prereq"):
+        return Why("step", tool=str(step))
     if any(d.evidence.get("asks") == "tool" for d in per):
         return Why("tool")
     name = top.field or ""
+    if name == RESP_FIELD and "tool" in top.evidence:  # else an argument is called so
+        return Why("answer", tool=str(top.evidence["tool"]))
     if "asks" in top.evidence:
         return Why(_ASKS[top.evidence["asks"]], name)
     if top.detector == "sequence":
         return Why("order")
     if top.detector == "velocity":
         return Why("sum", name) if name else Why("rate")
-    if name == RESP_FIELD:
-        return Why("records", tool=str(top.evidence["tool"]))
     base, _, part = name.rpartition(".")
     if part in _DERIVED:
         return Why(_DERIVED[part], base)
     number, usual = top.evidence.get("observed"), top.evidence.get("median_raw")
+    if top.evidence.get("non_finite") is True:  # a text such as "1e999": the engine names no amount
+        numbers = map(try_number, env.flat_args[name])
+        number, usual = next(x for x in numbers if x is not None and math.isinf(x)), 0.0
     if isinstance(number, float) and isinstance(usual, float):
         return Why("higher" if number > usual else "lower", name)
     return Why("value", name)
+
+
+def _top(per: Sequence[DetectorScore], cfg: EngineConfig) -> DetectorScore:
+    """The highest score, and a question only where it is more than the others make together, as in
+    ``fusion.fuse``."""
+    others = [d for d in per if "asks" not in d.evidence]
+    top, first = top_hit(per), top_hit(others)
+    assert top is not None  # a call that scores half and more has one
+    return top if first is None or fuse(others, cfg).fused < top.score else first

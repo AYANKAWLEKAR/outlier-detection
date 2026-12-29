@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -10,7 +11,8 @@ from typing import Final
 import pytest
 
 from agentfw.cli import main
-from tests.replay_log.logs import T0, TOOLS, call, charge, refunds, write
+from agentfw.core.response import LIST_KEYS, MAX_IDS
+from tests.replay_log.logs import DAY, T0, TOOLS, call, charge, refunds, write
 
 ROOT: Final = Path(__file__).parents[2]
 #: What only the other dependency groups install.
@@ -118,6 +120,19 @@ def test_the_help_explains_the_whole_format(
         *("a UUID", "them through before you pass the report on"),
     ):
         assert word in text
+    text = " ".join(text.split())
+    for words in (
+        "one run of one agent",
+        "an MCP answer whose first text is JSON",
+        f"The first {MAX_IDS} ids in it",
+        f"under {', '.join(LIST_KEYS[:-1])} or {LIST_KEYS[-1]}, or",
+        "for a text with one JSON object in each line result_ids too",
+        "the reason and the first line numbers",
+        "It never holds an argument's value, a result, a session name or the id of a call.",
+        "Some tools take data as the name of an argument",
+        "2 the command, the log or the tools file was refused, or the report could not be written",
+    ):
+        assert words in text
 
 
 def test_the_help_says_how_the_profiles_differ(capsys: pytest.CaptureFixture[str]) -> None:
@@ -126,6 +141,59 @@ def test_the_help_says_how_the_profiles_differ(capsys: pytest.CaptureFixture[str
     text = " ".join(capsys.readouterr().out.split())
     assert "keeps coming back (some at once, while an agent or a tool is new)" in text
     assert "looked up even if the call that named it was refused or failed" in text
+    assert "is also blocked where hold-fixed would ask a person or not notice it" in text
+    assert "Other plain numbers lead to no look-up rule, except with the profile strict" in text
+
+
+def command(log: Path, *flags: str) -> list[str]:
+    return [sys.executable, "-B", "-m", "agentfw.cli", "replay", str(log), *flags]
+
+
+def test_whoever_stops_reading_early_gets_no_error(tmp_path: Path) -> None:
+    """As ``agentfw replay ... | head`` does."""
+    log = write(tmp_path / "log.jsonl", refunds(300))
+    run = subprocess.Popen(  # noqa: S603
+        command(log), cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    )
+    assert run.stdout is not None and run.stderr is not None
+    run.stdout.close()
+    assert (run.stderr.read(), run.wait()) == ("", 0)
+    run.stderr.close()
+
+
+def test_the_report_is_utf_8_wherever_it_goes(tmp_path: Path) -> None:
+    """A long path is cut with a sign that a terminal in plain ASCII does not have."""
+    names = (
+        "a_long_name_for_an_argument",
+        "with_another_one_inside",
+        "and_a_third_one_in_that_one",
+    )
+    deep: object = 1
+    for name in names:
+        deep = {name: deep}
+    late = call(ts=T0 + 20 * DAY, args={"customer": "case 1", "details": deep})
+    log = write(tmp_path / "log.jsonl", [*refunds(300), late])
+    ascii_only = os.environ | {"PYTHONIOENCODING": "ascii"}
+    done = subprocess.run(  # noqa: S603
+        command(log), cwd=ROOT, env=ascii_only, capture_output=True, check=False
+    )
+    assert (done.returncode, done.stderr) == (0, b"")
+    assert main(["replay", str(log), "--out", str(tmp_path / "report.md")]) == 0
+    assert done.stdout == (tmp_path / "report.md").read_bytes() and "…".encode() in done.stdout
+
+
+def test_a_report_that_does_not_fit(tmp_path: Path) -> None:
+    """As on a full disk: the shell allows files of 512 bytes."""
+    log, out = write(tmp_path / "log.jsonl", refunds(300)), tmp_path / "report.md"
+    small = ["/bin/sh", "-c", 'ulimit -f 1; exec "$@"', "sh"]
+    for flags, stdout in (([], out), (["--out", str(out)], tmp_path / "printed")):
+        with stdout.open("w") as f:
+            done = subprocess.run(  # noqa: S603
+                [*small, *command(log, *flags)], cwd=ROOT, stdout=f, stderr=subprocess.PIPE,
+                text=True, check=False,
+            )  # fmt: skip
+        assert done.stderr == "agentfw: the report cannot be written: File too large\n"
+        assert done.returncode == 2
 
 
 def test_the_command_needs_the_base_packages_only(tmp_path: Path) -> None:

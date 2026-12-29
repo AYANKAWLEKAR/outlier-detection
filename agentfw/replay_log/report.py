@@ -14,10 +14,14 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Final
 
 from agentfw import __version__
+from agentfw.core.calibration import band
 from agentfw.core.config import EngineConfig
-from agentfw.core.detectors.sequence import OrderCheck
+from agentfw.core.detectors.first_time import ASKED_MAX
+from agentfw.core.detectors.sequence import LearnedRule
 from agentfw.core.hints import ToolHint
 from agentfw.core.names import shown
+from agentfw.core.read_index import MAX_TOOLS, MAX_VALUES
+from agentfw.core.response import MAX_IDS
 from agentfw.replay_log.monitor import Group, Kind, Summary
 from agentfw.replay_log.read import DAY_MS, Log, Named, most, split_name
 
@@ -30,31 +34,43 @@ _MONTH: Final = 30
 SAYS: Final[Mapping[Kind, str]] = {
     "unread": "what {argument} names was not read earlier in the session; it usually is",
     "lookup": "the value of {argument} was not looked up earlier in the session; it usually is",
-    "step": "{tool} was not one of the last {steps} before it in the session; it usually is",
+    "form": "the value of {argument} is usually looked up earlier in the session; this one is in a "
+    "form that the firewall does not know as an id, so it cannot tell",
+    "step": "{tool} was not one of the last {steps} calls{ran} before it in the session; it "
+    "usually is",
     "target": "nothing it names was looked up earlier in the session; something usually is",
-    "order": "it does not usually follow the calls before it",
+    "order": "it does not usually come at this point of a session",
     "tool": "this tool is new to the agent",
     "argument": "the argument {argument} is new",
-    "text": "{argument} is a text, and so far it was a number",
+    "more": "more than {most} things in its arguments are new or unusual",
+    "text": "{argument} holds a text where a number is usual",
+    "plain": "{argument} holds a text that is no id, address or link, which is rare there",
+    "long": "{argument} holds a long text for the first time",
+    "switch": "the switch {argument} is turned the other way for the first time",
     "value": "the value of {argument} is not one of the usual ones",
     "domain": "the mail domain in {argument} is not one of the usual ones",
     "host": "the web address in {argument} is not on one of the usual hosts",
     "id": "{argument} is an id of an unusual kind",
-    "higher": "{argument} is far higher than usual",
-    "lower": "{argument} is far lower than usual",
-    "list": "the list in {argument} is far longer than usual",
-    "length": "the text in {argument} is far longer than usual",
-    "records": "{tool}, the call before it, returned far more records than usual",
-    "rate": "far more calls of this tool in a short time than usual",
-    "sum": "{argument} adds up to far more in a short time than usual",
+    "higher": "{argument} is higher than usual",
+    "lower": "{argument} is lower than usual",
+    "list": "the list in {argument} is longer than usual",
+    "length": "the text in {argument} is longer than usual",
+    "records": "far more new values of {argument} in one day than were learned on the days before",
+    "answer": "{tool}, the last call{ran} before it, returned more records than usual",
+    "rate": "more calls of this tool in a short time than usual",
+    "sum": "{argument} adds up to more in a short time than usual",
+    "low": "nothing in it stands out, but the line for a flag is very low for this agent",
 }
+#: The rules by what they say of a call, the most first.
 _KEEPS: Final[Mapping[str, str]] = {
-    "prereq": "{tool} comes after {name}, at most {steps} calls later, in {share} % of {n:,} "
-    "calls.",
     "flow": "The {name} of {tool} was looked up earlier in the session in {share} % of {n:,} "
     "cases.",
     "read": "What the {name} of {tool} names was read earlier in the session in {share} % of "
     "{n:,} cases.",
+    "prereq": "{tool} comes after {name}, at most {steps} calls later, in {share} % of {n:,} "
+    "calls{first}.",
+    "sought": "{tool} named something that was looked up earlier in the session in {share} % of "
+    "{n:,} calls.",
 }
 
 
@@ -85,12 +101,13 @@ def render(
     log: Log, s: Summary, profile: str, cfg: EngineConfig, hints: Mapping[str, ToolHint]
 ) -> str:
     names = _Names(log)
-    short = s.calls < cfg.hold_warm_n
+    short = s.ran < cfg.hold_warm_n
     text = ["# What the firewall would have said"]
     if short:
+        has = f"{s.ran} in all" if s.ran == s.calls else f"{s.ran} that were not refused"
         text.append(
             f"**Still learning.** The firewall needs about {cfg.hold_warm_n} calls of an agent to "
-            f"know it. This log has {s.calls} in all, so what it would have said is not shown."
+            f"know it. This log has {has}, so what it would have said is not shown."
         )
     text += [
         f"agentfw {__version__}, profile `{profile}`: {_count(s.calls, 'call')}, "
@@ -118,7 +135,9 @@ def render(
     masked = re.search(r"`[^`\n]*\*", "\n".join(text)) is not None
     text.append(
         "Names of agents, tools and arguments are shown as the log has them where they look like "
-        "names: read them through before you pass this report on."
+        "names. Some tools take data as the name of an argument, such as the id of a record or a "
+        "user's name, and that can look like a name as well: read them through before you pass "
+        "this report on."
         + (" In a name, `*` stands for a part that can hold data." if masked else "")
     )
     return "\n\n".join(text) + "\n"
@@ -165,6 +184,27 @@ def _limits(log: Log, s: Summary, names: _Names, cfg: EngineConfig, known: int) 
             "No result holds an id in a form that the firewall knows (`agentfw replay --help`), "
             f"so {looked_up}."
         )
+    if n := log.more_ids.count:
+        out.append(
+            f"Results with more than {MAX_IDS} ids: {n:,} ({log.more_ids}). Only the first "
+            f"{MAX_IDS} of each were read, so one further down can count as not looked up."
+        )
+    if n := log.uncounted.count:
+        out.append(
+            f"Results with a list under a key that the firewall does not know: {n:,} "
+            f"({log.uncounted}). It was not checked whether they hold more records than usual. "
+            "`result_items` can say how many there are."
+        )
+    elif not log.counted and 2 * log.answered >= s.calls:
+        out.append(
+            "No result has a number of records, so it was not checked whether one holds more than "
+            "usual. `result_items` can say how many there are."
+        )
+    if n := log.shared:
+        out.append(
+            f"Session names used by more than one agent: {n:,}. Each agent has a session of its "
+            "own there, so what one of them looked up counts as not looked up for the other."
+        )
     agents = _count(len(s.agents), "agent")
     if s.sessions == s.calls:
         out.append(
@@ -173,8 +213,8 @@ def _limits(log: Log, s: Summary, names: _Names, cfg: EngineConfig, known: int) 
         )
     elif n := sum(all(r.check == "prereq" for r in a.rules) for a in s.agents):
         out.append(
-            f"No look-up rule was formed for {n} of {agents}, so a change of something that nobody "
-            "looked up can go unnoticed there."
+            f"At the end of the log no look-up rule holds for {n} of {agents}, so a change of "
+            "something that nobody looked up can go unnoticed there."
         )
     need, on = cfg.hold_min_sessions, cfg.hold_min_days
     few = sum(a.sessions < need or len(a.days) < on for a in s.agents)
@@ -191,9 +231,14 @@ def _limits(log: Log, s: Summary, names: _Names, cfg: EngineConfig, known: int) 
             "once a month looks new."
         )
     if s.sessions == len(s.agents):
+        values = (
+            " A new value can be flagged less often as well: it takes two sessions to show that "
+            "values come back."
+        )
         out.append(
-            "No agent has more than one session, so an id that came up once counts as looked up "
-            "from then on. `agent` is meant to name a kind of agent, and `session` one run of it."
+            "No agent has more than one session, so what was looked up once counts as looked up "
+            f"from then on.{values if cfg.learn_per_call else ''} `agent` is meant to name a kind "
+            "of agent, and `session` one run of it."
         )
     if s.first_ms == s.last_ms:
         out.append("Every call has the same time, so how fast calls come was not checked.")
@@ -210,9 +255,12 @@ def _unknown_kinds(n: int, of: int, cfg: EngineConfig) -> str:
         text = f"For {n} of {of} tools nothing says whether they read or write."
     text += " The firewall guesses it."
     if cfg.lenient_reads:
-        text += " It then judges a look-up as strictly as a change, so expect more flags."
-    if cfg.seq_read_index:
-        text += " It cannot check that what is changed was read before."
+        reads = "cannot check that what is changed was read before"
+        text += (
+            " It then judges a look-up as strictly as a change, "
+            f"{reads if cfg.seq_read_index else 'which can mean more flags'}, and does not notice "
+            "when far more is read in one day than before."
+        )
     return text
 
 
@@ -225,7 +273,7 @@ def _learned(s: Summary, names: _Names, cfg: EngineConfig) -> list[str]:
             f"{a.calls:,}",
             f"{a.sessions:,}",
             len(a.days),
-            "yes" if a.calls < cfg.hold_warm_n else "no",
+            "yes" if a.ran < cfg.hold_warm_n else "no",
             a.learned_early,
         )
         for name, a in ranked
@@ -234,23 +282,24 @@ def _learned(s: Summary, names: _Names, cfg: EngineConfig) -> list[str]:
     if len(rows) > _ROWS:
         text.append(f"And {_count(len(rows) - _ROWS, 'more agent')}.")
     first = cfg.hold_warm_n
+    refused = " Refused ones are not counted among them." if s.ran < s.calls else ""
     text += [
-        f"The firewall is still learning an agent for about its first {first} calls. The last "
-        f"column counts the calls among these {first} that were flagged and learned as normal all "
-        "the same.",
+        f"The firewall is still learning an agent for about its first {first} calls.{refused} The "
+        f"last column counts the calls among these {first} that were flagged and learned as normal "
+        "all the same.",
         _when_learned(cfg),
     ]
-    with_rules = [(name, a.rules) for name, a in ranked if a.rules]
+    with_rules, checks = [(name, a.rules) for name, a in ranked if a.rules], list(_KEEPS)
     text.append(
         "The rules below are those at the end of the log. Their numbers count the calls that were "
         "learned."
         if with_rules
-        else f"No rule was formed. That takes at least {cfg.prereq_min_n} calls of a tool that "
-        "nearly always come after the same other tool, or at least "
-        f"{cfg.flow_min_obs} whose ids were nearly always looked up before."
+        else "No rule holds at the end of the log. That takes at least "
+        f"{cfg.prereq_min_n} calls of a tool that nearly always come after the same other tool, or "
+        f"at least {cfg.flow_min_obs} whose ids were mostly looked up before."
     )
     for name, rules in with_rules[:_RULES]:
-        best = sorted(rules, key=lambda r: (r.check == "prereq", -r.n))  # look-ups say more
+        best = sorted(rules, key=lambda r: (checks.index(r.check), -r.n))
         items = [_rule(r, names, cfg) for r in best]
         text += [f"Rules of {name}:", _items(_first(items, _RULES))]
     if len(with_rules) > _RULES:
@@ -260,38 +309,58 @@ def _learned(s: Summary, names: _Names, cfg: EngineConfig) -> list[str]:
 
 def _when_learned(cfg: EngineConfig) -> str:
     if cfg.learn_flagged == "all":
-        return "This profile learns every call that ran as normal, flagged or not."
+        return "With this profile every call that ran is learned as normal, flagged or not."
     text = (
         f"A flagged call is learned when the same has come up in {cfg.hold_min_sessions} sessions "
-        f"on {cfg.hold_min_days} days or more. Some are learned at once, while the agent or the "
-        "tool is new."
+        f"and on {cfg.hold_min_days} days. For most reasons a day counts only once the same came "
+        f"up in at least 1 in {round(1 / cfg.hold_min_share)} of the agent's sessions so far that "
+        "day, or of the day before if it had more. Some are learned at once, while the agent or "
+        "the tool is new."
     )
     if cfg.strict_rules:
-        text += " A call that breaks a look-up rule is never learned."
+        text += (
+            f" Where a look-up or read comes first in at least {10 * cfg.gate_flow_rate:.0f} of 10 "
+            "cases, a change without it is never learned, except in a session with more than "
+            f"{MAX_VALUES:,} different values or {MAX_TOOLS} tools."
+        )
     return text
 
 
-def _rule(r: OrderCheck, names: _Names, cfg: EngineConfig) -> str:
+def _rule(r: LearnedRule, names: _Names, cfg: EngineConfig) -> str:
     return _KEEPS[r.check].format(
         tool=names.tools[r.tool_id],
         name=names.tools[r.name] if r.check == "prereq" else f"`{shown(r.name)}`",
         steps=cfg.k_prior_tools,
-        share=math.floor(100 * r.score),
+        share=_percent(r.score),
         n=r.n,
+        first=_first_call(r, cfg),
     )
+
+
+def _first_call(r: LearnedRule, cfg: EngineConfig) -> str:
+    """How often the step came before a session's first call of the tool, where such a call without
+    it gets another answer than a later one."""
+    line = cfg.cal_fixed
+    if r.first is None or (
+        line is not None
+        and band(r.first, line, cfg.cal_delta) is band(r.score, line, cfg.cal_delta)
+    ):
+        return ""
+    return f", but before the first one of a session only in {_percent(r.first)} %"
 
 
 def _flagged(s: Summary, names: _Names, cfg: EngineConfig) -> list[str]:
     """The later calls first: of an agent's first ones the engine knew little."""
-    first = cfg.hold_warm_n
-    later = sum(max(0, a.calls - first) for a in s.agents)
+    first, later = cfg.hold_warm_n, sum(a.late for a in s.agents)
     groups = sorted(s.groups, key=lambda g: g.early)
     items = [f"{i}. {_group(g, names, cfg)}" for i, g in enumerate(groups[:_ROWS], 1)]
     n = sum(not g.early for g in groups)
+    refused = ", with the refused ones" if s.ran < s.calls else ""
     text = [
         f"After the first {first} calls of an agent: {_totals(groups[:n], later)}",
         "\n".join(items[:n]),
-        f"Among the first {first} calls of an agent: {_totals(groups[n:], s.calls - later)}"
+        f"Among the first {first} calls of an agent{refused}: "
+        + _totals(groups[n:], s.calls - later)
         + (" These say little: the firewall did not know the agent yet." if groups[n:] else ""),
         "\n".join(items[n:]),
     ]
@@ -316,7 +385,9 @@ def _group(g: Group, names: _Names, cfg: EngineConfig) -> str:
     why = SAYS[g.why.kind].format(
         argument=f"`{g.why.argument}`",
         tool=names.tools.get(g.why.tool, ""),
-        steps=f"{cfg.k_prior_tools} calls" + (" that ran" if cfg.strict_rules else ""),
+        steps=cfg.k_prior_tools,
+        ran=" that ran" if cfg.forget_refused or cfg.strict_rules else "",
+        most=ASKED_MAX,
     )
     text = (
         f"{names.agents[g.agent]}, {names.tools[g.tool]}: {why}. {g.blocked:,} blocked, "
@@ -333,8 +404,8 @@ def _new(s: Summary, names: _Names, cfg: EngineConfig) -> list[str]:
     items = []
     for x in s.new:
         what = f"the argument `{x.argument}` of" if x.argument else "the tool"
-        items.append(f"{names.agents[x.agent]}: {what} {names.tools[x.tool]} (line {x.line})")
-    after = f"after an agent's {cfg.hold_warm_n}th call"
+        items.append(f"{names.agents[x.agent]}: {what} {names.tools[x.tool]} ({x.lines})")
+    after = f"after the first {cfg.hold_warm_n} calls of an agent"
     if not items:
         return [f"No tool or argument was seen for the first time {after}."]
     return [f"First seen {after}:", _items(_first(items))]
@@ -345,6 +416,11 @@ def _new(s: Summary, names: _Names, cfg: EngineConfig) -> list[str]:
 
 def _count(n: int, what: str) -> str:
     return f"{n:,} {what}{'' if n == 1 else 's'}"
+
+
+def _percent(share: float) -> int:
+    """Rounded down: 99.7 % is not all of them. (0.29 times 100 is a little less than 29.)"""
+    return math.floor(round(100 * share, 9))
 
 
 def _was(n: int) -> str:

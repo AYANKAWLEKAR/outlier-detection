@@ -11,7 +11,7 @@ import orjson
 import pytest
 
 from agentfw.core.envelope import ResponseMeta
-from agentfw.replay_log.read import Log, LogError, read_log
+from agentfw.replay_log.read import Lines, Log, LogError, read_log
 from tests.replay_log.logs import DAY, NOW, T0, call, charge, read, write
 
 
@@ -276,7 +276,11 @@ def test_ids_and_the_number_of_records_are_read_from_a_result(
 
 @pytest.mark.parametrize(
     "result",
-    ["done", charge(1), 7, None, {}, {"content": []}, {"content": [{"type": "text", "text": "x"}]}],
+    [
+        *("done", charge(1), 7, None, {}, {"content": []}),
+        {"content": [{"type": "text", "text": "x"}]},
+        "\n".join(orjson.dumps(x).decode() for x in ROWS),  # one JSON object in each line
+    ],
 )
 def test_a_result_that_names_nothing(result: object, tmp_path: Path) -> None:
     assert answer(tmp_path, result=result) == ResponseMeta()
@@ -308,13 +312,53 @@ def test_what_a_line_says_of_its_call(tmp_path: Path) -> None:
     assert ran.tool == "pay.list_charges" and ran.args == {}
 
 
-def test_how_many_calls_have_a_result_and_how_many_results_name_an_id(tmp_path: Path) -> None:
+def test_how_many_calls_have_a_result_an_id_and_a_number_of_records(tmp_path: Path) -> None:
     lines = [call(result=None), call(result=[]), call(result_ids=[]), call(result_items=0)]
     log = read(tmp_path, *lines, call(), call(ok=True))
-    assert (log.answered, log.with_ids) == (3, 0)
+    assert (log.answered, log.with_ids, log.counted) == (3, 0, 2)
     texts = [f"Found 1 charge: {charge(1)}", {"id": "ch_17"}, {"id": charge(1)}, [[charge(1)]]]
     log = read(tmp_path, *(call(result=x) for x in texts), call(result_ids=["ch_17"]))
-    assert (log.answered, log.with_ids) == (5, 3)
+    assert (log.answered, log.with_ids, log.counted) == (5, 3, 1)
+
+
+def test_results_with_more_ids_than_are_kept(tmp_path: Path) -> None:
+    """Different ones: a list that names one charge in every record holds one."""
+    ids = [charge(i) for i in range(257)]
+    lines = [call(result=ids[:256]), call(result=ids), call(result=ids[:256] * 2)]
+    log = read(tmp_path, *lines, call(result_ids=ids), call(result_ids=ids[1:]))
+    assert log.more_ids == Lines(2, [2, 4])
+    assert [len(c.answer.ids) for c in log.calls()] == [256] * 5
+
+
+@pytest.mark.parametrize(
+    ("result", "uncounted"),
+    [
+        ({"charges": ROWS}, True),
+        ({"content": [{"type": "text", "text": orjson.dumps({"charges": ROWS}).decode()}]}, True),
+        ({"ok": True, "tags": [], "charges": ROWS}, True),
+        ({"content": [], "structuredContent": {"result": ROWS}}, True),
+        ({"case": {"id": 17, "notes": ROWS}}, False),
+        ({"data": ROWS, "charges": ROWS}, False),
+        ({"totalSize": 2, "charges": ROWS}, False),
+        ({"charges": []}, False),
+        ({"tags": ["a", "b"]}, False),
+        ({"ID": 17, "charges": ROWS}, False),  # a record that holds others
+        ({"content": [{"type": "image", "data": "..."}]}, False),
+        (ROWS, False),
+    ],
+)
+def test_a_list_whose_records_are_not_counted(
+    result: object, uncounted: bool, tmp_path: Path
+) -> None:
+    log = read(tmp_path, call(), call(result=result))
+    assert log.uncounted == (Lines(1, [2]) if uncounted else Lines())
+    told = read(tmp_path, call(result=result, result_items=2), call(result=result, ok=False))
+    assert told.uncounted == Lines()
+
+
+def test_session_names_that_agents_share(tmp_path: Path) -> None:
+    lines = [call(session=s, agent=a) for s in (17, "17", "018") for a in ("a", "b", "c")]
+    assert read(tmp_path, *lines, call(session="19"), call(session="19")).shared == 2
 
 
 # -- extremes -------------------------------------------------------------------------------------
@@ -335,6 +379,13 @@ def test_arguments_nested_forty_and_four_hundred_deep(tmp_path: Path) -> None:
         head = f'{{"ts": {T0}, "session": 1, "agent": "a", "tool": "t", "args": '
         (c,) = read(tmp_path, head + deep + "}").calls()
         assert str(c.args).count("a") == depth
+
+
+def test_a_result_nested_a_thousand_deep(tmp_path: Path) -> None:
+    line = orjson.dumps(call(result=...)).decode().removesuffix("}")
+    for inner, uncounted in (("1", Lines()), ('[{"x": 1}]', Lines(1, [1]))):
+        deep = '{"a": ' * 1000 + inner + "}" * 1000
+        assert read(tmp_path, f'{line}, "result": {deep}}}').uncounted == uncounted
 
 
 def test_a_log_that_changes_while_it_is_read(tmp_path: Path) -> None:

@@ -231,6 +231,26 @@ def test_what_comes_back_on_three_days_in_three_sessions_is_learned(
     assert [j.learned for j in calls] == [False, False, True, True, True]
 
 
+@pytest.mark.parametrize(
+    ("what", "sessions", "learned"),
+    [("value", 1, False), ("value", 2, True), ("argument", 1, True)],
+)
+def test_a_day_counts_only_if_a_tenth_of_its_sessions_do_the_same(
+    what: str, sessions: int, learned: bool, tmp_path: Path
+) -> None:
+    """Of twenty sessions a day. For a new argument every day counts."""
+    lines = [
+        x | {"args": x["args"] | ({} if what == "argument" else {"to": "usual"})}
+        for x in refunds(420, per_day=20)
+    ]
+    for day in range(16, 21):
+        for i in range(sessions):
+            lines[(day * 20 + i) * 2]["args"]["to"] = "new"
+    last = [j for j in judged(tmp_path, lines) if j.call.args.get("to") == "new"][-1]
+    assert last.learned == learned
+    assert (last.result.decision is Decision.ALLOW) == learned
+
+
 def test_in_the_default_profile_every_call_that_ran_is_learned(tmp_path: Path) -> None:
     calls = judged(
         tmp_path, [*refunds(160), *odd_refund(refused=False, other=True)], EngineConfig()
@@ -240,8 +260,9 @@ def test_in_the_default_profile_every_call_that_ran_is_learned(tmp_path: Path) -
 
 
 def test_whatever_the_engine_asks_about_has_a_reason() -> None:
-    """A question without one would end the replay. A new tool is told apart before the others."""
-    assert {"tool", *_ASKS} == set(get_args(Ask))
+    """A question without one would end the replay. A new tool and a large answer are told apart
+    before the others."""
+    assert {"tool", "answer", *_ASKS} == set(get_args(Ask))
 
 
 # -- how much it needs ----------------------------------------------------------------------------

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -18,14 +19,20 @@ ROOT: Final = Path(__file__).parents[2]
 
 @pytest.fixture(scope="module")
 def tree(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """The unpacked wheel. Nothing is installed or downloaded."""
-    if importlib.util.find_spec("hatchling") is None:
-        pytest.skip("hatchling, which builds the wheel, is not in this environment")
+    """The unpacked wheel. Nothing is installed or downloaded: where hatchling is not in this
+    environment, uv builds with the one in its cache."""
     out = tmp_path_factory.mktemp("wheel")
-    build = [sys.executable, "-B", "-m", "hatchling", "build", "-t", "wheel", "-d", str(out)]
+    if importlib.util.find_spec("hatchling") is not None:
+        build = [sys.executable, "-B", "-m", "hatchling", "build", "-t", "wheel", "-d", str(out)]
+    elif (uv := shutil.which("uv")) is not None:
+        build = [uv, "build", "--offline", "--wheel", "--python", sys.executable, "-o", str(out)]
+    else:
+        pytest.skip("neither hatchling nor uv is here to build the wheel")
     done = subprocess.run(  # noqa: S603
         build, cwd=ROOT, capture_output=True, text=True, check=False
     )
+    if "hatchling was not found in the cache" in done.stderr:
+        pytest.skip("hatchling is neither in this environment nor in the cache of uv")
     assert done.returncode == 0, done.stderr
     (wheel,) = out.glob("*.whl")
     with zipfile.ZipFile(wheel) as z:
@@ -58,4 +65,4 @@ def test_the_command_runs_from_the_wheel(tree: Path, tmp_path: Path) -> None:
         cwd=tmp_path, capture_output=True, text=True, check=False,
     )  # fmt: skip
     assert done.returncode == 0, done.stderr
-    assert "902 calls, 230 sessions, 2 agents" in done.stdout
+    assert "896 calls, 248 sessions, 2 agents" in done.stdout

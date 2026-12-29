@@ -22,6 +22,7 @@ TOOLS: Final = [
     {"name": "list_charges", "annotations": {"readOnlyHint": True}},
     {"name": "create_refund", "annotations": {"readOnlyHint": False}},
 ]
+FLAGGED: Final = "What it would have stopped or asked about"  # a heading of the report
 
 
 def call(**over: Any) -> dict[str, Any]:
@@ -42,6 +43,26 @@ def refunds(sessions: int, *, start: int = 0, per_day: int = 20, **over: Any) ->
         yield call(ts=ts, args={"customer": f"case {i % 7}"}, result_ids=[charge(i)], **run)
         refund = {"charge": charge(i), "amount": 40 + i % 9}
         yield call(ts=ts + MINUTE, tool=REFUND, args=refund, result={"done": True}, **run)
+
+
+def accounts(*days: int) -> Iterator[Any]:
+    """So many look-ups on each day, all of an account and in a session of their own."""
+    n = 0
+    for day, new in enumerate(days):
+        for i in range(new):
+            ts = T0 - 540 * MINUTE + day * DAY + i * 7 * MINUTE
+            yield call(ts=ts, session=n, args={"account": f"cus_{n:08d}"})
+            n += 1
+
+
+def pay_back(i: int) -> dict[str, Any]:
+    return {"tool": REFUND, "args": {"charge": charge(i), "amount": 41}}
+
+
+def odd(*calls: dict[str, Any], gap: int = MINUTE) -> list[dict[str, Any]]:
+    """A session after all others."""
+    ts = T0 + 80 * DAY
+    return [call(ts=ts + n * gap, session="odd") | x for n, x in enumerate(calls)]
 
 
 def write(path: Path, lines: Iterable[object], end: bytes = b"\n") -> Path:
@@ -67,3 +88,8 @@ def report(folder: Path, lines: Iterable[object], *flags: str, tools: object = T
 def section(text: str, title: str) -> str:
     """The part of a report under one heading."""
     return text.split(f"\n## {title}\n")[1].split("\n## ")[0].strip()
+
+
+def late(text: str) -> str:
+    """What the report says of an agent's calls after its first ones."""
+    return section(text, FLAGGED).split("\n\nAmong the first")[0]

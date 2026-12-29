@@ -20,7 +20,7 @@ START = dt.datetime(2025, 3, 3, tzinfo=dt.UTC)
 DAYS = 6
 
 config = GenerateConfig(
-    seed=101,
+    seed=167,
     personas_dir=PERSONAS_DIR,
     persona_ids=["support-refunds-a", "outreach-a"],
     tasks_dir=TASKS_DIR,

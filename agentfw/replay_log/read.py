@@ -15,7 +15,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 from array import array
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -126,6 +126,8 @@ class _Said(NamedTuple):
     args: dict[str, JsonValue]
     id: str | None
     refused: bool
+    more_ids: bool  # in the result than are kept
+    uncounted: bool  # a list that ``item_count`` does not know
     answer: ResponseMeta
     answered: bool
 
@@ -143,6 +145,10 @@ class Log:
     in_order: bool = True
     answered: int = 0  # calls with a result, or with ids or a number in its place
     with_ids: int = 0  # calls whose result names an id
+    counted: int = 0  # calls whose result has a number of records
+    more_ids: Lines = field(default_factory=Lines)  # than ``MAX_IDS``, in the result
+    uncounted: Lines = field(default_factory=Lines)  # a list in the result, its length not known
+    shared: int = 0  # session names that more than one agent uses: a session for each
     agents: list[Named] = field(default_factory=list)
     tools: dict[str, Named] = field(default_factory=dict)  # by ``tool_id``
     # Four numbers per call (time, place in the file, line, session) and two per session (agent,
@@ -223,10 +229,16 @@ def read_log(path: Path, now_ms: int) -> Log:
                 latest = max(latest, said.ts_ms)
                 log.answered += said.answered
                 log.with_ids += bool(said.answer.ids)
+                log.counted += said.answer.item_count is not None
+                if said.more_ids:
+                    log.more_ids.add(number)
+                if said.uncounted:
+                    log.uncounted.add(number)
     except OSError as e:
         raise LogError(f"the log cannot be read: {e.strerror}") from None
     if not log.lines:
         raise LogError("the log is empty")
+    log.shared = sum(n > 1 for n in Counter(name for _, name in sessions).values())
     unusable = sum(x.count for x in log.left_out.values())
     if 2 * unusable > log.lines:
         why = "; ".join(f"{reason} ({x})" for reason, x in most(log.left_out)[:3])
@@ -278,7 +290,7 @@ def _read_line(line: bytes, now_ms: int) -> _Said:
         args,
         None if call_id is None else str(call_id),
         _value(doc, "refused", bool) is True,
-        _answer(doc),
+        *_answer(doc),
         any(doc.get(k) is not None for k in ("result", "result_ids", "result_items")),
     )
 
@@ -336,8 +348,9 @@ def _is_altered(args: object) -> bool:
     return False
 
 
-def _answer(doc: Mapping[str, Any]) -> ResponseMeta:
-    """What the engine is told of a result: the ids it names and how many records it lists."""
+def _answer(doc: Mapping[str, Any]) -> tuple[bool, bool, ResponseMeta]:
+    """What the engine is told of a result: the ids it names and how many records it lists. Before
+    it: does the result name more ids than are kept, and does it hold a list that is not counted?"""
     result = _opened(doc.get("result"))
     mcp_error = isinstance(doc.get("result"), dict) and doc["result"].get("isError") is True
     failed = _value(doc, "ok", bool) is False or mcp_error
@@ -348,12 +361,26 @@ def _answer(doc: Mapping[str, Any]) -> ResponseMeta:
         count = item_count(result)
     ids = _value(doc, "result_ids", list)
     if ids is None:
-        ids = id_values(result)
+        ids = id_values(result, MAX_IDS + 1)
     elif all(isinstance(v, str | int) for v in ids):
-        ids = tuple(dict.fromkeys(map(str, ids)))[:MAX_IDS]
+        ids = tuple(dict.fromkeys(map(str, ids)))
     else:
         raise _Unusable("`result_ids` has the wrong kind of value")
-    return ResponseMeta(item_count=None if failed else count, error=failed, ids=ids)
+    answer = ResponseMeta(item_count=None if failed else count, error=failed, ids=ids[:MAX_IDS])
+    return len(ids) > MAX_IDS, count is None and not failed and _lists(result), answer
+
+
+def _lists(result: object) -> bool:
+    """Does the document hold a list of records? Not in an object that has an id: that is one
+    record, and it can hold lists as well. ``content`` is that of an MCP answer without a text."""
+    inside = [result]
+    while inside:  # a loop: a document can be nested deeper than Python follows
+        v = inside.pop()
+        if isinstance(v, dict) and not any(k.lower() == "id" for k in v):
+            inside += (x for k, x in v.items() if k != "content")
+        elif isinstance(v, list) and v and all(isinstance(x, dict) for x in v):
+            return True
+    return False
 
 
 def _opened(result: object) -> object:
