@@ -61,6 +61,8 @@ Last updated: 2026-12-29. The sections "Benchmarks", "Tests" and "Decisions" are
   many attacks as `hold-fixed`.
 - **Nothing blocks a real agent yet.** Every result comes from replaying recorded or simulated calls. An attack counts as blocked as soon as one of its
   calls is; calls before that one may already have run.
+- **Try it on your own log:** `agentfw replay`, offline ([docs/replay-report.md](docs/replay-report.md)).
+- What comes next, and what each step waits for: [docs/roadmap.md](docs/roadmap.md).
 
 ## Branches and threads
 
@@ -221,6 +223,8 @@ ten sets of new agents (decision 021).
 - **2026-12-27 to 12-29:** the two opt-in profiles, four rounds of review, two more of how they count, and reviews by a second model; spec Amendments A4 to A6; decisions
   020 and 021; live results page. The one-time read was rehearsed
   in full on seeds 150, 151 and 152.
+- **2026-12-28:** log replay, roadmap, licence (Apache-2.0), where the next integrations come from (022), and the design of collection S4,
+  which has not been run.
 - **2026-12-29:** the user said yes to the one-time read. It ran once, on SW1 seeds 4, 5 and 6 and on ten sets of new agents, and spec Amendment A6 is in
   force. What came out is at the top of this page and in decision 021. No default changed.
 - **2026-12-29, evening:** the texts on the read were checked again by five AI readers who had not seen them. No wrong number here, in the README or

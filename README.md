@@ -207,7 +207,8 @@ attacks. [docs/live-results.md](docs/live-results.md) shows the default engine, 
 simple baselines on them (the LLM judge was not run). No engine meets the Tier-1 criterion there. On
 the larger recording fixed rules with simple limits, without any engine, block at least as many
 attacks as `hold-fixed` and no more ordinary calls under both protocols, though they send more calls
-to a person. `tests/acceptance/test_tier2_exit.py` skips until a dataset of the full size exists.
+to a person. The next collection is designed and not run ([docs/roadmap.md](docs/roadmap.md)).
+`tests/acceptance/test_tier2_exit.py` skips until a dataset of the full size exists.
 The SW1 leaderboard is a synthetic stand-in, not the exit.
 
 **Trajectory monitoring status (waiting on the user).** The trajectory features (F1–F8 and F10
