@@ -1,0 +1,8 @@
+agentfw: Agent Action Firewall
+Copyright 2026 the agentfw authors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The folder agentfw/tier2/pins holds tool descriptions and argument schemas
+written by others. They are under their owners' licences, not under this one:
+see agentfw/tier2/pins/NOTICE.md.

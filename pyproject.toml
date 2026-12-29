@@ -3,6 +3,8 @@ name = "agentfw"
 version = "0.1.0"
 description = "Agent Action Firewall: anomaly detection for AI agent tool calls"
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "pydantic>=2.9",
