@@ -368,9 +368,10 @@ def test_calls_without_a_model_are_told_without_the_attacks_that_are_withheld() 
 
 def test_calls_of_a_tool_without_a_cut_of_its_own_are_told_with_them() -> None:
     """The tool has a model, but no ordinary call after the first 30 that could set a cut: calls of
-    an attack set none, nor do those of another agent."""
+    an attack set none, nor do those of another agent or to another tool."""
     first = [row(split="train", warm=False)] * 30
-    before = [*first, row(split="train", family="f"), row(split="train", agent="b")]
+    others = [row(split="train", family="f"), row(split="train", agent="b"), *on("u", train(9))]
+    before = [*first, *others]
     tests = [row(), row(family="f"), row(agent="b")]
     rows = [with_evidence({"raw": 0.5}, r) for r in (*before, *tests)]
     assert unjudged(rows) == {"ordinary": 1, "attack": 1}
