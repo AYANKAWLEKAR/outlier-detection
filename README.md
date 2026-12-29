@@ -6,11 +6,46 @@ Packages include `core` (detectors), `synth` (synthetic traces), `bench` (evalua
 
 ## Start here
 
+- [Try it on your own log](#try-it-on-your-own-log)
 - [Offline checks](#offline-checks)
 - [Tier 1 status and limitations](#tier-1-status)
 - [Full benchmark tables and report](docs/review-benchmark-details.md)
 - [Leaderboard and method](#leaderboard-and-writeup)
 - [Live dataset collection](#how-to-build-datasetv1)
+
+## Try it on your own log
+
+`agentfw replay` runs the firewall over a log of your agents' tool calls. It works on your machine: nothing is sent anywhere and nothing is stopped. Try it on the sample first, from the repository root:
+
+```bash
+uv run agentfw replay examples/sample-log.jsonl --tools examples/sample-tools.json
+```
+
+The report is Markdown, on standard output or in the file you name with `--out`. A log has one JSON object per line, one line per tool call:
+
+| key | needed | meaning |
+|---|---|---|
+| `ts` | yes | ISO 8601 with a zone, or whole milliseconds since 1970 |
+| `session` | yes | one run of the agent |
+| `agent` | yes | the kind of agent, not the run |
+| `tool` | yes | `mcp__github__create_issue`, `github.create_issue` or `Bash`, spelled the same way in every line |
+| `args` | yes | the arguments, a JSON object, whole: not cut, redacted or hashed |
+| `ok`, `refused` | no | `"ok": false` for a call that failed, `"refused": true` for one that did not run |
+| `result` | no | what the tool returned, as JSON or as a text that is JSON: its ids and the number of records are read, the rest is dropped. Or give those two, as `result_ids` and `result_items` |
+| `id` | no | the call's own id: the same one again in a session counts once |
+
+`--tools` takes the answer to an MCP `tools/list` request: its `readOnlyHint` says which tools only read. `agentfw replay --help` explains the format in full, with the forms of an id that the firewall knows.
+
+The report says
+
+- what this log cannot show, such as lines that were left out and checks that were off,
+- what the firewall learned about each agent, with the rules it formed,
+- which calls it would have stopped or asked a person about, and why ([what each reason means](docs/replay-report.md)),
+- which tools and arguments were new.
+
+It never prints the value of an argument, a result, a session name or an id. Names of agents, tools and arguments are shown as the log has them where they look like names: read them through before you pass the report on.
+
+It cannot say how good the firewall is: a log has no labels, so a flag is not proof of a problem, and no flag is not proof of safety. The firewall needs about 500 calls of an agent before a flag says much.
 
 ## Offline checks
 

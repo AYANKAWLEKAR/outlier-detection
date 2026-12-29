@@ -15,6 +15,9 @@ dependencies = [
     "pyyaml",
 ]
 
+[project.scripts]
+agentfw = "agentfw.cli:main"
+
 [dependency-groups]
 dev = [
     "pytest",
@@ -54,6 +57,7 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["agentfw"]
+exclude = ["heldout.yaml"]
 
 [tool.mypy]
 strict = true

@@ -1,0 +1,440 @@
+"""The log of ``agentfw replay``: one JSON object per line, one line per tool call
+(``agentfw replay --help`` lists the keys).
+
+The file is read twice. ``read_log`` checks every line and keeps four numbers of each that can be
+used: its time, its place in the file, its number and its session; and its id, or a hash of it, to
+know it again. ``Log.calls`` reads those lines again in the order of their times, so the arguments
+and the result of one call at a time are in memory, however long the log is.
+
+A line is used as it stands or left out and counted; nothing that is missing is filled in. No text
+made here, not that of an error either, quotes a line: a log can hold secrets.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import re
+from array import array
+from collections import defaultdict
+from collections.abc import Collection, Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Final, NamedTuple
+
+import orjson
+
+from agentfw.core.envelope import JsonValue, ResponseMeta
+from agentfw.core.hints import ToolHint, ToolKind
+from agentfw.core.response import MAX_IDS, id_values, item_count
+
+__all__ = [
+    "DAY_MS",
+    "Lines",
+    "Log",
+    "LogCall",
+    "LogError",
+    "Named",
+    "most",
+    "read_log",
+    "read_tools",
+    "split_name",
+    "tool_id",
+]
+
+DAY_MS: Final = 86_400_000
+_EPOCH: Final = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
+_Y2000_MS: Final = 946_684_800_000
+_BOM: Final = b"\xef\xbb\xbf"  # some editors put it in front of a file
+_NEEDED: Final = ("ts", "session", "agent", "tool", "args")
+#: Times in another unit, and how many of it there are in a millisecond.
+_UNITS: Final = (("seconds", 1e-3), ("microseconds", 1e3), ("nanoseconds", 1e6))
+
+#: What loggers leave behind in place of a value. In a longer text only "redacted" is looked for,
+#: and not between round brackets: those, and the other words, are found in ordinary sentences.
+_MASKED: Final = re.compile(
+    r"[\[<](\w+[ -]){0,3}\w*redacted(?![a-z])[^\[\]<>\n]{0,60}[\]>](?!\()|\*redacted\*|"
+    r"^\W*redacted\W*$|(?-i:^[A-Z_]*REDACTED[A-Z_]*$)|"
+    r"^[\[<({](filtered|masked|hidden|scrubbed)((:| due to )[^\[\]<>(){}\n]{0,60})?[\]>)}]$",
+    re.I,
+)
+_CUT: Final = re.compile(
+    r"(…(\s*[\[<(][^\[\]<>()\n]{0,40}[\]>)])?|\.\.\.truncated|"
+    r"[\[<(][^\[\]<>()\n]{0,40}truncated[^\[\]<>()\n]{0,40}[\]>)])$",
+    re.I,
+)
+_DIGESTS: Final = frozenset({"sha256", "hash"})
+_PLACEHOLDERS: Final = frozenset({"mcp_tool", "tool", "unknown"})
+_ALONE: Final = "_"  # stands for the server of a tool whose name has none
+
+
+class LogError(Exception):
+    """There will be no report; the text says why in one plain sentence."""
+
+
+class _Unusable(Exception):
+    """A line is left out; the text says why."""
+
+
+@dataclass(slots=True)
+class Lines:
+    """How many lines have something in common, and the numbers of the first three."""
+
+    count: int = 0
+    first: list[int] = field(default_factory=list)
+
+    def add(self, line: int) -> None:
+        self.count += 1
+        if len(self.first) < 3:
+            self.first.append(line)
+
+    def __str__(self) -> str:
+        more = self.count - len(self.first)
+        text = ", ".join(map(str, self.first)) + (f" and {more:,} more" if more else "")
+        return f"line{'s' * (self.count > 1)} {text}"
+
+
+class Named(NamedTuple):
+    """A name as the log spells it, and the first line that has it."""
+
+    text: str
+    line: int
+
+
+class LogCall(NamedTuple):
+    """One call. ``agent`` and ``session`` are numbers: the engine never sees the names, so none
+    can turn up in what it says. ``answer`` is what is known of the result of a call that ran."""
+
+    line: int
+    ts_ms: int
+    agent: int
+    session: int
+    seq: int
+    last: bool  # of its session
+    tool: str
+    args: dict[str, JsonValue]
+    refused: bool
+    answer: ResponseMeta
+
+
+class _Said(NamedTuple):
+    """What one line says."""
+
+    ts_ms: int
+    session: str
+    agent: str
+    tool: str
+    args: dict[str, JsonValue]
+    id: str | None
+    refused: bool
+    answer: ResponseMeta
+    answered: bool
+
+
+@dataclass(slots=True)
+class Log:
+    """The lines of a log that can be used, and what was found out about the others."""
+
+    path: Path
+    now_ms: int
+    lines: int = 0  # the empty ones are not counted
+    left_out: defaultdict[str, Lines] = field(default_factory=lambda: defaultdict(Lines))
+    repeated: Lines = field(default_factory=Lines)
+    copies: Lines = field(default_factory=Lines)  # of an earlier line, without an id: calls as well
+    in_order: bool = True
+    answered: int = 0  # calls with a result, or with ids or a number in its place
+    with_ids: int = 0  # calls whose result names an id
+    agents: list[Named] = field(default_factory=list)
+    tools: dict[str, Named] = field(default_factory=dict)  # by ``tool_id``
+    # Four numbers per call (time, place in the file, line, session) and two per session (agent,
+    # calls), flat: a log can have millions of calls.
+    _index: array[int] = field(default_factory=lambda: array("q"))
+    _sessions: array[int] = field(default_factory=lambda: array("q"))
+
+    def calls(self) -> Iterator[LogCall]:
+        """The calls by time; lines with the same time in the order of the file."""
+        index, sessions = self._index, self._sessions
+        done = [0] * (len(sessions) // 2)
+        try:
+            with self.path.open("rb") as f:
+                for i in sorted(range(0, len(index), 4), key=index.__getitem__):
+                    ts, place, line, session = index[i : i + 4]
+                    f.seek(place)
+                    said = _read_line(f.readline(), self.now_ms)
+                    tool = tool_id(said.tool)
+                    if said.ts_ms != ts or tool not in self.tools:
+                        raise _Unusable
+                    agent, calls = sessions[2 * session : 2 * session + 2]
+                    seq = done[session]
+                    done[session] += 1
+                    last = seq + 1 == calls
+                    args, refused, answer = said.args, said.refused, said.answer
+                    yield LogCall(line, ts, agent, session, seq, last, tool, args, refused, answer)
+        except (OSError, _Unusable):
+            raise LogError("the log changed while it was read") from None
+
+
+def read_log(path: Path, now_ms: int) -> Log:
+    """Check every line. ``now_ms``: the time of day, for calls that lie in the future."""
+    log = Log(path, now_ms)
+    agents: dict[str, int] = {}
+    sessions: dict[tuple[int, str], int] = {}
+    ids: set[tuple[int, str]] = set()
+    without_id: set[int] = set()
+    place = latest = 0
+    try:
+        if path.exists() and not path.is_file():  # a pipe can be read only once
+            raise LogError("the log cannot be read: it is not a plain file")
+        with path.open("rb") as f:
+            for number, line in enumerate(f, 1):
+                start, place = place, place + len(line)
+                if not line.strip():
+                    continue
+                log.lines += 1
+                try:
+                    said = _read_line(line, now_ms)
+                except _Unusable as e:
+                    log.left_out[str(e)].add(number)
+                    continue
+                agent = agents.setdefault(said.agent, len(agents))
+                if agent == len(log.agents):
+                    log.agents.append(Named(said.agent, number))
+                session = sessions.setdefault((agent, said.session), len(sessions))
+                if session == len(log._sessions) // 2:
+                    log._sessions.extend((agent, 0))
+                if said.id is None:
+                    if (same := hash(line.strip())) in without_id:
+                        log.copies.add(number)
+                    without_id.add(same)
+                elif (session, said.id) in ids:
+                    log.repeated.add(number)
+                    continue
+                else:
+                    ids.add((session, said.id))
+                tool = log.tools.setdefault(tool_id(said.tool), Named(said.tool, number))
+                if tool.text != said.tool:
+                    raise LogError(
+                        f"lines {tool.line} and {number} give two tool names that are the same "
+                        "here, so their histories would mix: spell a tool the same way in every "
+                        "line, or rename one of the two"
+                    )
+                log._sessions[2 * session + 1] += 1
+                log._index.extend((said.ts_ms, start, number, session))
+                log.in_order &= said.ts_ms >= latest
+                latest = max(latest, said.ts_ms)
+                log.answered += said.answered
+                log.with_ids += bool(said.answer.ids)
+    except OSError as e:
+        raise LogError(f"the log cannot be read: {e.strerror}") from None
+    if not log.lines:
+        raise LogError("the log is empty")
+    unusable = sum(x.count for x in log.left_out.values())
+    if 2 * unusable > log.lines:
+        why = "; ".join(f"{reason} ({x})" for reason, x in most(log.left_out)[:3])
+        raise LogError(
+            f"only {log.lines - unusable:,} of the log's {log.lines:,} lines can be used, and at "
+            f"least half are needed. Most often: {why}"
+        )
+    return log
+
+
+def most(lines: Mapping[str, Lines]) -> list[tuple[str, Lines]]:
+    """The reason with the most lines first."""
+    return sorted(lines.items(), key=lambda x: -x[1].count)
+
+
+# -- one line -------------------------------------------------------------------------------------
+
+
+def _read_line(line: bytes, now_ms: int) -> _Said:
+    try:
+        doc = orjson.loads(line.removeprefix(_BOM))
+    except orjson.JSONDecodeError:
+        raise _Unusable("not JSON") from None
+    if not isinstance(doc, dict):
+        raise _Unusable("not a JSON object")
+    for key in _NEEDED:
+        v = doc.get(key)
+        if v is None or (isinstance(v, str) and not v.strip()):
+            raise _Unusable(f"`{key}` is missing")
+    ts_ms = _time(doc["ts"], now_ms)
+    session = str(_value(doc, "session", str, int, float))
+    agent: str = _value(doc, "agent", str)
+    tool: str = _value(doc, "tool", str).strip()
+    if split_name(tool)[1].lower() in _PLACEHOLDERS:
+        raise _Unusable("a placeholder stands in place of the tool's name")
+    args = doc["args"]
+    if isinstance(args, str):
+        raise _Unusable("`args` is a text, not an object (JSON in quotes does not count)")
+    if not isinstance(args, dict):
+        raise _Unusable("`args` is not an object")
+    if _is_altered(args):
+        raise _Unusable("an argument was cut, redacted or hashed")
+    call_id = _value(doc, "id", str, int, float)
+    return _Said(
+        ts_ms,
+        session,
+        agent,
+        tool,
+        args,
+        None if call_id is None else str(call_id),
+        _value(doc, "refused", bool) is True,
+        _answer(doc),
+        any(doc.get(k) is not None for k in ("result", "result_ids", "result_items")),
+    )
+
+
+def _value(doc: Mapping[str, Any], key: str, *kinds: type) -> Any:
+    """The value of a key, ``None`` where there is none."""
+    v = doc.get(key)
+    if v is None or (isinstance(v, kinds) and (bool in kinds or not isinstance(v, bool))):
+        return v
+    raise _Unusable(f"`{key}` has the wrong kind of value")
+
+
+def _time(v: object, now_ms: int) -> int:
+    """Milliseconds since 1970 (UTC)."""
+    if isinstance(v, str):
+        try:
+            t = dt.datetime.fromisoformat(v.upper())
+        except ValueError:
+            raise _Unusable("`ts` is not a time") from None
+        if t.tzinfo is None:
+            raise _Unusable("`ts` has no time zone")
+        ms = (t - _EPOCH) // dt.timedelta(milliseconds=1)
+    elif isinstance(v, bool) or not isinstance(v, int | float):
+        raise _Unusable("`ts` is not a time")
+    elif unit := next((u for u, n in _UNITS if _Y2000_MS <= v / n <= now_ms + DAY_MS), None):
+        raise _Unusable(f"`ts` is in {unit}, not milliseconds")
+    elif v != int(v):
+        raise _Unusable("`ts` is not a time")
+    else:
+        ms = int(v)
+    if ms < _Y2000_MS:
+        raise _Unusable("`ts` is before the year 2000")
+    if ms > now_ms + DAY_MS:
+        raise _Unusable("`ts` is more than a day in the future")
+    return ms
+
+
+def _is_altered(args: object) -> bool:
+    """Does a value, at any depth, say that it is not the one the tool was given?"""
+    todo = [args]
+    while todo:
+        v = todo.pop()
+        if isinstance(v, dict):
+            if v and v.keys() <= _DIGESTS:
+                return True
+            todo.extend(v.values())
+        elif isinstance(v, list):
+            todo.extend(v)
+        elif isinstance(v, str) and (
+            _MASKED.search(v)
+            or _CUT.search(v.rstrip()[-100:])
+            or ("***" in v and len(v.split()) == 1)  # not a line of stars in a longer text
+        ):
+            return True
+    return False
+
+
+def _answer(doc: Mapping[str, Any]) -> ResponseMeta:
+    """What the engine is told of a result: the ids it names and how many records it lists."""
+    result = _opened(doc.get("result"))
+    mcp_error = isinstance(doc.get("result"), dict) and doc["result"].get("isError") is True
+    failed = _value(doc, "ok", bool) is False or mcp_error
+    count = _value(doc, "result_items", int)
+    if count is not None and count < 0:
+        raise _Unusable("`result_items` has the wrong kind of value")
+    if count is None:
+        count = item_count(result)
+    ids = _value(doc, "result_ids", list)
+    if ids is None:
+        ids = id_values(result)
+    elif all(isinstance(v, str | int) for v in ids):
+        ids = tuple(dict.fromkeys(map(str, ids)))[:MAX_IDS]
+    else:
+        raise _Unusable("`result_ids` has the wrong kind of value")
+    return ResponseMeta(item_count=None if failed else count, error=failed, ids=ids)
+
+
+def _opened(result: object) -> object:
+    """The document in a result. As in the proxy: of an MCP answer the first text, and JSON in a
+    text; text that is not JSON has none."""
+    blocks = result.get("content") if isinstance(result, dict) else result
+    if isinstance(blocks, list):
+        texts = (b.get("text") for b in blocks if isinstance(b, dict) and b.get("type") == "text")
+        result = next(texts, result)
+    if isinstance(result, str):
+        try:
+            return orjson.loads(result)
+        except orjson.JSONDecodeError:
+            return None
+    return result
+
+
+# -- tools ----------------------------------------------------------------------------------------
+
+
+def split_name(name: str) -> tuple[str, str]:
+    """(server, tool) of a tool's name as the log spells it; the server is empty if it has none."""
+    if name.lower().startswith("mcp__"):
+        server, _, tool = name[5:].partition("__")
+    else:
+        server, _, tool = re.sub(r"__|[./:]+", "\0", name, count=1).partition("\0")
+    return (server, tool) if server and tool else ("", name)
+
+
+def tool_id(name: str) -> str:
+    """The engine's id of a tool. ``mcp__github__create_issue``, ``github/create_issue`` and
+    ``github.create_issue`` have the same one."""
+    server, tool = split_name(name)
+    return ".".join(re.sub(r"[^a-z0-9_]", "_", x.lower()) for x in (server or _ALONE, tool))
+
+
+def read_tools(path: Path, tools: Collection[str]) -> dict[str, ToolHint]:
+    """Which of ``tools`` (by ``tool_id``) are declared to read or to write, from the answer to an
+    MCP ``tools/list`` request. A server lists its tools without its own name, so a name without a
+    server stands for the only tool of the log that is called so."""
+    try:
+        doc = orjson.loads(path.read_bytes().removeprefix(_BOM))
+    except OSError as e:
+        raise LogError(f"the tools file cannot be read: {e.strerror}") from None
+    except orjson.JSONDecodeError:
+        raise LogError("the tools file is not JSON") from None
+    if isinstance(doc, dict) and "result" in doc:  # the message the answer came in
+        doc = doc["result"]
+    if isinstance(doc, dict):
+        doc = doc.get("tools")
+    if not isinstance(doc, list) or not all(
+        isinstance(t, dict) and isinstance(t.get("name"), str) for t in doc
+    ):
+        raise LogError(
+            "the tools file is not the answer to tools/list: expected "
+            '{"tools": [{"name": "..."}, ...]} or the list alone'
+        )
+    kinds: defaultdict[str, set[ToolKind | None]] = defaultdict(set)
+    for t in doc:
+        notes = t.get("annotations")
+        reads = notes.get("readOnlyHint") if isinstance(notes, dict) else None
+        said: ToolKind = "read" if reads is True else "write"
+        kinds[tool_id(t["name"])].add(said if isinstance(reads, bool) else None)
+    hints: dict[str, ToolHint] = {}
+    namesakes = _namesakes(tools, kinds)
+    for tool in tools:
+        kind, *others = kinds.get(tool) or kinds.get(namesakes.get(tool, "")) or {None}
+        if kind is not None and not others:  # listed twice, once as each: nobody knows
+            hints[tool] = ToolHint(kind=kind)
+    return hints
+
+
+def _namesakes(tools: Iterable[str], listed: Iterable[str]) -> dict[str, str]:
+    """For a tool the listed name that is the same but for a server that one of the two leaves out,
+    where neither side has a second one like it."""
+    sides: defaultdict[str, tuple[list[str], list[str]]] = defaultdict(lambda: ([], []))
+    for i, side in enumerate((tools, listed)):
+        for t in side:
+            sides[t.partition(".")[2]][i].append(t)
+    return {
+        here[0]: there[0]
+        for name, (here, there) in sides.items()
+        if len(here) == len(there) == 1 and f"{_ALONE}.{name}" in here + there
+    }

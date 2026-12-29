@@ -1,0 +1,347 @@
+"""Which lines of a log are used, which are left out and why, and in what order they come."""
+
+from __future__ import annotations
+
+import datetime as dt
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import orjson
+import pytest
+
+from agentfw.core.envelope import ResponseMeta
+from agentfw.replay_log.read import Log, LogError, read_log
+from tests.replay_log.logs import DAY, NOW, T0, call, charge, read, write
+
+
+def left_out(log: Log) -> dict[str, tuple[int, list[int]]]:
+    return {reason: (x.count, x.first) for reason, x in log.left_out.items()}
+
+
+def used(log: Log) -> list[int]:
+    return [c.line for c in log.calls()]
+
+
+# -- lines that are left out ----------------------------------------------------------------------
+
+UNUSABLE: Mapping[str, object] = {
+    "not JSON": "{'ts': 1}",
+    "not a JSON object": [1, 2],
+    "`ts` is missing": call(ts=...),
+    "`session` is missing": call(session=None),
+    "`agent` is missing": call(agent=...),
+    "`tool` is missing": call(tool=...),
+    "`args` is missing": call(args=...),
+    "`session` has the wrong kind of value": call(session=["run-1"]),
+    "`agent` has the wrong kind of value": call(agent=7),
+    "`tool` has the wrong kind of value": call(tool={"name": "x"}),
+    "`ok` has the wrong kind of value": call(ok="false"),
+    "`refused` has the wrong kind of value": call(refused=1),
+    "`id` has the wrong kind of value": call(id=[1]),
+    "`result_ids` has the wrong kind of value": call(result_ids="ch_1"),
+    "`result_items` has the wrong kind of value": call(result_items=-1),
+    "`ts` is not a time": call(ts="yesterday"),
+    "`ts` has no time zone": call(ts="2025-03-03T09:00:00"),
+    "`ts` is in seconds, not milliseconds": call(ts=T0 // 1000),
+    "`ts` is in microseconds, not milliseconds": call(ts=T0 * 1000 + 17),
+    "`ts` is in nanoseconds, not milliseconds": call(ts=T0 * 1_000_000 + 17),
+    "`ts` is before the year 2000": call(ts="1999-12-31T23:59:59Z"),
+    "`ts` is more than a day in the future": call(ts=NOW + DAY + 1),
+    "`args` is a text, not an object (JSON in quotes does not count)": call(args='{"a": 1}'),
+    "`args` is not an object": call(args=[]),
+    "an argument was cut, redacted or hashed": call(args={"to": "[REDACTED]"}),
+    "a placeholder stands in place of the tool's name": call(tool="unknown"),
+}
+
+
+@pytest.mark.parametrize("reason", UNUSABLE)
+def test_each_refusal_has_its_own_words(reason: str, tmp_path: Path) -> None:
+    log = read(tmp_path, call(), UNUSABLE[reason])
+    assert left_out(log) == {reason: (1, [2])} and used(log) == [1] and log.lines == 2
+
+
+def test_a_blank_value_is_a_missing_one(tmp_path: Path) -> None:
+    for key in ("ts", "session", "agent", "tool", "args"):
+        log = read(tmp_path, call(), call(**{key: " "}))
+        assert left_out(log) == {f"`{key}` is missing": (1, [2])}
+
+
+def test_lines_are_counted_from_one_with_the_empty_ones(tmp_path: Path) -> None:
+    lines = [call(), "", "x", "  ", call(), "x", "x", "x", call(), call(args=3), call(), call()]
+    for end in (b"\n", b"\r\n"):
+        log = read(tmp_path, *lines, end=end)
+        assert used(log) == [1, 5, 9, 11, 12] and log.lines == 10  # an empty line is no line
+        assert left_out(log) == {"not JSON": (4, [3, 6, 7]), "`args` is not an object": (1, [10])}
+        assert str(log.left_out["not JSON"]) == "lines 3, 6, 7 and 1 more"
+
+
+def test_the_last_line_needs_no_end_and_the_first_may_have_a_mark(tmp_path: Path) -> None:
+    path = write(tmp_path / "log.jsonl", [b"\xef\xbb\xbf" + b'{"ts": 0}', call()])
+    path.write_bytes(path.read_bytes().rstrip())
+    log = read_log(path, NOW)
+    assert left_out(log) == {"`session` is missing": (1, [1])} and used(log) == [2]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "[REDACTED]",
+        "[redacted]",
+        "<redacted>",
+        "REDACTED",
+        "(redacted)",
+        "[REDACTED:api_key]",
+        "<EMAIL_REDACTED>",
+        "Bearer [REDACTED]",
+        "__REDACTED__",
+        "REDACTED_EMAIL",
+        "[FILTERED]",
+        "[Scrubbed due to 'password']",
+        "(hidden)",
+        "[masked: card]",
+        "[EMAIL REDACTED]",
+        "call [phone number redacted] today",
+        "[redacted 12 characters]",
+        "token=**REDACTED**",
+        "***",
+        "****1234",
+        "sk-********",
+        "the first part of a long text…",
+        "the first part of a long text...[truncated]",
+        "the first part … [1200 more characters]",
+        "the first part [truncated 1200 characters]\n",
+        {"sha256": "9f86d081884c7d65"},
+        {"hash": "9f86d081884c7d65"},
+        {"sha256": "9f86d081884c7d65", "hash": "9f86"},
+    ],
+)
+def test_arguments_that_are_not_whole(value: object, tmp_path: Path) -> None:
+    deep: object = value
+    for _ in range(40):
+        deep = {"a": [1, deep]}
+    log = read(tmp_path, call(), call(), call(args={"to": value}), call(args={"to": deep}))
+    assert left_out(log) == {"an argument was cut, redacted or hashed": (2, [3, 4])}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "Is the word redacted in this text?",
+        "redacted_report.pdf",
+        "a list:\n***\nand more",
+        "**bold** and ***both***",
+        "src/**/*.py",
+        "wait...",
+        "do not say truncated",
+        "the list (filtered by day) is wrong",
+        "(hidden fees apply)",
+        "[Filtered by region]",
+        "please send (with names redacted) today",
+        "* the redacted copy is attached",
+        "see [the redacted copy](https://example.com/copy)",
+        {"hash": "9f86", "branch": "main"},
+        {},
+        "",
+    ],
+)
+def test_arguments_that_only_look_like_it(value: object, tmp_path: Path) -> None:
+    assert read(tmp_path, call(args={"to": value})).left_out == {}
+
+
+# -- a log that is refused ------------------------------------------------------------------------
+
+
+def refusal(path: Path) -> str:
+    with pytest.raises(LogError) as e:
+        read_log(path, NOW)
+    return str(e.value)
+
+
+def test_a_log_nobody_can_read(tmp_path: Path) -> None:
+    assert refusal(tmp_path / "none.jsonl") == "the log cannot be read: No such file or directory"
+    assert refusal(tmp_path) == "the log cannot be read: it is not a plain file"
+    for empty in ([], ["", "  "]):
+        assert refusal(write(tmp_path / "log.jsonl", empty)) == "the log is empty"
+
+
+def test_a_log_with_fewer_than_half_of_its_lines(tmp_path: Path) -> None:
+    half = [call(), call(), "x", call(args=...)]
+    assert used(read(tmp_path, *half)) == [1, 2]
+    assert refusal(write(tmp_path / "log.jsonl", [*half, "y"])) == (
+        "only 2 of the log's 5 lines can be used, and at least half are needed. Most often: "
+        "not JSON (lines 3, 5); `args` is missing (line 4)"
+    )
+
+
+def test_two_names_for_one_tool(tmp_path: Path) -> None:
+    lines = [call(tool="Bash"), call(tool="github/get"), call(tool="mcp__github__get")]
+    assert refusal(write(tmp_path / "log.jsonl", lines)) == (
+        "lines 2 and 3 give two tool names that are the same here, so their histories would mix: "
+        "spell a tool the same way in every line, or rename one of the two"
+    )
+    assert "lines 1 and 2" in refusal(write(tmp_path / "log.jsonl", [lines[0], call(tool="bash")]))
+
+
+# -- what a line says -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "ts",
+    [
+        T0,
+        float(T0),
+        "2025-03-03T09:00:00Z",
+        "2025-03-03T09:00:00.000999+00:00",
+        "2025-03-03T10:00:00+01:00",
+        "2025-03-03 04:00:00-05:00",
+        "2025-03-03t09:00:00z",
+    ],
+)
+def test_the_same_moment(ts: object, tmp_path: Path) -> None:
+    assert [c.ts_ms for c in read(tmp_path, call(ts=ts)).calls()] == [T0]
+
+
+@pytest.mark.parametrize("ts", [True, "1740992400000", T0 + 0.5, {}, "2025-02-30T00:00:00Z"])
+def test_what_is_no_time(ts: object, tmp_path: Path) -> None:
+    log = read(tmp_path, call(), call(ts=ts))
+    assert left_out(log) == {"`ts` is not a time": (1, [2])}
+
+
+def test_the_limits_of_time(tmp_path: Path) -> None:
+    y2000 = int(dt.datetime(2000, 1, 1, tzinfo=dt.UTC).timestamp() * 1000)
+    good = [y2000, NOW + DAY]
+    assert [c.ts_ms for c in read(tmp_path, *(call(ts=t) for t in good)).calls()] == good
+    log = read(tmp_path, call(), call(), call(ts=y2000 - 1), call(ts=T0 / 1000 + 0.25))
+    assert [x.first for x in log.left_out.values()] == [[3], [4]]
+
+
+def test_a_session_is_a_run_of_one_agent(tmp_path: Path) -> None:
+    lines = [call(session=s, agent=a) for s in (17, "17", "018") for a in ("a", "b")]
+    log = read(tmp_path, *lines)
+    calls = list(log.calls())
+    assert [c.session for c in calls] == [0, 1, 0, 1, 2, 3]  # 17 and "17" are one name
+    assert [(c.seq, c.last) for c in calls] == [
+        (0, False), (0, False), (1, True), (1, True), (0, True), (0, True)
+    ]  # fmt: skip
+    assert [log.agents[c.agent].text for c in calls] == ["a", "b"] * 3
+    assert [x.line for x in log.agents] == [1, 2]
+
+
+def test_a_repeated_id_counts_once_in_its_session(tmp_path: Path) -> None:
+    lines = [call(id=1), call(id="1"), call(id=2), call(session="run-2", id=1), call(), call()]
+    log = read(tmp_path, *lines, call(id=1), call(id=1), call(id=2))
+    assert used(log) == [1, 3, 4, 5, 6]
+    assert (log.repeated.count, log.repeated.first) == (4, [2, 7, 8]) and log.left_out == {}
+
+
+def test_an_exact_copy_without_an_id_is_a_call_of_its_own_and_told(tmp_path: Path) -> None:
+    lines = [call(), call(), call(id=1), call(id=1), call(session="run-2"), call(), call(id=1)]
+    log = read(tmp_path, *lines)
+    assert used(log) == [1, 2, 3, 5, 6]
+    assert (log.copies.count, log.copies.first) == (2, [2, 6])
+
+
+def test_lines_are_sorted_by_time_and_else_stay_as_they_are(tmp_path: Path) -> None:
+    times = [5, 3, 3, 9, 1, 3]
+    log = read(tmp_path, *(call(ts=T0 + t, args={"n": t}) for t in times))
+    assert used(log) == [5, 2, 3, 6, 1, 4] and not log.in_order
+    assert [c.args["n"] for c in log.calls()] == sorted(times)
+    assert [(c.seq, c.last) for c in log.calls()][-1] == (5, True)
+    assert read(tmp_path, call(), call(), call(ts=T0 + 1)).in_order
+
+
+# -- the answer -----------------------------------------------------------------------------------
+
+
+def answer(tmp_path: Path, **line: Any) -> ResponseMeta:
+    (c,) = read(tmp_path, call(**line)).calls()
+    return c.answer
+
+
+ROWS = [{"id": charge(1), "of": {"id": charge(2)}}, {"id": charge(1)}]
+TEXT = {"type": "text", "text": orjson.dumps(ROWS).decode()}
+FOUND = ResponseMeta(item_count=2, ids=(charge(1), charge(2)))
+
+
+@pytest.mark.parametrize(
+    "result",
+    [ROWS, {"data": ROWS}, TEXT["text"], {"content": [TEXT]}, [{"type": "image"}, TEXT, TEXT]],
+)
+def test_ids_and_the_number_of_records_are_read_from_a_result(
+    result: object, tmp_path: Path
+) -> None:
+    assert answer(tmp_path, result=result) == FOUND
+
+
+@pytest.mark.parametrize(
+    "result",
+    ["done", charge(1), 7, None, {}, {"content": []}, {"content": [{"type": "text", "text": "x"}]}],
+)
+def test_a_result_that_names_nothing(result: object, tmp_path: Path) -> None:
+    assert answer(tmp_path, result=result) == ResponseMeta()
+
+
+def test_ids_and_number_in_place_of_a_result(tmp_path: Path) -> None:
+    ids = [charge(1), 17, charge(1)]
+    got = answer(tmp_path, result=ROWS, result_ids=ids, result_items=9)
+    assert got == ResponseMeta(item_count=9, ids=(charge(1), "17"))
+    many = [charge(i) for i in range(300)]
+    assert answer(tmp_path, result_ids=many).ids == tuple(many[:256])
+    assert answer(tmp_path, result_ids=None, result_items=None) == ResponseMeta()
+
+
+@pytest.mark.parametrize(
+    "line",
+    [{"ok": False, "result": ROWS}, {"result": {"content": ROWS, "isError": True}}],
+)
+def test_a_failed_call_lists_nothing(line: dict[str, Any], tmp_path: Path) -> None:
+    got = answer(tmp_path, **line)
+    assert got.error and got.item_count is None
+
+
+def test_what_a_line_says_of_its_call(tmp_path: Path) -> None:
+    ran, stopped, plain = read(
+        tmp_path, call(ok=True, refused=False, result=[]), call(refused=True), call(refused=None)
+    ).calls()
+    assert (ran.refused, stopped.refused, plain.refused) == (False, True, False)
+    assert ran.tool == "pay.list_charges" and ran.args == {}
+
+
+def test_how_many_calls_have_a_result_and_how_many_results_name_an_id(tmp_path: Path) -> None:
+    lines = [call(result=None), call(result=[]), call(result_ids=[]), call(result_items=0)]
+    log = read(tmp_path, *lines, call(), call(ok=True))
+    assert (log.answered, log.with_ids) == (3, 0)
+    texts = [f"Found 1 charge: {charge(1)}", {"id": "ch_17"}, {"id": charge(1)}, [[charge(1)]]]
+    log = read(tmp_path, *(call(result=x) for x in texts), call(result_ids=["ch_17"]))
+    assert (log.answered, log.with_ids) == (5, 3)
+
+
+# -- extremes -------------------------------------------------------------------------------------
+
+
+def test_a_line_of_five_megabytes(tmp_path: Path) -> None:
+    big = [{"id": charge(i), "text": "x" * 1000} for i in range(5000)]
+    log = read(tmp_path, call(), call(result=big), call(args={"body": " " * 5_000_000}))
+    calls = list(log.calls())
+    assert [c.line for c in calls] == [1, 2, 3]
+    assert calls[1].answer.item_count == 5000 and len(calls[1].answer.ids) == 256
+    assert left_out(read(tmp_path, call(), "x" * 5_000_000)) == {"not JSON": (1, [2])}
+
+
+def test_arguments_nested_forty_and_four_hundred_deep(tmp_path: Path) -> None:
+    for depth in (40, 400):
+        deep = '{"a": ' * depth + "1" + "}" * depth
+        head = f'{{"ts": {T0}, "session": 1, "agent": "a", "tool": "t", "args": '
+        (c,) = read(tmp_path, head + deep + "}").calls()
+        assert str(c.args).count("a") == depth
+
+
+def test_a_log_that_changes_while_it_is_read(tmp_path: Path) -> None:
+    log = read(tmp_path, call(), call())
+    write(tmp_path / "log.jsonl", ["a secret"])
+    with pytest.raises(LogError, match="^the log changed while it was read$"):
+        list(log.calls())
+    (tmp_path / "log.jsonl").unlink()
+    with pytest.raises(LogError, match="^the log changed while it was read$"):
+        list(log.calls())
