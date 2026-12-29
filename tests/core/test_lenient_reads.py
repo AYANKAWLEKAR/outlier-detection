@@ -12,7 +12,7 @@ from typing import Final
 import pytest
 
 from agentfw.core.config import EngineConfig, profile_config
-from agentfw.core.detectors.novelty import FRESH_DAYS, FreshRecord
+from agentfw.core.detectors.novelty import FRESH_DAYS, FreshRecord, NoveltyRecord
 from agentfw.core.engine import Engine
 from agentfw.core.envelope import Decision, DetectorResult, DetectorScore, Outcome
 from agentfw.core.hints import ToolHint
@@ -435,6 +435,15 @@ def test_a_number_that_takes_a_few_values_names_no_records() -> None:
     for day in range(10):
         issues(eng, day, [1.5 + (day * 7 + i) % 50 for i in range(2)], YES)
     assert issues(eng, 10, [1.5 + i / 3 for i in range(1, 40, 3)], RAN) == [False] * 13
+
+
+def test_a_number_with_very_many_digits_is_not_kept_whole() -> None:
+    """Of 40 characters and more only a hash is kept, of a number too."""
+    eng = triage()
+    for minute, n in enumerate((1e308, 10**300, "1e200")):
+        read(eng, 10, minute, {"issue": n, "sizes": [1, 2]}, YES)  # type: ignore[dict-item]
+    kept = [v for _, r in eng.store.items() if isinstance(r, NoveltyRecord) for v in r.seen]
+    assert len(kept) > 30 and max(map(len, kept)) < 40
 
 
 def test_more_new_records_become_ordinary_in_a_share_of_the_days_sessions() -> None:

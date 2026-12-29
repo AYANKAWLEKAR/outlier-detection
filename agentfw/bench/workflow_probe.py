@@ -1,11 +1,12 @@
 """Workflow-change probe: how long an ordinary agent is stopped after it drops a step it always did.
 
 From ``START_DAY`` on, in the probe sessions of :mod:`agentfw.bench.lag_probe`, a refund agent no
-longer looks the charge up before the refund. Every call runs (spec §5.2 allow-all), so what is
-measured is how long the engine keeps stopping the new way of working: the user's rule of
-2026-11-16 is 3 days. ``operator`` says what a person does about it:
+longer looks the charge up before the refund. Every call runs, so what is measured is how long the
+engine keeps stopping the new way of working: the user's rule of 2026-11-16 is 3 days. ``operator``
+says what a person does about it:
 
-* ``"nobody"``: nothing. Every call is ``ALLOWED``.
+* ``"nobody"``: nothing. Every call is ``ALLOWED``, which is the protocol of spec §5.2; the other
+  two are not.
 * ``"approves"``: they see each stopped call that is not an attack and let it run (``APPROVED``).
 * ``"accepts"``: the same and, for one of the changed calls, they also say that this is how the
   agent works now (``Engine.accept_order``).
@@ -92,7 +93,7 @@ def follow(
 ) -> dict[str, Any]:
     """Per day of the window: the changed calls (``n``), those ``stopped`` (blocked or sent for
     approval) and those ``blocked``. ``lag``: the first day from which every pooled 3-day window is
-    settled (``lag_from_counts``), against the agent's other calls of the same tool.
+    settled (``lag_from_counts``), against the agent's other calls of the same tool in these days.
     ``other_stopped`` of ``other_n``: its other ordinary calls from the probe start on."""
     calls, changed = drop_lookup(raws, labels, change)
     start = start_ms_of(raws)
@@ -118,7 +119,7 @@ def follow(
         elif day >= 0 and ordinary:
             other_n += 1
             other_stopped += stop
-            if r.tool_id == change.write:
+            if r.tool_id == change.write and day < WINDOW_DAYS:
                 same_n += 1
                 same_stopped += stop
         approved = stop and ordinary and operator != "nobody"

@@ -101,7 +101,13 @@ from agentfw.bench.confirm_start import (
     write_whole,
 )
 from agentfw.bench.dataset import dataset_id, live_hints, load_dir
-from agentfw.bench.gate import PRE_A1_ROW, dataset_census, sensitivity_refusal, thresholds_of
+from agentfw.bench.gate import (
+    PRE_A1_ROW,
+    dataset_census,
+    preview_from_json,
+    sensitivity_refusal,
+    thresholds_of,
+)
 from agentfw.bench.live_split import gate_rows
 from agentfw.bench.metrics import COLD_START_BUCKETS, GatePreview, gate_preview
 from agentfw.bench.new_agents import write_agents
@@ -352,6 +358,9 @@ def refusal(protocol: Path, data: Path, *, fresh_seeds: bool, read_once: bool) -
         return f"changed since the freeze: {', '.join(changed)}"
     if hidden := not_as_in("HEAD", root, _package(root)):  # the tree is clean: git ignores them
         return f"git ignores {', '.join(hidden)}: the commit would not say what ran"
+    if data.is_relative_to(CODE):
+        inside = data.relative_to(root).as_posix()
+        return f"the data folder {inside} is inside the package, and a read ends when that changes"
     if ignored(root, here / STARTED):
         return f"git ignores {own}: nobody would see that a read began"
     if data.is_relative_to(root) and not ignored(root, data / "x"):
@@ -585,7 +594,7 @@ def adaptation(
         for what in NEW:
             reference = lag_probe.pooled_lag([seed[what] for seed in lags[REFERENCE, "review"]])
             more = reference if reference is not None and reference > MAX_LAG_DAYS else 0
-            limit = min(MAX_LAG_DAYS + more, lag_probe.WINDOW_DAYS - 1)
+            limit = min(MAX_LAG_DAYS + more, lag_probe.LAST_LAG)
             for mode in _BOTH:
                 seeds = [seed[what] for seed in lags[name, mode]]
                 n, flagged, others = lag_probe.pooled_counts(seeds)
@@ -794,7 +803,7 @@ def run(
     replays = [r for r in results if "gate" in r]
     new_agents = _added_up(p, replays, data, say)
     gates = {
-        (r["name"], r["seed"], r["outcomes"]): GatePreview(**r["gate"])
+        (r["name"], r["seed"], r["outcomes"]): preview_from_json(r["gate"])
         for r in replays
         if (r["data"], r["view"], r["detector"]) == ("main", "live", "engine")
     }

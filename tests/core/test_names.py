@@ -27,6 +27,11 @@ PLAIN = (
     "ship_address1",
     "line2_text",
     "range.start_timestamp",
+    "line_1_2",
+    "x1.y2.z345",  # few digits in each part
+    "ASIA_PACIFIC_total",  # not the beginning of a key
+    "sales_ASIA_PACIFIC_total",
+    "risk_live_monitoring",
     "stripe.create_customer",
     "automaticPaymentMethodsEnabled",  # words in one piece
     "HTTP2MaxConcurrentStreams",
@@ -74,6 +79,16 @@ def test_a_name_that_reads_like_one_stays(name: str) -> None:
         ("tokens.qWxTyUiOpAsDfGhJkLzX", "tokens.*"),  # pieces too short for words
         ("tokens.kqwzjxmvbt7rhgfdsplcn", "tokens.*"),  # a digit in the middle of a long one
         ("tokens.KQWZJXMVBTRHGFDS", "tokens.*"),
+        ("phone_555_123_4567", "phone_*_*_*"),  # a number that belongs to someone, in pieces
+        ("card_411_222_333_444[].cvc", "card_*_*_*_*[].cvc"),
+        ("ssn_12_34_5678", "ssn_*_*_*"),
+        ("born_1980_12_24", "born_*_*_*"),
+        ("sha256_10042", "sha256_*"),  # the rest is no number of anybody
+        ("box_x1_y1_x2_y2", "box_x*_y*_x*_y*"),
+        ("my_ghp_abcdefghijklmnop", "*"),  # a key with a word in front
+        ("token_sk_live_abcdefghi", "*"),
+        ("auth_glpat-abcdefghij", "*"),
+        ("x-AKIA" + "IOSFODNNQEXAMPLE", "*"),
     ],
 )
 def test_what_may_be_data_is_masked(name: str, text: str) -> None:
@@ -89,12 +104,13 @@ KEYS = {  # how it begins, what the rest is made of, how long that is
 }
 
 
+@pytest.mark.parametrize("word", ["", "my_", "auth-token_", "x-"])
 @pytest.mark.parametrize("start", KEYS)
-def test_a_key_used_as_a_name_is_never_shown(start: str) -> None:
+def test_a_key_used_as_a_name_is_never_shown(start: str, word: str) -> None:
     letters, size = KEYS[start]
     rng = random.Random(5)
     for _ in range(500):
-        key = start + "".join(rng.choices(letters, k=size))
+        key = word + start + "".join(rng.choices(letters, k=size))
         assert shown(f"headers.{key}.on") == "headers.*.on"
 
 

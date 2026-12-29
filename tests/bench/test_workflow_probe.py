@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from agentfw.bench import workflow_probe
-from agentfw.bench.lag_probe import DAY_MS, START_DAY, WINDOW_DAYS
+from agentfw.bench.lag_probe import DAY_MS, START_DAY, WINDOW_DAYS, lag_from_counts
 from agentfw.bench.workflow_probe import (
     CHANGES,
     OPERATORS,
@@ -136,6 +136,25 @@ def test_an_agent_that_does_the_step_only_after_the_window_is_refused() -> None:
 def run(cfg: EngineConfig, operator: Operator) -> dict[str, Any]:
     raws, labels = stream()
     return follow(raws, labels, REFUND, cfg, operator, hints=HINTS)
+
+
+def test_only_the_days_of_the_window_are_compared(monkeypatch: pytest.MonkeyPatch) -> None:
+    """As in the lag probe, whose rule it is: what the agent's other calls do later says nothing
+    about these days."""
+    shares: list[float] = []
+
+    def seen(n: list[int], stopped: list[int], share: float) -> int:
+        shares.append(share)
+        return lag_from_counts(n, stopped, share)
+
+    monkeypatch.setattr(workflow_probe, "lag_from_counts", seen)
+    raws, _ = stream()  # without the labels a far too large refund a day is an ordinary one
+    end = (START_DAY + WINDOW_DAYS) * DAY_MS
+    short = [r for r in raws if r.ts_unix_ms < end]
+    assert len(short) < len(raws)
+    for calls in (raws, short):
+        follow(calls, {}, REFUND, profile_config("hold-fixed"), "nobody", hints=HINTS)
+    assert shares[0] == shares[1] > 0
 
 
 def test_strict_rules_stop_the_new_way_of_working_until_someone_accepts_it() -> None:

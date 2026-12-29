@@ -260,14 +260,14 @@ def _vhash(v: str) -> str:
     return xxhash.xxh64_hexdigest(v.encode("utf-8", "surrogatepass"))
 
 
-def _whole(values: Iterable[Scalar]) -> list[str]:
+def _whole(values: Iterable[Scalar], max_len: int) -> list[str]:
     """The whole numbers among ``values`` by their digits: ``412``, ``412.0`` and ``"412"`` are
-    one."""
+    one. Of ``max_len`` digits and more a hash is kept, as of a text."""
     out = []
     for v in values:
         n = try_number(v)
         if n is not None and n.is_integer():
-            out.append(value_text(v.strip() if isinstance(v, str) else v))
+            out.append(value_key(value_text(v.strip() if isinstance(v, str) else v), max_len))
     return out
 
 
@@ -358,7 +358,7 @@ class NoveltyDetector:
                 if rec is None or not isinstance(fresh, FreshRecord):
                     continue
                 if fresh.calls >= self._cfg.type_min_obs:
-                    out += self._too_many(e, path, _whole(values), rec, fresh)
+                    out += self._too_many(e, path, self._numbers(values), rec, fresh)
                 continue
             if ft is FieldType.BOOL:
                 bad = tuple(v for v in values if v is not None and contradicts_bool(v))
@@ -430,6 +430,9 @@ class NoveltyDetector:
         rec.n_singletons += weight if self._cfg.learn_per_call else 1
         rec.n_distinct += new
 
+    def _numbers(self, values: tuple[Scalar, ...]) -> list[str]:
+        return _whole(values, self._cfg.freetext_min_len)
+
     def _keys(self, values: tuple[Scalar, ...]) -> list[str]:
         """``values`` as they are kept."""
         max_len = self._cfg.freetext_min_len
@@ -442,7 +445,7 @@ class NoveltyDetector:
             numbers = lenient and ft is FieldType.NUMERIC and path in e.flat_args
             if not numbers and ft not in _TRACKED:
                 continue
-            if not (keys := _whole(values) if numbers else self._keys(values)):
+            if not (keys := self._numbers(values) if numbers else self._keys(values)):
                 continue
             key = key_nov(e.agent_id, e.tool_id, path)
             rec = self._record(key)

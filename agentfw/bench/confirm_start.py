@@ -158,9 +158,9 @@ def spent(root: Path, own: str, seeds: Iterable[int]) -> str | None:
 
 def not_the_same_read(root: Path, own: str, protocol: str, code: str) -> str | None:
     """Why ``protocol`` may not start after what the marker ``own`` of its folder says, now or
-    earlier: that was another protocol, the read ended, a start is missing by now, the protocol says
-    something else than at the first one, or more of the package ``code`` than ``REPAIRABLE`` has
-    changed since. ``None``: it is the same read, or the first."""
+    earlier: that was another protocol, the read ended, a start is missing by now or another one
+    stands first, the protocol says something else than at the first one, or more of the package
+    ``code`` than ``REPAIRABLE`` has changed since. ``None``: it is the same read, or the first."""
     now, name = json.loads((root / protocol).read_bytes()), PurePosixPath(protocol).name
     try:
         found = [(Marker.model_validate_json(x), there) for p, x, there in _known(root) if p == own]
@@ -176,6 +176,9 @@ def not_the_same_read(root: Path, own: str, protocol: str, code: str) -> str | N
         return f"git knows of a start from {lost[0].commit[:12]} that is missing in {own}"
     if not starts:
         return None
+    if firsts := {marker.starts[0] for marker, _ in found} - {starts[0]}:
+        commit = firsts.pop().commit[:12]
+        return f"git knows that the read was first started from {commit}, and {own} says otherwise"
     first = starts[0].commit
     since = f"a read was started from {first[:12]}, and since then"
     try:

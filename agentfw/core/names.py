@@ -5,8 +5,9 @@ A name is the caller's, and for some tools it is data: ``metadata.<order number>
 ``shown`` keeps the parts that read like a name and puts ``*`` for the others, and for a long number
 in a name (``customfield_*``); ``record_name`` adds a hash, so that two masked names stay two. Words
 joined by ``_``, ``-`` or dots do read like a name, so a line for people has a name it asks about in
-quotes (``render``). A key or token is hidden if it begins like one or is long and not made of
-words; one of small letters alone looks like a word and is shown.
+quotes (``render``). A key or token is hidden if it begins like one, also behind a word
+(``my_ghp_...``), or is long and not made of words; one of small letters alone looks like a word and
+is shown.
 """
 
 from __future__ import annotations
@@ -25,14 +26,19 @@ _WORD = re.compile(r"([A-Za-z0-9_$-]{1,40})(\[\])*")
 _WORDS = re.compile(r"[a-z]+\d*(_([a-z]+\d*|\d+))*")
 _DIGITS = 3  # ``sha256`` and ``line1`` are names; more digits are a number that belongs to someone
 _NUMBER = re.compile(rf"\d{{{_DIGITS + 1},}}")
-# how keys and tokens begin that their makers mark
+# how keys and tokens begin that their makers mark, at the start of a name or of a word in it
 _KEY = re.compile(
-    r"(?:A[KS]IA|AIza|eyJ|gh[oprsu]_|github_pat_|glpat-|xox[a-z]-|[prs]k_(?:live|test)_|whsec_)"
-    r"[A-Za-z0-9_-]{8}"
+    r"(?:^|[_$-])(?:A[KS]IA[A-Z0-9]{8}"
+    r"|(?:AIza|eyJ|gh[oprsu]_|github_pat_|glpat-|xox[a-z]-|[prs]k_(?:live|test)_|whsec_)"
+    r"[A-Za-z0-9_-]{8})"
 )
 _LONG = 16  # letters and digits, from which on a name has to be made of words
 _ONE_CASE = re.compile(rf"[A-Z\d]{{{_LONG},}}|[a-z\d]{{{_LONG},}}")
 _PIECE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")  # ``user``, ``ID``, ``For``, ``2``
+
+
+def _digits(text: str) -> int:
+    return sum(c.isdigit() for c in text)
 
 
 def _no_words(word: str) -> bool:
@@ -51,11 +57,12 @@ def _readable(part: str) -> str:
     if m is None:
         return "*"
     word: str = m[1]
-    if _KEY.match(word):
+    if _KEY.search(word):
         return "*"
     if _WORDS.fullmatch(word):
-        return _NUMBER.sub("*", part)
-    if is_id_like(word) or sum(c.isdigit() for c in word) > _DIGITS or _no_words(word):
+        part = _NUMBER.sub("*", part)  # ``555_123_4567`` is one number, whatever is between
+        return re.sub(r"\d+", "*", part) if _digits(part) > _DIGITS else part
+    if is_id_like(word) or _digits(word) > _DIGITS or _no_words(word):
         return "*"
     return part
 

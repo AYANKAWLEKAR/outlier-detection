@@ -492,9 +492,30 @@ def test_the_reasons_of_one_call_are_bounded() -> None:
     names: list[tuple[object, str | None]] = [("argument", f"x{i:03d}") for i in range(ASKED_MAX)]
     assert asked(res) == [*names, ("more", None)]
     assert res.trajectory is not None
-    assert "5 further arguments are not yet known" in render_reason(res.reasons[-1], res.trajectory)
+    assert "5 further things in its arguments are new or unusual" in render_reason(
+        res.reasons[-1], res.trajectory
+    )
     keys = sum(k.startswith(f"{PAY}|novelty|") for k in hold_keys(eng))
     assert keys == ASKED_MAX + 1
+
+
+def test_what_is_beyond_the_bound_may_be_a_text_in_a_known_argument() -> None:
+    """The line for the rest speaks of all of them, so it does not call them unknown arguments."""
+    names = [f"n{i:03d}" for i in range(ASKED_MAX + 2)]
+    numbers: dict[str, Any] = {name: range(60) for name in names}
+    eng = mailer(EACH, **numbers)
+    usual: Args = {"to": "u@firm1.example"} | dict.fromkeys(names, 7)
+    assert asked(send(eng, usual, tool=MAIL)) == []
+    res = send(eng, usual | dict.fromkeys(names, "ask Bob"), tool=MAIL)
+    assert asked(res) == [*(("text", n) for n in names[:ASKED_MAX]), ("more", None)]
+    assert res.trajectory is not None
+    said = render_reason(res.reasons[-1], res.trajectory)
+    assert "2 further things in its arguments are new or unusual" in said
+
+
+def test_a_range_of_lines_is_no_switch() -> None:
+    eng = mailer(EACH.replace(learn_per_call=True), lines=[[1, 20 + i] for i in range(60)])
+    assert asked(send(eng, {"to": "u@firm1.example", "lines": [0, 40]}, tool=MAIL)) == []
 
 
 def test_once_approved_it_is_not_asked_again() -> None:

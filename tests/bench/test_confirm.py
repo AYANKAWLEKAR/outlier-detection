@@ -494,6 +494,35 @@ def test_a_start_git_knows_cannot_be_dropped(repo: Path, how: str) -> None:
     assert said is not None and "evidence/read-started.json" in said and first[:12] in said
 
 
+def test_the_first_start_stays_the_first(repo: Path) -> None:
+    """What changed since is counted from it: with a later one in its place an engine that was
+    changed in between would go on with the read."""
+    first = git(repo, "rev-parse", "HEAD").strip()
+    mark(repo / "evidence", first)
+    save(repo, "the start")
+    (repo / "agentfw" / "engine.py").write_text("x = 2\n")
+    second = save(repo, "another engine")
+    freeze(repo)
+    mark(repo / "evidence", second, first)
+    said = ask(repo)
+    assert said is not None and "evidence/read-started.json" in said and first[:12] in said
+
+
+def test_starts_of_two_checkouts_may_be_put_together(repo: Path) -> None:
+    """The same read, started again on two branches: both starts stay, in any order."""
+    first = git(repo, "rev-parse", "HEAD").strip()
+    starts = []
+    for name in ("one", "two"):
+        git(repo, "checkout", "-qb", name, first)
+        (repo / "agentfw" / "bench" / "confirm.py").write_text(f"x = '{name}'\n")
+        starts.append(save(repo, name))
+        mark(repo / "evidence", first, starts[-1])
+        save(repo, "the start")
+    mark(repo / "evidence", first, *starts)
+    freeze(repo)
+    assert ask(repo) is None
+
+
 @pytest.mark.parametrize("state", ["untracked", "committed", "deleted"])
 @pytest.mark.parametrize("changes", [{"seeds": [6, 7]}, {"rows": doc()["rows"][::-1]}])
 def test_a_folder_holds_one_read(
@@ -717,6 +746,13 @@ def test_data_where_git_would_see_it_is_refused(repo: Path) -> None:
     assert refusal(protocol, repo.parent / "outside", **both) is None
 
 
+def test_data_inside_the_package_is_refused(repo: Path) -> None:
+    """The first dataset would change the package, and that ends a read that has begun."""
+    both = {"fresh_seeds": True, "read_once": True}
+    said = refusal(repo / "evidence" / "protocol.json", repo / "agentfw" / "data", **both)
+    assert said is not None and "agentfw/data" in said and "package" in said
+
+
 # --- the verdict ----------------------------------------------------------------------------------
 
 
@@ -811,7 +847,7 @@ def test_a_later_pass_needs_the_limit_of_the_earlier_profile_too() -> None:
     assert not first.late and second.counts  # its own miss is no reason
     review = PROTOCOL_LABELS["review"]
     assert second.late == (
-        f"a new call rate (more than 21 days under {review}, 3 days are allowed)",
+        f"a new call rate (more than 18 days under {review}, 3 days are allowed)",
     )
 
 
@@ -893,7 +929,7 @@ def test_or_three_days_more_than_the_default_engine_needs() -> None:
     never = [[40] * WINDOW_DAYS] * 2
     got = line(adaptation(p, lags(p, default_review=never, hold_fixed_review=never)), "review")
     assert got.days == WINDOW_DAYS and not got.met
-    assert got.limit < WINDOW_DAYS  # the last day that could have been shown, not 24
+    assert got.limit == 18  # the last day that could have been shown, not 24
 
 
 def test_the_seeds_are_added_up_before_a_lag_is_read() -> None:
@@ -1526,7 +1562,7 @@ def test_the_verdict_names_what_was_judged_and_what_was_not(
     assert first.endswith(
         " A dropped look-up is measured and not judged. The days until it counts as settled, by "
         "the rule of the table of new values, the fewest and the most over all seeds and agents, "
-        "and in brackets what is still stopped on the last 7 days: 14 to more than 21 when nobody "
+        "and in brackets what is still stopped on the last 7 days: 14 to more than 18 when nobody "
         "acts (54/84 = 64.29 %); 9 to 14 when a person approves each stopped call (3/42 = 7.14 %); "
         "0 when a person accepts the new way of working (0/42 = 0.00 %)."
     )
@@ -1535,7 +1571,7 @@ def test_the_verdict_names_what_was_judged_and_what_was_not(
     assert f"It misses the limit for {missed} and keeps it for a new value and a new amount." in (
         second
     )
-    assert "7 days: more than 21 when nobody acts (42/42 = 100.00 %); 2 to 4 when" in second
+    assert "7 days: more than 18 when nobody acts (42/42 = 100.00 %); 2 to 4 when" in second
     assert second.endswith("; not measured when a person accepts the new way of working.")
 
 
@@ -1550,6 +1586,8 @@ def test_the_table_of_the_dropped_look_up_says_what_is_counted(
     text = render(HEAD | ran[0] | {"probes": probes})
     part = section(text, "Days until a dropped look-up counts as settled")
     assert "by the rule of the table of new values" in part and "not judged" in part
+    allow = PROTOCOL_LABELS["allow"]
+    assert f"Every call runs. Only the rows in which nobody acts are {allow}: in" in part
     assert "stopped after" in part and "no longer" not in text
     (first, second) = table(part)
     left = "stopped, last 7 days"
@@ -1559,7 +1597,7 @@ def test_the_table_of_the_dropped_look_up_says_what_is_counted(
         "what is done": "nobody acts",
         "support-refunds-a": "14",
         "support-refunds-b": "18",
-        "support-refunds-c": "more than 21",
+        "support-refunds-c": "more than 18",
         left: "24/42 = 57.14 %",
     }
     assert second["support-refunds-b"] == "1" and second[left] == "0/42 = 0.00 %"
@@ -1597,7 +1635,7 @@ def test_the_adaptation_table_says_what_is_computed(
     assert slow["flagged, last 7 days"] == "0/560 = 0.00 %"
     assert slow["flagged, the agent's other calls of that tool"] == "0/2000 = 0.00 %"
     assert slow["days of the default engine with a reviewer"] == "0"
-    assert (never["days"], never["met"]) == ("more than 21", "no")
+    assert (never["days"], never["met"]) == ("more than 18", "no")
     assert never["flagged, last 7 days"] == "560/560 = 100.00 %"
     for said in ("not significantly (5 %)", "5 percentage points", "the 3 days from it on"):
         assert said in text
@@ -1606,15 +1644,15 @@ def test_the_adaptation_table_says_what_is_computed(
 
 
 def test_the_longest_limit_is_told(ran: tuple[dict[str, Any], Path, list[str]]) -> None:
-    """Three days more than 18 are 21, and the probe cannot show 21 days."""
+    """Three days more than 18 are 21, and what is not settled by day 18 never is in the probe."""
     out = decided(ran[0], {}, default_review=[[40] * 18] * 2)
     text = section(render(HEAD | out), "New values, amounts and call rates, all seeds")
     rates = [r for r in table(text) if r["new"] == "a new call rate"]
     assert {(r["days of the default engine with a reviewer"], r["limit"]) for r in rates} == {
-        ("18", "20")
+        ("18", "18")
     }
     assert "3 more than the default engine with a reviewer needs where that is more than 3" in text
-    assert "but never more than 20" in text
+    assert "but never more than 18" in text and "More than 18: not settled on any day" in text
 
 
 def test_an_agent_that_is_not_in_the_data_has_no_days(
@@ -1682,6 +1720,10 @@ def test_the_report_gives_the_new_agents_added_up_and_only_so(
         assert r["agents over 2 %"] == f"{over} of {len(x['agents'])}"
         met = f"{x['met']} of {len(NEW)}"
         assert r["draws that meet the criterion, spikes left out"] == met
+    less = [x | {"draws": x["draws"][:1]} for x in ran[0]["new_agents"]]
+    for r in table(section(render(HEAD | ran[0] | {"new_agents": less}), "Agents nobody")):
+        met = r["draws that meet the criterion, spikes left out"]
+        assert met.endswith(" of 1 (1 not measured)")
     assert "new-agents" not in section(report, "Every row")
     assert "new mixes of the same jobs" in part and "none with exactly the jobs of" in part
     assert "14 earlier sets" in part and "none of them is in this table" in part
@@ -1706,11 +1748,36 @@ def test_every_row_says_what_it_leaves_out_and_how_uneven_it_is(
     assert len(rows) == len(cells)
     for r, c in zip(rows, cells, strict=True):
         assert r["attacks left out"] == str(c["cold_attacks"])
-        shares = {a: blocked / n for a, (n, blocked, _) in c["agents"].items()}
+        alone = c["outcomes"] == "shadow"
+        shares = {
+            a: (blocked + alone * asked) / n for a, (n, blocked, asked) in c["agents"].items()
+        }
         assert r["agents over 2 %"] == f"{sum(x > 0.02 for x in shares.values())} of {len(shares)}"
         name, share = r["worst agent"].split()[:2]
         assert float(share) == pytest.approx(100 * max(shares.values()), abs=0.06)
         assert shares[name] == max(shares.values())
+
+
+@pytest.mark.parametrize(
+    ("mode", "over", "worst"),
+    [
+        ("allow", "0 of 3", "a 1.0 %"),
+        ("review", "0 of 3", "a 1.0 %"),
+        ("shadow", "1 of 3", "b 6.0 %"),
+        ("unattended", "1 of 3", "b 6.0 %"),
+    ],
+)
+def test_where_nobody_answers_a_question_counts_like_a_block(
+    ran: tuple[dict[str, Any], Path, list[str]], mode: str, over: str, worst: str
+) -> None:
+    """There it stops the call. An agent that is asked about every other call would look fine."""
+    agents = {"a": [100, 1, 0], "b": [100, 0, 6], "c": [0, 0, 0], "d": [300, 1, 5]}
+    first, *_ = ran[0]["cells"]
+    odd = first | {"agents": agents, "outcomes": mode, "data": "no-attacks"}
+    part = section(render(HEAD | ran[0] | {"cells": [*ran[0]["cells"], odd]}), "Every row")
+    row = table(part)[-1]
+    assert (row["agents over 2 %"], row["worst agent"]) == (over, worst)
+    assert "Where nobody answers a question it stops the call" in part
 
 
 def test_every_row_keeps_the_answers_and_the_spikes_apart(
@@ -1755,6 +1822,11 @@ def test_the_report_says_how_often_a_new_tool_asks_a_person(
                         share = f"{b[key][k]}/{n} = {100 * b[key][k] / n:.2f} %" if n else "0/0"
                         assert r[f"{calls} {word}"] == share
     assert next(rows, None) is None
+    # of two seeds the default engine was measured on one only
+    two = twice(ran[0])
+    two["cells"] = [c for c in two["cells"] if (c["name"], c["seed"]) != ("default", OTHER)]
+    engines = {r["engine"] for r in table(section(render(HEAD | two), "Cold start"))}
+    assert engines == {"`hold-fixed`", "`default` (1 of 2 seeds not measured)"}
 
 
 def test_the_report_has_the_ablation_and_the_floods(

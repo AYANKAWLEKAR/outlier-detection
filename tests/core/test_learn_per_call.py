@@ -17,7 +17,7 @@ from agentfw.core.detectors.magnitude import MagnitudeDetector, MagRecord
 from agentfw.core.detectors.novelty import NoveltyDetector, NoveltyRecord
 from agentfw.core.detectors.sequence import FlowRecord, SequenceDetector
 from agentfw.core.engine import Engine
-from agentfw.core.envelope import ActionEnvelope, Decision, FieldType, Outcome
+from agentfw.core.envelope import ActionEnvelope, Decision, FieldType, Outcome, Scalar
 from agentfw.core.hints import ToolHint
 from agentfw.core.normalize import SessionTracker
 from agentfw.core.priors import PooledPriors
@@ -242,6 +242,28 @@ def test_a_list_says_once_what_kind_of_values_a_field_has(on: bool, n: int) -> N
     rec = ti._store.get(key_type(AGENT, TOOL, LIST))
     assert isinstance(rec, TypeRecord) and rec.n_total == n
     assert {"usd", "eur", "gbp"} <= rec.distinct
+
+
+@pytest.mark.parametrize(
+    ("values", "kind"),
+    [
+        ((1, 40), FieldType.NUMERIC),  # a range of lines
+        ((None, 0, 1, "2.5"), FieldType.NUMERIC),
+        ((1, 0), FieldType.BOOL),
+        ((True, 40), FieldType.NUMERIC),
+        ((0, "main"), FieldType.BOOL),  # no number says otherwise: the first speaks for the list
+    ],
+)
+def test_a_list_that_begins_with_one_may_be_numbers(
+    values: tuple[Scalar, ...], kind: FieldType
+) -> None:
+    """By its first value alone it would be a switch, and ``[0, 40]`` would turn it."""
+    ti = TypeInference(DictStore(), ON)
+    for _ in range(20):
+        ti.observe(AGENT, TOOL, LIST, values)
+    assert ti.type_of(AGENT, TOOL, LIST) is kind
+    rec = ti.record(AGENT, TOOL, LIST)
+    assert rec is not None and rec.n_total == 20
 
 
 @pytest.mark.parametrize(("on", "values", "amounts"), [(False, (5, 2), 3), (True, (2, 1), 1)])

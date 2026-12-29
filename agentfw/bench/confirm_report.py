@@ -23,12 +23,14 @@ from agentfw.bench.intervals import exact_interval
 from agentfw.bench.lag_probe import (
     ALPHA_SETTLE,
     FLAG_SHARE_MAX,
+    LAST_LAG,
     SESSION_SHARE,
     WINDOW_DAYS,
     pooled_lag,
 )
 from agentfw.bench.metrics import GATE_BENIGN_FPR, GATE_FAMILIES, GatePreview
-from agentfw.bench.replay import PROTOCOL_LABELS, OutcomeMode
+from agentfw.bench.replay import PROTOCOL_LABELS, OutcomeMode, stops
+from agentfw.core.envelope import Decision
 
 __all__ = ["NEW", "REFERENCE", "SPIKES", "in_days", "render"]
 
@@ -54,10 +56,16 @@ def _table(head: Sequence[str], rows: Iterable[Sequence[object]]) -> list[str]:
 
 
 def in_days(lag: int | None) -> str:
-    """The probes look at ``WINDOW_DAYS`` days: that many means not within them."""
+    """``WINDOW_DAYS`` stands for a probe that was not settled on ``LAST_LAG``, the last day it can
+    tell, either."""
     if lag is None:
         return "not measured"
-    return f"more than {WINDOW_DAYS}" if lag >= WINDOW_DAYS else str(lag)
+    return f"more than {LAST_LAG}" if lag > LAST_LAG else str(lag)
+
+
+def _lost(k: int, of: str = "") -> str:
+    """How many of the draws or seeds are missing in a line, if any are."""
+    return f" ({k}{of} not measured)" if k else ""
 
 
 def _share(k: int, n: int) -> str:
@@ -77,9 +85,13 @@ def _caught(k: int, n: int) -> str:
     return f"{k}/{n} ({lo:.2f} to {hi:.2f})"
 
 
-def _spread(agents: Mapping[str, Sequence[int]]) -> tuple[str, str]:
-    """How many agents have more than the gate's limit of ordinary calls blocked, and the worst."""
-    shares = {name: blocked / n for name, (n, blocked, _) in agents.items() if n}
+def _spread(c: Cell) -> tuple[str, str]:
+    """How many agents have more than the gate's limit of ordinary calls blocked, and the worst.
+    Where a question stops the call as well (``replay.stops``), it counts like a block."""
+    too = stops(c["outcomes"], "test", Decision.REQUIRE_APPROVAL)
+    shares = {
+        name: (blocked + too * ask) / n for name, (n, blocked, ask) in c["agents"].items() if n
+    }
     worst = max(shares, key=lambda name: shares[name], default="")
     over = sum(x > GATE_BENIGN_FPR for x in shares.values())
     return f"{over} of {len(shares)}", f"{worst} {100 * shares.get(worst, 0):.1f} %"
@@ -129,7 +141,7 @@ def _beside(r: Mapping[str, Any]) -> str:
         if not cells:
             return "The default engine was not read under both protocols."
         met, n = sum(c["gate"]["passed"] for c in cells), len(r["seeds"])
-        lost = f" ({n - len(cells)} not measured)" if len(cells) < n else ""
+        lost = _lost(n - len(cells))
         said.append(f"on {met} of {n} seeds under {PROTOCOL_LABELS[mode]}{lost}")
     return f"The default engine meets the amended criterion {' and '.join(said)}."
 
@@ -199,12 +211,12 @@ def _adaptation(r: Mapping[str, Any]) -> list[str]:
         f"followed for {WINDOW_DAYS} days. Days: the first day that counts as settled. A day "
         "counts as settled when the flagged share of the 3 days from it on is not significantly "
         f"({chance}) more than {most} above that of the agent's other calls of the same tool, and "
-        f"stays so. More than {WINDOW_DAYS}: not within the {WINDOW_DAYS}-day window. 0 can also "
-        "mean that the change was hardly noticed as new. A share of a twentieth can stay "
-        "flagged for good and still count as met. The limit is the user's: 3 days, or 3 more than "
-        "the default engine with a reviewer needs where that is more than 3, but never more than "
-        f"{WINDOW_DAYS - 1}: the window cannot show more. What is rarer than the probe stays "
-        "flagged for longer.",
+        f"stays so. More than {LAST_LAG}: not settled on any day up to that one, the last with 3 "
+        "days to look at. 0 can also mean that the change was hardly noticed as new. A share of a "
+        "twentieth can stay flagged for good and still count as met. The limit is the user's: 3 "
+        "days, or 3 more than the default engine with a reviewer needs where that is more than 3, "
+        f"but never more than {LAST_LAG}: these days cannot show more. What is rarer than the "
+        "probe stays flagged for longer.",
         "",
         *_table(head, rows),
     ]
@@ -280,6 +292,8 @@ def _every_row(r: Mapping[str, Any]) -> list[str]:
         "Warm calls of the test part. Attacks: blocked / sent for approval / missed. Left out: "
         "attacks on a tool the agent had hardly used, which no table of the gate judges. Only the "
         "judged rows decide anything; the others neither rescue a failure nor support a default. "
+        "Where nobody answers a question it stops the call, so there the last two columns before "
+        "the criterion count it like a block. "
         f"The spikes' companions (spec A1.5 rule 4) are the rows of `{PRE_A1_ROW}` and those on "
         "the sensitivity data.",
         "",
@@ -302,7 +316,7 @@ def _every_row(r: Mapping[str, Any]) -> list[str]:
                 c["cold_attacks"],
                 _share(b["blocked"], b["n"]),
                 _share(b["asked"], b["n"]),
-                *_spread(c["agents"]),
+                *_spread(c),
                 _criterion(c),
             ]
         )
@@ -340,8 +354,9 @@ def _new_agents(r: Mapping[str, Any]) -> list[str]:
                 "withheld",
                 _share(b["blocked"], b["n"]),
                 _share(b["asked"], b["n"]),
-                *_spread(x["agents"]),
-                f"{x['met']} of {len(x['draws'])}",
+                *_spread(x),
+                f"{x['met']} of {len(x['draws'])}"
+                + _lost(len(r["new_agent_draws"]) - len(x["draws"])),
             ]
         )
     head = ["engine", "protocol", *families, SPIKES, "ordinary calls blocked", "sent for approval"]
@@ -414,7 +429,9 @@ def _probes(r: Mapping[str, Any]) -> list[str]:
         out += [
             "## Days until a dropped look-up counts as settled",
             "",
-            f"Every call runs ({PROTOCOL_LABELS['allow']}). The days are not judged. They are "
+            "Every call runs. Only the rows in which nobody acts are "
+            f"{PROTOCOL_LABELS['allow']}: in the others the engine hears of each ordinary call it "
+            "stopped that a person approved it. The days are not judged. They are "
             "counted by the rule of the table of new values: some calls can still be stopped after "
             "them. The last column says how many, for all agents of the row together.",
             "",
@@ -488,9 +505,11 @@ def _cold_start(r: Mapping[str, Any]) -> list[str]:
     for name in (*(v["profile"] for v in r["verdict"]), REFERENCE):
         for mode in _BOTH:
             cells = [c["cold_start"] for c in _pick(r, name) if c["outcomes"] == mode]
+            all_n = len(r["seeds"])
             for buckets in zip(*cells, strict=True):
                 lo, hi = buckets[0]["lo"], buckets[0]["hi"]
-                row = [f"`{name}`", PROTOCOL_LABELS[mode]]
+                lost = _lost(all_n - len(cells), f" of {all_n} seeds")
+                row = [f"`{name}`{lost}", PROTOCOL_LABELS[mode]]
                 row.append(f"{lo:g} or more" if hi is None else f"{lo:g} to {hi:g}")
                 for calls in ("attack", "benign"):
                     n = sum(b[calls]["n"] for b in buckets)

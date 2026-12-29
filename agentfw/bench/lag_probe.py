@@ -40,6 +40,7 @@ from agentfw.core.hints import ToolHint
 __all__ = [
     "ALPHA_SETTLE",
     "DAY_MS",
+    "LAST_LAG",
     "PROBES",
     "binom_sf",
     "control_ids",
@@ -60,6 +61,7 @@ __all__ = [
 DAY_MS = 86_400_000
 START_DAY = 45
 WINDOW_DAYS = 21
+LAST_LAG = WINDOW_DAYS - 3  # the last day that begins three days of the window: no lag is longer
 SESSION_SHARE = 0.3
 FLAG_SHARE_MAX = 0.05
 ALPHA_SETTLE = 0.05
@@ -254,18 +256,18 @@ def lag_from_counts(
     ``binom_sf(k, n, min(1, C + FLAG_SHARE_MAX)) > ALPHA_SETTLE`` (an empty window is settled);
     ``WINDOW_DAYS`` if the last window is not settled.
 
-    Only windows that fit in the probe window are tested (start days 0 to ``WINDOW_DAYS - 3``),
-    so the result is one of 0 to ``WINDOW_DAYS - 3`` (0-18) or ``WINDOW_DAYS`` (21): a probe that
+    Only windows that fit in the probe window are tested (start days 0 to ``LAST_LAG``),
+    so the result is one of 0 to ``LAST_LAG`` (0-18) or ``WINDOW_DAYS`` (21): a probe that
     would settle on day 19 or 20 reports 21. A probe that is never flagged above its control
     reports 0, the same as one that settled at once; this function cannot tell the two apart."""
     p = min(1.0, control_share + FLAG_SHARE_MAX)
     lag = WINDOW_DAYS
-    for d in range(WINDOW_DAYS - 3, -1, -1):
+    for d in range(LAST_LAG, -1, -1):
         n = sum(probe_n[d : d + 3])
         if n and binom_sf(sum(probe_flagged[d : d + 3]), n, p) <= ALPHA_SETTLE:
             break
         lag = d
-    if lag > WINDOW_DAYS - 3:
+    if lag > LAST_LAG:
         return WINDOW_DAYS
     return lag
 
@@ -295,7 +297,7 @@ def pooled_lag(details: Sequence[Mapping[str, Any]]) -> int | None:
 
 def _lag_r8(pooled: Sequence[float | None], control_share: float) -> int:
     """Ruling R8's lag: the first day from which every pooled share is within ``C + 5 %``."""
-    last = WINDOW_DAYS - 3
+    last = LAST_LAG
     lag = WINDOW_DAYS
     for d in range(last, -1, -1):
         share = pooled[d]

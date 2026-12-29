@@ -34,7 +34,7 @@ _NOTICE_VERB = {"warn": "allowed with a warning", "inform": "allowed, audit only
 _ASKS: dict[Ask, str] = {
     "tool": "this tool is not yet known for this agent",
     "argument": 'argument "{field}" is not yet known for this tool',
-    "more": "{n} further arguments are not yet known",
+    "more": "{n} further things in its arguments are new or unusual",
     "text": 'text in "{field}", where numbers are usual',
     "plain": 'unusual text in "{field}": not just an id, address or link',
     "long": 'unusually long text in "{field}"',

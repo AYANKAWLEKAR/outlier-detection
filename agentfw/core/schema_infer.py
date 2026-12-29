@@ -61,6 +61,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter, deque
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, Self
 
@@ -220,6 +221,14 @@ def _contradicts_bool(v: Scalar, num: bool) -> bool:
     return x is not None and math.isfinite(x) and x not in (0.0, 1.0)
 
 
+def _speaker(given: Sequence[Scalar]) -> Sequence[Scalar]:
+    """The one value that says for a list of what kind it is (``learn_per_call``): its first, or the
+    first number that is no switch where that one reads like a switch, as in ``[1, 40]``."""
+    if len(given) > 1 and _is_boolish(given[0]):
+        return [next(filter(contradicts_bool, given), given[0])]
+    return given[:1]
+
+
 def _render(v: Scalar) -> str:
     if isinstance(v, bool):
         return "true" if v else "false"
@@ -275,7 +284,7 @@ class TypeInference:
         rec = self._get(key)
         change: TypeChange | None = None
         given = [v for v in values if v is not None]
-        for v in given[:1] if self._cfg.learn_per_call else given:  # the first speaks for a list
+        for v in _speaker(given) if self._cfg.learn_per_call else given:
             if rec is None:
                 rec = TypeRecord(
                     seed=xxhash.xxh64_intdigest(key.encode("utf-8", "surrogatepass")),
