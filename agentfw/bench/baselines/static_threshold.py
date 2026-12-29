@@ -4,11 +4,14 @@ Per (tool, numeric path): fixed upper bound = ``quantile`` of all train values. 
 categorical path): allowlist of train values. Nothing on sequence. Paths never seen in train
 for a tool have no bound/allowlist and therefore never violate. Score is 1.0 on any violation,
 else 0.0; ``update`` is a no-op (the fit is frozen).
+
+:class:`CheckedThreshold` leaves out the limits that do not hold. It is not in the spec.
 """
 
 from __future__ import annotations
 
 import time
+from collections import Counter
 from collections.abc import Iterator, Sequence
 
 import numpy as np
@@ -25,10 +28,12 @@ from agentfw.core.envelope import (
 )
 from agentfw.core.patterns import is_id_like, try_number
 
-__all__ = ["StaticThreshold"]
+__all__ = ["CHECKED_FROM", "MAY_BREAK", "CheckedThreshold", "StaticThreshold"]
 
 _NAME = "static_threshold"
 _Key = tuple[str, str]
+CHECKED_FROM = 0.7  # of the train calls
+MAY_BREAK = 0.01  # of a tool's calls
 
 
 def _values(e: ActionEnvelope) -> Iterator[tuple[str, Scalar]]:
@@ -110,3 +115,28 @@ class StaticThreshold:
             "allow": {f"{t}\x00{p}": sorted(a) for (t, p), a in sorted(self._allow.items())},
         }
         return len(orjson.dumps(payload, option=orjson.OPT_SORT_KEYS))
+
+
+class CheckedThreshold(StaticThreshold):
+    """An issue number is above every earlier one and a branch name is on no list, so a limit on
+    them blocks every ordinary call. Here a limit is set on the first part of the train calls and
+    tried on the rest: it goes when more than ``MAY_BREAK`` of the tool's calls there break it.
+    The others are set again on all of them.
+
+    Which train calls are attacks is not known here. A limit that they break often goes too."""
+
+    def fit(self, train: Sequence[ActionEnvelope]) -> None:
+        first = round(CHECKED_FROM * len(train))
+        super().fit(train[:first])
+        rest = train[first:]
+        calls = Counter(e.tool_id for e in rest)
+        broken = Counter(
+            (e.tool_id, path)
+            for e in rest
+            for path in {str(d.field) for d in self.score(e).per_detector}
+        )
+        super().fit(train)
+        for key, n in broken.items():
+            if n > MAY_BREAK * calls[key[0]]:
+                self._bounds.pop(key, None)
+                self._allow.pop(key, None)

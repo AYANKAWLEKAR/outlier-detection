@@ -1,5 +1,7 @@
 # 020: two opt-in profiles, `hold-fixed` and `strict`
 
+The numbers and settings here are those of its day; the current ones are in [live results](../live-results.md).
+
 Date: 2026-12-27. Status: chosen by recommendation after the user delegated the choice ("choose your own recommendations and double
 review them adversarially … auto accept"); built on branch `exp/strict-rules`; **both off by default**. The gate is still not met and
 no default changes.

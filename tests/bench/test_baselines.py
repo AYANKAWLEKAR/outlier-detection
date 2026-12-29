@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from agentfw.bench.baselines.random_ import RandomDetector
-from agentfw.bench.baselines.static_threshold import StaticThreshold
+from agentfw.bench.baselines.static_threshold import CheckedThreshold, StaticThreshold
 from agentfw.bench.protocol import BatchFit, Detector
 from agentfw.bench.registry import DETECTORS, make_detector
 from agentfw.core.envelope import ActionEnvelope, Outcome
@@ -65,8 +65,53 @@ def test_static_threshold_update_noop_and_reset() -> None:
     assert det.score(make_env(args={"amount": 5000.0})).fused_score == 0.0
 
 
+def _issues(numbers: range, amount: float = 50.0) -> list[ActionEnvelope]:
+    """Comments on issues whose numbers only go up, each from a branch of its own."""
+    return [
+        make_env(args={"issue": n, "branch": f"fix-{'abcdefghij'[n % 10]}{n}x", "amount": amount})
+        for n in numbers
+    ]
+
+
+def test_a_limit_that_new_calls_keep_breaking_is_dropped() -> None:
+    plain, checked = StaticThreshold(), CheckedThreshold()
+    for det in (plain, checked):
+        det.fit(_issues(range(200)))
+    (next_one,) = _issues(range(200, 201))
+    (dear,) = _issues(range(200, 201), amount=1e6)
+    assert {d.field for d in plain.score(next_one).per_detector} == {"issue", "branch"}
+    assert checked.score(next_one).fused_score == 0.0
+    assert [d.field for d in checked.score(dear).per_detector] == ["amount"]
+
+
+def test_a_limit_is_dropped_above_one_percent_and_else_set_on_every_call() -> None:
+    """The last 100 of 334 calls are the check: one of them may give new reasons, not two."""
+
+    def blocks(last: list[str], reason: str) -> bool:
+        det = CheckedThreshold()
+        calls = ["a"] * (334 - len(last)) + last
+        det.fit([make_env(args={"reasons": reasons.split()}) for reasons in calls])
+        return det.score(make_env(args={"reasons": [reason]})).fused_score == 1.0
+
+    assert blocks(["b"], "c") and not blocks(["b"], "b")
+    assert blocks(["b d"], "c")
+    assert not blocks(["b", "b"], "c")
+
+
+def test_a_check_counts_the_calls_of_each_tool_apart() -> None:
+    """A tool with ten calls in the check may not break a limit once, however many others have."""
+    det = CheckedThreshold()
+    other = [make_env(tool_id="b.b", args={"n": 1}) for _ in range(700)]
+    few = [make_env(tool_id="a.a", args={"n": 1}) for _ in range(10)]
+    more = [make_env(tool_id="b.b", args={"n": 1}) for _ in range(290)]
+    late = [make_env(tool_id="a.a", args={"n": n}) for n in (*[1] * 9, 2)]
+    det.fit([*few, *other, *more, *late])
+    assert det.score(make_env(tool_id="a.a", args={"n": 9})).fused_score == 0.0
+    assert det.score(make_env(tool_id="b.b", args={"n": 9})).fused_score == 1.0
+
+
 def test_registry() -> None:
-    assert set(DETECTORS) >= {"random", "static_threshold"}
+    assert set(DETECTORS) >= {"random", "static_threshold", "static_threshold_checked"}
     assert isinstance(make_detector("random", seed=1), RandomDetector)
     assert isinstance(make_detector("static_threshold", quantile=0.9), StaticThreshold)
     with pytest.raises(KeyError, match="random"):

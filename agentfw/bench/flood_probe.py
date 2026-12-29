@@ -27,6 +27,7 @@ from typing import Any, Final, Literal
 
 from agentfw.bench.dataset import load_dir
 from agentfw.bench.lag_probe import DAY_MS, renumber, start_ms_of
+from agentfw.bench.live_split import answer
 from agentfw.bench.registry import make_detector
 from agentfw.bench.replay import ScoreRow, SplitSpec, replay
 from agentfw.core.config import EngineConfig
@@ -151,15 +152,12 @@ def payloads(
     return new, kinds
 
 
-_ANSWERS: Final = {"block": 0, "require_approval": 1}
-
-
 def _answers(rows: Sequence[ScoreRow], ids: Mapping[str, str]) -> dict[str, list[int]]:
     """Per kind of ``ids``: calls blocked, sent for approval, let through."""
     out: dict[str, list[int]] = {kind: [0, 0, 0] for kind in sorted(set(ids.values()))}
     for r in rows:
         if r.envelope_id in ids:
-            out[ids[r.envelope_id]][_ANSWERS.get(str(r.decision), 2)] += 1
+            out[ids[r.envelope_id]][answer([r])] += 1
     return out
 
 

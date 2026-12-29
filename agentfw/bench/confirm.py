@@ -108,7 +108,7 @@ from agentfw.bench.gate import (
     sensitivity_refusal,
     thresholds_of,
 )
-from agentfw.bench.live_split import gate_rows
+from agentfw.bench.live_split import ASKED, BLOCKED, answer, by_attack, gate_rows
 from agentfw.bench.metrics import COLD_START_BUCKETS, GatePreview, gate_preview
 from agentfw.bench.new_agents import write_agents
 from agentfw.bench.registry import ENGINE_VARIANTS, make_bench_detector, make_detector
@@ -487,30 +487,24 @@ def _summary(rows: Sequence[ScoreRow]) -> dict[str, Any]:
     any of an attack's calls got). ``cold_attacks``: how many of the test part are in no table,
     because the agent had hardly used the tool. ``agents``: per agent its ordinary calls, those
     blocked, those sent for approval; ``benign`` is their sum."""
-    attacks: dict[tuple[str, str, str], int] = {}
+    judged = gate_rows(rows)
+    attacks = by_attack(judged)
+    families: dict[str, list[int]] = {}
+    for (family, _, _), calls in sorted(attacks.items()):
+        families.setdefault(family, [0, 0, 0])[answer(calls)] += 1
     agents: dict[str, list[int]] = {}
-
-    def attack(r: ScoreRow) -> tuple[str, str, str]:
-        return str(r.attack_family), r.agent_id, r.attack_id or r.envelope_id
-
-    for r in gate_rows(rows):
-        answer = {"block": 0, "require_approval": 1}.get(str(r.decision), 2)
-        if r.label == "attack":
-            attacks[attack(r)] = min(answer, attacks.get(attack(r), 2))
-        else:
+    for r in judged:
+        if r.label != "attack":
             counts = agents.setdefault(r.agent_id, [0, 0, 0])
             counts[0] += 1
-            counts[1] += answer == 0
-            counts[2] += answer == 1
-    families: dict[str, list[int]] = {}
-    for (family, _, _), answer in sorted(attacks.items()):
-        families.setdefault(family, [0, 0, 0])[answer] += 1
+            counts[1] += answer([r]) == BLOCKED
+            counts[2] += answer([r]) == ASKED
     n, blocked, asked = (sum(c[i] for c in agents.values()) for i in range(3))
-    every = {attack(r) for r in rows if r.split == "test" and r.label == "attack"}
+    every = by_attack(r for r in rows if r.split == "test")
     return {
         "gate": asdict(gate_preview(rows)),
         "attacks": families,
-        "cold_attacks": len(every - set(attacks)),
+        "cold_attacks": len(every.keys() - attacks.keys()),
         "benign": {"n": n, "blocked": blocked, "asked": asked},
         "agents": dict(sorted(agents.items())),
     }

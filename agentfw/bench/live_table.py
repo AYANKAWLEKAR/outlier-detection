@@ -1,0 +1,383 @@
+"""What the engine and simple alternatives do on recorded agent runs: the numbers of two pages.
+
+``scripts/build_live_table.py`` runs :func:`measure` and writes what it returns as JSON;
+``agentfw.bench.live_table_report`` makes the pages from that JSON alone.
+
+Fixed on 2026-12-28, before anything was measured:
+
+* **Recordings.** The main table is ``live-s3`` in its recorded order. ``live-s3-early`` (the same
+  runs with attacks from the start) and ``live-s2`` follow with the main table only. All three are
+  development data: the profiles were shaped on them.
+* **Who is counted.** Calls of the test part to a tool that the agent had used 30 times before
+  (``live_split.gate_rows``). An attack without such a call is counted apart, in no other number.
+* **What became of an attack.** Blocked when one of its calls is blocked, asked when one is sent
+  to a person and none is blocked, missed otherwise. For the engine that is its ``decision``.
+* **Both protocols, always.** The engine learns from what was decided and a rule can depend on it,
+  so they have a line for each. The other alternatives ask nobody and learn nothing after the
+  train part: one line holds for both.
+* **Where a score blocks.** The static threshold knows 0 and 1 and blocks at 1. Isolation forest
+  and random block above the 99th percentile of the agent's own ordinary scores in the train part.
+* **Spikes are withheld** (spec A1.5 rule 4). Attacks of ``magnitude_spike`` are dropped before
+  anything is counted, so the JSON has no number for them either.
+* **Two ranges for a share of attacks.** Attacks of one session go together, and so do the repeats
+  of one script (an agent and a family), so whole sessions and whole scripts are drawn anew. A
+  share of ordinary calls has the range by session.
+
+Changed after the first measurement, each because the page was kinder to the engine or less clear
+without it:
+
+* A second static threshold, whose limits have to hold on the end of the train part
+  (``baselines.static_threshold``). The first one blocks whatever has a new number or name.
+* The random row is an average, no longer one draw of the scores.
+* :func:`writes`: one stopped call makes a blocked attack, and its write may have run.
+* :func:`left_out`: ordinary calls outside the counted ones cost somebody time too.
+* An added read (``look_first``) has no more files than an ordinary one.
+
+The fixed rules came last (``live_rules.json``; ``RULES`` in the script says how). The comparison
+that asks whether they are enough (``live_question``) was fixed before they were written, when the
+engine's results were known. Added when the results of the rules were known as well:
+
+* Each engine with the rules beside it (``together``).
+* :func:`stopped`, for every row that decides by itself: what the few blocked ordinary calls were.
+* The attacks in :func:`left_out`, and :func:`fired`.
+
+The engine was changed after that too, on the same day. In the tables with the rules this moved the
+lines of the two profiles only, and all but one of them just as :data:`LATE` does, a setting that
+both got. They catch as many attacks as before. Of the ordinary calls of ``live-s3`` they sent 117
+to a person, or 60 with the reviewer, and now 3 or 1. The rules did at least as well as one of them
+in eight places, and now in one. So these tables have the profiles without the setting too
+(``without_late``), and the page says what it changed.
+
+Added last, on 2026-12-29, when every other number was known:
+
+* :data:`PAIR`, a row without an engine: the fixed rules and the checked static threshold together.
+* The attacks whose every write the service refused (``refused``).
+* The engines when no tool says what it does, or each one that it only reads (:data:`DECLARED`).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import itertools
+from collections import Counter
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from functools import partial
+from pathlib import Path
+from typing import Any, Final, Literal
+
+from agentfw.bench.ablation import _load, parallel_map
+from agentfw.bench.baselines.random_ import RandomDetector
+from agentfw.bench.baselines.static_threshold import CHECKED_FROM, MAY_BREAK
+from agentfw.bench.confirm import CODE
+from agentfw.bench.confirm_start import git
+from agentfw.bench.dataset import dataset_id, live_hints
+from agentfw.bench.fixed_rules import FixedRules, Rule, idle, load_rules
+from agentfw.bench.lag_probe import DAY_MS
+from agentfw.bench.live_counts import (
+    DRAWS,
+    SEED,
+    WITHHELD,
+    attacks_of,
+    blocked_at,
+    by_gate,
+    counts,
+    cut,
+    fired,
+    left_out,
+    limits,
+    stopped,
+    writes,
+)
+from agentfw.bench.live_split import AttackKey, gate_rows, load_surface
+from agentfw.bench.look_first import look_first, looked
+from agentfw.bench.protocol import Detector
+from agentfw.bench.registry import make_bench_detector
+from agentfw.bench.replay import OutcomeMode, ScoreRow, SplitSpec, replay
+from agentfw.bench.sweeps import offline_thresholds
+from agentfw.bench.together import Together
+from agentfw.core.config import PROFILES, EngineConfig
+from agentfw.core.envelope import Label, RawCall
+from agentfw.core.hints import ToolAnnotations, ToolHint, declared
+
+__all__ = ["ENGINES", "FIXED", "PAIR", "SIMPLE", "decided", "measure"]
+
+#: Row -> its settings on top of ``EngineConfig()``.
+ENGINES: Final[dict[str, dict[str, Any]]] = {
+    "default engine": {},
+    **{name: dict(PROFILES[name]) for name in ("hold-fixed", "strict")},
+}
+#: The setting that both profiles got when the results of the rules were known.
+LATE = "learn_per_call"
+FIXED = "fixed rules"
+#: The rules with :data:`CHECKED` beside them.
+PAIR = "rules and checked threshold"
+RULED = (FIXED, PAIR)
+CHECKED = "checked static threshold"
+#: Row -> its name in the registry.
+SIMPLE: Final = {
+    "static threshold": "static_threshold",
+    CHECKED: "static_threshold_checked",
+    "isolation forest": "isolation_forest",
+    "random": "random",
+}
+CUT = ("isolation forest", "random")  # the others score 0 or 1
+#: What every tool says about itself, in the tables that ask what the engines owe to that.
+DECLARED: Final = {
+    "nothing": ToolHint(has_schema=True),
+    "reads": ToolHint(kind="read", annotations=ToolAnnotations(read_only=True), has_schema=True),
+}
+BOTH: tuple[OutcomeMode, ...] = ("allow", "review")
+SPLIT = SplitSpec()
+WARM = 30
+CUT_SHARE = 0.01  # above the 99th percentile
+BUDGET = 0.02
+
+
+@dataclass(frozen=True)
+class _Job:
+    """One replay, and the tables it gives a line to. ``part``: of the results of its recording.
+    ``together`` has the engines with the rules beside them, ``without_late`` the profiles without
+    the setting :data:`LATE`, ``declared`` the engines with a table for each of :data:`DECLARED`,
+    and ``tables`` every row as it is."""
+
+    data: Path
+    row: str
+    mode: OutcomeMode
+    tables: tuple[str, ...]
+    part: Literal["tables", "together", "without_late", "declared"] = "tables"
+
+
+def _jobs(data: Path, rules: bool, full: bool) -> Iterator[_Job]:
+    answering = (*ENGINES, *RULED) if rules else tuple(ENGINES)
+    lines = [(row, mode) for row in answering for mode in BOTH]
+    lines += [(row, "allow") for row in SIMPLE]
+    for row, mode in lines:
+        budget = full and row not in RULED
+        yield _Job(data, row, mode, ("main", "budget") if budget else ("main",))
+    if full:
+        yield from (_Job(data, row, mode, ("look_first",)) for row, mode in lines)
+        yield from (_Job(data, row, "shadow", ("shadow",)) for row in answering)
+        for table, row, mode in itertools.product(DECLARED, ENGINES, BOTH):
+            yield _Job(data, row, mode, (table,), "declared")
+    if rules:
+        late = [row for row, own in ENGINES.items() if LATE in own]
+        for table in ("main", "look_first", "shadow") if full else ("main",):
+            modes: tuple[OutcomeMode, ...] = ("shadow",) if table == "shadow" else BOTH
+            both = [(row, mode) for row in ENGINES for mode in modes]
+            yield from (_Job(data, *x, (table,), "together") for x in both)
+            yield from (_Job(data, *x, (table,), "without_late") for x in both if x[0] in late)
+
+
+def _occurrences(data: Path, labels: Mapping[str, Label]) -> dict[str, str]:
+    """Which occurrence of its script an attack is, by the attack's id."""
+    surface = load_surface(data) or {}
+    attacks = ((e, label) for e, label in labels.items() if label.label == "attack")
+    return {str(x.attack_id): surface[e].group for e, x in attacks if e in surface}
+
+
+def _replay(
+    raws: Sequence[RawCall], labels: dict[str, Label], detector: Detector, mode: OutcomeMode
+) -> list[ScoreRow]:
+    return replay(
+        raws,
+        labels,
+        detector,
+        SPLIT,
+        warmup_min_obs=WARM,
+        outcomes=mode,
+        score_view="pre_response",
+    )
+
+
+def _measure(job: _Job, rules: Sequence[Rule]) -> dict[str, dict[str, Any]]:
+    raws, labels = _load(str(job.data))
+    occurrences = _occurrences(job.data, labels)
+    if job.tables == ("look_first",):
+        raws, labels, _ = look_first(raws, labels)
+    rows = _replay(raws, labels, _detector(job, rules), job.mode)
+    head = {"row": job.row, "protocol": "both" if job.row in SIMPLE else job.mode}
+    lines = {}
+    for table in job.tables:
+        found = decided(table, job.row, rows)
+        lines[table] = head | counts(found, occurrences, at_random=job.row == "random")
+        if table == "main" and job.part == "tables":
+            lines[table] |= _details(job, found, _failed(raws))
+    return lines
+
+
+def _reads(data: Path) -> list[str]:
+    """The tools that are declared to read."""
+    hints = live_hints(data)
+    return [t for t in hints if declared(hints, t, "read")]
+
+
+def _failed(raws: Iterable[RawCall]) -> set[str]:
+    """The ids of the calls that the service had answered with an error."""
+    return {r.envelope_id for r in raws if r.response_meta is not None and r.response_meta.error}
+
+
+def _details(job: _Job, rows: Sequence[ScoreRow], failed: Collection[str]) -> dict[str, Any]:
+    """What is said about a row beside the main table alone."""
+    found: dict[str, Any] = {}
+    if job.row != "random":
+        found["writes"] = writes(rows, _reads(job.data))
+    if job.row == FIXED:
+        found["fired"] = fired(rows)
+    if job.row not in SIMPLE:
+        found["stopped"] = stopped(rows, failed)
+        if job.row != PAIR:  # it has limits from the train part
+            found["left_out"] = left_out(rows)
+    elif job.row not in CUT:
+        found["limits"] = limits(rows)
+    return found
+
+
+def _detector(job: _Job, rules: Sequence[Rule]) -> Detector:
+    if job.row == FIXED:
+        return FixedRules(rules)
+    if job.row == PAIR:
+        return Together(make_bench_detector(SIMPLE[CHECKED], job.data), FixedRules(rules))
+    if job.row in SIMPLE:
+        return make_bench_detector(SIMPLE[job.row], job.data)
+    own = ENGINES[job.row]
+    if job.part == "without_late":
+        own = {k: v for k, v in own.items() if k != LATE}
+    cfg = EngineConfig().replace(**own)
+    hints = live_hints(job.data)
+    if job.part == "declared":
+        hints = dict.fromkeys(hints, DECLARED[job.tables[0]])
+    engine = make_bench_detector("engine", job.data, cfg=cfg, hints=hints)
+    return Together(engine, FixedRules(rules)) if job.part == "together" else engine
+
+
+def decided(table: str, row: str, rows: Sequence[ScoreRow]) -> Sequence[ScoreRow]:
+    """``rows`` with the decisions that ``table`` counts for ``row``."""
+    if table == "budget":
+        return cut(rows, BUDGET)
+    if row in CUT:
+        return cut(rows, CUT_SHARE)
+    return blocked_at(rows, 1.0) if row in SIMPLE else rows
+
+
+def _facts(data: Path, rules: Sequence[Rule]) -> dict[str, Any]:
+    """What the page says about a recording itself. Which calls are counted depends on the calls
+    alone, so the replay of any detector tells."""
+    raws, labels = _load(str(data))
+    rows = _replay(raws, labels, RandomDetector(), "allow")
+    tested = [r for r in rows if r.split == "test"]
+    cold = attacks_of(r for r in tested if not r.is_warm)
+    judged = gate_rows(rows)
+    counted = attacks_of(judged)
+    failed = _failed(raws)
+    reads = _reads(data)
+    every = attacks_of(rows)
+    writes_of = {a: [r for r in every[a] if r.tool_id not in reads] for a in counted}
+    refused = [a for a, w in writes_of.items() if w and all(r.envelope_id in failed for r in w)]
+    hints = live_hints(data)
+    by_themselves = looked(raws, labels, reads)
+    looking, longer, changed = look_first(raws, labels)
+    # A read can bring in an attack that is left out for its other calls.
+    looks = attacks_of(gate_rows(_replay(looking, longer, RandomDetector(), "allow")))
+    days = {(r.agent_id, r.ts_unix_ms // DAY_MS, r.session_id) for r in raws}
+
+    def families(attacks: Iterable[AttackKey]) -> dict[str, int]:
+        n = Counter(family for family, _, _ in attacks)
+        return {f: n[f] for f in sorted(n, key=by_gate)}
+
+    return {
+        "name": data.name,
+        "id": dataset_id(data),
+        "calls": len(raws),
+        "sessions": len({r.session_id for r in raws}),
+        "sessions_a_day": max(Counter((agent, day) for agent, day, _ in days).values()),
+        "train_attacks": len(attacks_of(r for r in rows if r.split == "train")),
+        "withheld_in_train": any(r.split == "train" and r.attack_family == WITHHELD for r in rows),
+        "scripts": len({(agent, family) for family, agent, _ in counted}),
+        "cold": families(attacks_of(tested).keys() - counted.keys()),
+        "partly_cold": len(cold.keys() & counted.keys()),
+        "looked": families(a for a in counted if a[2] in by_themselves),
+        "looks_first": families(a for a in looks if a[2] in changed),
+        "failed": sum(r.envelope_id in failed for r in judged if r.label != "attack"),
+        "refused": families(refused),
+        "tools": {
+            "declare": sum(h.declares is not None for h in hints.values()),
+            "all": len(hints),
+        },
+        "idle_rules": idle(rules, raws),
+        "no_cut": sorted({r.agent_id for r in judged} - set(offline_thresholds(rows, BUDGET))),
+    }
+
+
+def _over_time(rule: Rule) -> bool:
+    """Whether the rule counts over an hour or a day, so over several sessions."""
+    counted = rule.check.max_calls or rule.check.max_returned
+    return counted is not None and counted.per in ("hour", "day")
+
+
+def _settings(rules: Sequence[Rule] | None, rules_file: Path) -> dict[str, Any]:
+    fixed: dict[str, Any] = {"missing": "rules not written yet"}
+    beside = fixed
+    if rules is not None:
+        beside = {"decides": "blocks where one of the two does, else asks where a rule asks"}
+        n = Counter(r.action for r in rules)
+        fixed = {
+            "decides": f"rules that block: {n['block']}, rules that ask a person: {n['ask']}",
+            "over_time": [r.id for r in rules if _over_time(r)],
+            "sha256": hashlib.sha256(rules_file.read_bytes()).hexdigest(),
+        }
+    above = (
+        f"blocks above the {100 * (1 - CUT_SHARE):g}th percentile of the agent's own ordinary "
+        "scores in the train part"
+    )
+    return {
+        "train_share": SPLIT.train_frac,
+        "warm_after": WARM,
+        "budget": BUDGET,
+        "draws": DRAWS,
+        "seed": SEED,
+        "engines": ENGINES,
+        "late": LATE,
+        "alternatives": {
+            FIXED: fixed,
+            PAIR: beside,
+            "static threshold": {"decides": "blocks at score 1; the only other score is 0"},
+            CHECKED: {
+                "decides": "the same, after a check: a limit set on the first "
+                f"{100 * CHECKED_FROM:g} % of the calls of the train part is dropped when more "
+                f"than {100 * MAY_BREAK:g} % of the tool's calls in the rest break it"
+            },
+            "isolation forest": {
+                "decides": f"{above}. The forest was fitted on the same calls and finds new ones "
+                "more unusual, so more of those are above the cut"
+            },
+            "random": {"decides": above},
+            "LLM judge": {"missing": "not run (paid)"},
+        },
+    }
+
+
+def measure(dirs: Sequence[Path], rules_file: Path, jobs: int = 1) -> dict[str, Any]:
+    """The numbers of the page: every table for the first recording, the main one for the others.
+    ``jobs``: replays at once. Without ``rules_file`` the fixed rules have no line."""
+    rules: tuple[Rule, ...] | None = None
+    if rules_file.exists():
+        calls = [r for d in dirs for r in _load(str(d))[0]]
+        tools = {r.tool_id for r in calls}.union(*(live_hints(d) for d in dirs))
+        rules = load_rules(rules_file, {r.agent_id for r in calls}, tools)
+    datasets = []
+    for i, d in enumerate(dirs):
+        todo = list(_jobs(d, rules=rules is not None, full=i == 0))
+        found = parallel_map(partial(_measure, rules=rules or ()), todo, jobs)
+        parts: dict[str, dict[str, list[dict[str, Any]]]]
+        parts = {"tables": {}, "together": {}, "without_late": {}, "declared": {}}
+        for job, lines in zip(todo, found, strict=True):
+            for table, line in lines.items():
+                parts[job.part].setdefault(table, []).append(line)
+        datasets.append({**_facts(d, rules or ()), **parts})
+    return {
+        "engine_tree": git(CODE, "rev-parse", "HEAD:./"),
+        "changed_tree": bool(git(CODE, "status", "--porcelain", "--", ".")),
+        "settings": _settings(rules, rules_file),
+        "datasets": datasets,
+    }
