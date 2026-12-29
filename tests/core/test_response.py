@@ -3,9 +3,10 @@
 
 from __future__ import annotations
 
+import orjson
 import pytest
 
-from agentfw.core.response import MAX_IDS, id_values, item_count
+from agentfw.core.response import MAX_IDS, document, id_values, item_count
 
 
 @pytest.mark.parametrize(
@@ -23,6 +24,38 @@ from agentfw.core.response import MAX_IDS, id_values, item_count
 )
 def test_only_a_list_has_a_number_of_records(answer: object, records: int | None) -> None:
     assert item_count(answer) == records
+
+
+A, B, C = {"id": "ch_0000000001"}, {"id": "ch_0000000002"}, {"id": "ch_0000000003"}
+
+
+@pytest.mark.parametrize(
+    ("texts", "structured", "said"),
+    [
+        ([[A, B]], None, [A, B]),
+        ([A], None, A),
+        ([A], {"data": [B]}, A),  # a text that is JSON comes first
+        ([A, B, C], None, [A, B, C]),  # the Python library of MCP writes a text for each record
+        ([1, 2], None, [1, 2]),
+        ([[A], B], None, [A]),  # the first is a list of its own
+        ([{"data": [A]}, B], None, {"data": [A]}),
+        ([A, "and one more"], None, A),
+        (["Found 2 charges", [A, B]], None, None),
+        (["Found 2 charges"], {"data": [A, B]}, {"data": [A, B]}),
+        (["Found none"], None, None),
+        ([], None, None),
+        ([], {"id": "ch_0000000001"}, A),
+        # it also writes the whole list, with a name of its own around it
+        ([A], {"result": [A]}, [A]),
+        ([], {"result": []}, []),
+        (["x", "y"], {"result": ["x", "y"]}, ["x", "y"]),
+        (["ch_0000000001"], {"result": "ch_0000000001"}, {"result": "ch_0000000001"}),
+        ([A], {"result": [B], "page": 1}, A),
+    ],
+)
+def test_what_an_mcp_answer_says(texts: list[object], structured: object, said: object) -> None:
+    written = [t if isinstance(t, str) else orjson.dumps(t).decode() for t in texts]
+    assert document(written, structured) == said
 
 
 def test_ids_come_in_order_once_each_and_never_more_than_the_limit() -> None:

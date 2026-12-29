@@ -124,7 +124,8 @@ def test_the_help_explains_the_whole_format(
     text = " ".join(text.split())
     for words in (
         "one run of one agent",
-        "an MCP answer whose first text is JSON",
+        "an MCP answer with JSON in its first text, in each of its texts or in structuredContent",
+        'as a model gets it (tool_result, role "tool", function_call_output)',
         f"The first {MAX_IDS} ids in it",
         f"under {', '.join(LIST_KEYS[:-1])} or {LIST_KEYS[-1]}, or",
         "for a text with one JSON object in each line result_ids too",
@@ -186,6 +187,32 @@ def test_without_a_standard_output_nothing_could_be_written(tmp_path: Path) -> N
             preexec_fn=lambda: os.close(1),
         )
         assert (done.returncode, done.stderr) == (code, words)
+
+
+def test_without_a_standard_error_the_reason_is_not_in_place_of_the_report(tmp_path: Path) -> None:
+    """As with ``2>&-``. Python then has no standard error at all, and ``print`` takes the standard
+    output: a refused log, a wrong option, and Ctrl-C."""
+    log = write(tmp_path / "log.jsonl", ["x"])
+    code = (
+        "from agentfw import cli\n"
+        "def read_log(*_): raise KeyboardInterrupt\n"
+        "cli.read_log = read_log\n"
+        f"cli.main(['replay', {str(log)!r}])\n"
+    )
+    for argv, end in (
+        (command(log), 2),
+        (command(log, "--none"), 2),
+        ([sys.executable, "-B", "-c", code], -signal.SIGINT),
+    ):
+        done = subprocess.run(  # noqa: S603
+            argv,
+            cwd=ROOT,
+            stdout=subprocess.PIPE,
+            text=True,
+            check=False,
+            preexec_fn=lambda: os.close(2),
+        )
+        assert (done.returncode, done.stdout) == (end, "")
 
 
 def test_whoever_stops_reading_early_gets_no_error(tmp_path: Path) -> None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -54,6 +55,8 @@ UNUSABLE: Mapping[str, object] = {
     "`args` is a text, not an object (JSON in quotes does not count)": call(args='{"a": 1}'),
     "`args` is not an object": call(args=[]),
     "an argument was cut, redacted or hashed": call(args={"to": "[REDACTED]"}),
+    # JSON as JavaScript writes it where a text was cut inside an emoji
+    "a text holds half a character": json.dumps(call(args={"text": "Thanks \ud83d"})),
     "a placeholder stands in place of the tool's name": call(tool="unknown"),
 }
 
@@ -318,6 +321,123 @@ def test_an_answer_as_the_library_of_mcp_writes_it(
         assert got == (ResponseMeta(error=True, ids=FOUND.ids) if error else FOUND)
 
 
+@pytest.mark.parametrize("key", ["structuredContent", "structured_content"])
+def test_the_records_of_an_mcp_answer_can_stand_next_to_a_sentence(
+    key: str, tmp_path: Path
+) -> None:
+    """The text is for the model, the records are for a program. A text that is JSON comes first."""
+    said = {"content": [{"type": "text", "text": "Found 2 charges"}], "isError": False}
+    for data in (ROWS, {"data": ROWS}, {"result": ROWS}):
+        assert answer(tmp_path, result=said | {key: data}) == FOUND
+        assert answer(tmp_path, result={"content": [], key: data}) == FOUND
+    assert answer(tmp_path, result={"content": [TEXT], key: {"note": charge(3)}}) == FOUND
+    log = read(tmp_path, call(result=said | {key: {"charges": ROWS}}))
+    assert (log.with_ids, log.uncounted) == (1, Lines(1, [1]))
+
+
+def test_an_mcp_answer_can_have_a_text_for_each_record(tmp_path: Path) -> None:
+    """As its Python library writes a list. After a list of its own, a further text is not read."""
+    texts = [{"type": "text", "text": orjson.dumps(row).decode()} for row in ROWS]
+    for result in ({"content": texts, "isError": False}, {"content": [TEXT, *texts, TEXT]}):
+        live = extract_response_meta(CallToolResult.model_validate(result))
+        got = answer(tmp_path, result=result)
+        assert got == FOUND and (live.item_count, live.ids) == (got.item_count, got.ids)
+    words = {"type": "text", "text": "Found 2 charges"}
+    assert answer(tmp_path, result={"content": [words, *texts]}) == ResponseMeta()
+
+
+CLAUDE = {"type": "tool_result", "tool_use_id": "toolu_01A09q90qw90lq917835lq9"}
+CHAT = {"role": "tool", "tool_call_id": "call_abc123DEF456ghi789JKL012"}
+OUTPUT = {"type": "function_call_output", "call_id": "call_abc123DEF456ghi789JKL012"}
+
+
+@pytest.mark.parametrize(
+    ("message", "key"),
+    [
+        (CLAUDE, "content"),
+        (CLAUDE | {"is_error": False}, "content"),
+        ({"tool_use_id": CLAUDE["tool_use_id"], "is_error": None}, "content"),  # of the Agent SDK
+        ({"type": "tool_result"}, "content"),
+        (CHAT, "content"),
+        (OUTPUT, "output"),
+    ],
+)
+def test_a_result_as_the_message_to_a_model_has_it(
+    message: dict[str, Any], key: str, tmp_path: Path
+) -> None:
+    """Anthropic's, and two of OpenAI. The result is a text there or blocks, and the text can be a
+    whole MCP answer. The id of the call is never one that the tool returned."""
+    block = TEXT | ({"type": "input_text"} if message is OUTPUT else {"index": 0})
+    whole = orjson.dumps({"content": [TEXT], "isError": False}).decode()
+    full: tuple[object, ...] = (TEXT["text"], whole, [block], ROWS)
+    for held in full:
+        assert answer(tmp_path, result=message | {key: held}) == FOUND
+    assert answer(tmp_path, result=message | {key: "[]"}) == ResponseMeta(item_count=0)
+    empty: tuple[object, ...] = ("Found 2 charges", None, [block | {"text": "Found 2"}], [])
+    for held in empty:
+        assert answer(tmp_path, result=message | {key: held}) == ResponseMeta()
+
+
+def test_a_message_without_a_result_is_read_as_it_stands(tmp_path: Path) -> None:
+    for message in (CLAUDE, CHAT, OUTPUT):
+        got = answer(tmp_path, result=message | {"found": charge(1)})
+        assert charge(1) in got.ids and got.item_count is None
+
+
+def test_a_message_can_say_in_a_word_that_the_tool_failed(tmp_path: Path) -> None:
+    """``status``: "failed" is Anthropic's, "error" is LangChain's. In a record the word is not
+    about the tool."""
+    for message, bad, good in ((CLAUDE, "failed", "completed"), (CHAT, "error", "success")):
+        for status, failed in ((bad, True), (good, False)):
+            got = answer(tmp_path, result=message | {"content": [TEXT], "status": status})
+            assert (got.error, got.item_count) == (failed, None if failed else 2)
+        inner = orjson.dumps({"content": [TEXT], "isError": True}).decode()
+        assert answer(tmp_path, result=message | {"content": inner}).error
+    for flag in (True, False, None):
+        said = CLAUDE | {"is_error": flag, "content": [TEXT], "status": "running"}
+        assert answer(tmp_path, result=said).error == (flag is True)
+    for status in ("failed", "error"):
+        assert not answer(tmp_path, result={"id": charge(1), "status": status}).error
+
+
+def test_an_mcp_answer_in_the_message_that_brought_it(tmp_path: Path) -> None:
+    """As a log of what an MCP server wrote has it: with the number of the request around it."""
+    message = {"jsonrpc": "2.0", "id": 7}
+    assert answer(tmp_path, result=message | {"result": {"content": [TEXT]}}) == FOUND
+    failed = answer(tmp_path, result=message | {"result": {"content": [TEXT], "isError": True}})
+    assert failed == ResponseMeta(error=True, ids=FOUND.ids)
+    error = {"code": -32602, "message": f"no charge {charge(3)}", "data": {"id": charge(3)}}
+    assert answer(tmp_path, result=message | {"error": error}) == ResponseMeta(error=True)
+
+
+def test_a_block_of_an_mcp_answer_alone(tmp_path: Path) -> None:
+    """As a client can hand on an answer that has only one. A record of this type is none."""
+    block = TextContent(type="text", text=str(TEXT["text"])).model_dump_json()
+    assert answer(tmp_path, result=block) == answer(tmp_path, result=TEXT) == FOUND
+    assert answer(tmp_path, result=TEXT | {"text": charge(1)}) == ResponseMeta()
+    assert answer(tmp_path, result=TEXT | {"id": charge(3)}) == ResponseMeta(ids=(charge(3),))
+
+
+@pytest.mark.parametrize(
+    ("result", "found"),
+    [
+        ({"id": charge(1), "title": "a page"}, ResponseMeta(ids=(charge(1),))),
+        ({"items": ROWS}, FOUND),
+        ({"content": [{"id": charge(1), "name": "Alice"}]}, ResponseMeta(ids=(charge(1),))),
+        ({"content": []}, ResponseMeta()),
+    ],
+)
+def test_what_stands_next_to_a_text_that_is_not_json(
+    result: dict[str, Any], found: ResponseMeta, tmp_path: Path
+) -> None:
+    """A record can have texts of this form as well: a page, or a message to a chat. An answer that
+    says whether it is an error is none."""
+    words = {"type": "text", "text": charge(9)}  # an id, but as in the proxy it is not read
+    whole = result | {"content": [words, *result.get("content", [])]}
+    assert answer(tmp_path, result=whole) == found
+    assert answer(tmp_path, result=whole | {"isError": False}) == ResponseMeta()
+
+
 def test_a_text_in_an_answer_is_opened_once(tmp_path: Path) -> None:
     """As in the proxy: a page that a tool returns can hold an answer of another."""
     inner = orjson.dumps({"content": [TEXT], "isError": True}).decode()
@@ -440,7 +560,7 @@ def test_what_a_refused_call_returned_counts_nowhere(tmp_path: Path) -> None:
         ({"charges": ROWS}, True),
         ({"content": [{"type": "text", "text": orjson.dumps({"charges": ROWS}).decode()}]}, True),
         ({"ok": True, "tags": [], "charges": ROWS}, True),
-        ({"content": [], "structuredContent": {"result": ROWS}}, True),
+        ({"content": [], "structuredContent": {"charges": ROWS}}, True),
         ({"content": ROWS, "totalElements": 2}, True),  # no MCP answer, but a page of records
         ({"content": [{"type": "text", "text": "hello", "id": charge(1)}]}, True),
         ({"content": [{"type": {"name": "order"}}, {"type": ["order"]}]}, True),

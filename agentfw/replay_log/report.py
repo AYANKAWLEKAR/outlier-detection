@@ -176,10 +176,8 @@ def _limits(log: Log, s: Summary, names: _Names, cfg: EngineConfig, known: int) 
         hidden = ", ".join(_first(names.hidden, _RULES))
         out.append(f"Names that can hold data are not shown: {hidden}.")
     if n := s.unread:
-        where = [
-            f"`{name}` of {names.tools[tool]} ({_count(k, 'call')})"
-            for (tool, name), k in sorted(s.unread_in.items(), key=lambda x: (-x[1], x[0]))
-        ]
+        found = [(-k, names.tools[tool], name) for (tool, name), k in s.unread_in.items()]
+        where = [f"`{name}` of {tool} ({_count(-k, 'call')})" for k, tool, name in sorted(found)]
         out.append(
             f"{n:,} of {_count(s.calls, 'call')} {'holds' if n == 1 else 'hold'} a text of "
             f"{cfg.freetext_min_len} characters or more of which the firewall sees only the "
@@ -197,10 +195,11 @@ def _limits(log: Log, s: Summary, names: _Names, cfg: EngineConfig, known: int) 
             f"{some if log.answered else f'No call{that_ran} has a result.'} Without one, the "
             f"number of records a call returns is not checked, and {looked_up}."
         )
-    elif not log.with_ids:
+    elif log.with_ids == (log.failed_ids if cfg.forget_refused else 0):
+        which = " of a call that did not fail" if log.failed_ids else ""
         out.append(
-            "No result holds an id in a form that the firewall knows (`agentfw replay --help`), "
-            f"so {looked_up}."
+            f"No result{which} holds an id in a form that the firewall knows (`agentfw replay "
+            f"--help`), so {looked_up}."
         )
     if n := log.more_ids.count:
         out.append(
@@ -317,6 +316,12 @@ def _learned(s: Summary, names: _Names, cfg: EngineConfig) -> list[str]:
     sessions = (
         f" at least {cfg.flow_min_obs} sessions that nearly all called the same other tool first,"
     )
+    if cfg.seq_read_index:
+        sessions += (
+            f" at least {cfg.prereq_min_n} calls of a tool that changes what was nearly always "
+            "read before,"
+        )
+    known = ", and nearly always once the tool is no longer new to the agent"
     text.append(
         "The rules below are those at the end of the log. Their numbers count what was learned as "
         "normal."
@@ -324,7 +329,7 @@ def _learned(s: Summary, names: _Names, cfg: EngineConfig) -> list[str]:
         else "No rule holds at the end of the log. That takes at least "
         f"{cfg.prereq_min_n} calls of a tool that nearly always come after the same other tool,"
         f"{sessions if cfg.learn_per_call else ''} or at least {cfg.flow_min_obs} calls with an id "
-        "that was mostly looked up before."
+        f"that was mostly looked up before{known * cfg.ask_while_learning}."
     )
     for name, rules in with_rules[:_RULES]:
         best = sorted(rules, key=lambda r: (checks.index(r.check), -r.n))

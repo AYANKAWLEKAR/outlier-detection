@@ -33,9 +33,11 @@ the log: one JSON object per line, one line per tool call.
   args          needed  the arguments, a JSON object, whole: not cut, redacted or hashed
   ok                    false when the call failed
   refused               true when the call did not run (somebody or something stopped it)
-  result                what the tool returned: JSON, a text that is JSON, or an MCP answer whose
-                        first text is JSON. The first 256 ids in it and the number of records are
-                        read, the rest is dropped at once
+  result                what the tool returned: JSON, a text that is JSON, or an MCP answer with
+                        JSON in its first text, in each of its texts or in structuredContent, also
+                        just as a model gets it (tool_result, role "tool", function_call_output).
+                        The first 256 ids in it and the number of records are read, the rest is
+                        dropped at once
   result_ids            in place of result: the list of the ids in it, the first 256 count
   result_items          in place of result: the number of records in it
   id                    the call's own id: the same one again in a session is counted once
@@ -103,6 +105,8 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    if sys.stderr is None:  # closed from the start; ``print`` would take the standard output
+        sys.stderr = io.StringIO()
     args = _parser().parse_args(argv)
     logging.getLogger("agentfw").addHandler(logging.NullHandler())  # the report says what matters
     try:

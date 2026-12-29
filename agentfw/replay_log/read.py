@@ -25,7 +25,7 @@ import orjson
 
 from agentfw.core.envelope import JsonValue, ResponseMeta
 from agentfw.core.hints import ToolHint, ToolKind
-from agentfw.core.response import MAX_IDS, id_values, item_count
+from agentfw.core.response import MAX_IDS, document, id_values, item_count, parsed
 
 __all__ = [
     "DAY_MS",
@@ -68,6 +68,8 @@ _ALONE: Final = "_"  # stands for the server of a tool whose name has none
 #: What says of an MCP answer whether the tool failed: in the protocol, and as its Python library
 #: and Anthropic's messages write it. Only such an answer has it.
 _FAILED: Final = ("isError", "is_error")
+_RECORDS: Final = ("structuredContent", "structured_content")  # what it has for a program
+_TEXTS: Final = ("text", "input_text")  # its blocks that hold a text; the second is OpenAI's
 _NO_TEXT: Final = ("image", "audio", "resource", "resource_link")  # its other blocks
 
 
@@ -148,9 +150,10 @@ class Log:
     repeated: Lines = field(default_factory=Lines)
     copies: Lines = field(default_factory=Lines)  # of an earlier line, without an id: calls as well
     in_order: bool = True
-    # The next five are of the calls that ran: what a refused one returned is not used.
+    # The next six are of the calls that ran: what a refused one returned is not used.
     answered: int = 0  # with a result, or with ids or a number in its place
     with_ids: int = 0  # whose result names an id
+    failed_ids: int = 0  # so many of these failed: only the default profile takes an id from them
     counted: int = 0  # whose result has a number of records
     more_ids: Lines = field(default_factory=Lines)  # than ``MAX_IDS``, in the result
     uncounted: Lines = field(default_factory=Lines)  # a list in the result, its length not known
@@ -241,6 +244,7 @@ def read_log(path: Path, now_ms: int) -> Log:
                     continue
                 log.answered += said.answered
                 log.with_ids += bool(said.answer.ids)
+                log.failed_ids += bool(said.answer.ids) and said.answer.error
                 log.counted += said.answer.item_count is not None
                 if said.more_ids:
                     log.more_ids.add(number)
@@ -273,8 +277,9 @@ def most(lines: Mapping[str, Lines]) -> list[tuple[str, Lines]]:
 def _read_line(line: bytes, now_ms: int) -> _Said:
     try:
         doc = orjson.loads(line.removeprefix(_BOM))
-    except orjson.JSONDecodeError:
-        raise _Unusable("not JSON") from None
+    except orjson.JSONDecodeError as e:
+        half = "surrogate in string" in e.msg  # "\ud83d": JavaScript writes it for half an emoji
+        raise _Unusable("a text holds half a character" if half else "not JSON") from None
     if not isinstance(doc, dict):
         raise _Unusable("not a JSON object")
     for key in _NEEDED:
@@ -400,33 +405,61 @@ def _lists(result: object) -> bool:
 
 
 def _opened(result: object) -> tuple[object, bool]:
-    """The document in a result, and whether an MCP answer says that the tool failed. As in the
-    proxy: of such an answer the first text, and JSON in a text; text that is not JSON has none.
-    A log can hold the whole answer as a text as well."""
-    result = _parsed(result)
-    flags = [result[k] for k in _FAILED if k in result] if isinstance(result, dict) else []
-    blocks = result.get("content") if isinstance(result, dict) else result
-    if isinstance(blocks, list):
-        texts = [b for b in blocks if isinstance(b, dict) and b.get("type") == "text"]
-        if texts and (flags or all(map(_is_block, texts))):
-            result = _parsed(texts[0].get("text"))
-    return result, any(flag is True for flag in flags)
+    """The document in a result, and whether the result says that the tool failed.
+
+    The document is what the tool returned. A log can have it as JSON or as a text that is JSON; in
+    an MCP answer, in the blocks of one, or in its only block; and the answer in the message that
+    brought it, from a server or to a model. Each of these is opened once, as in the proxy: a page
+    that a tool returns can hold an answer of another."""
+    doc, failed, sure = parsed(result), False, False
+    if isinstance(doc, dict) and "jsonrpc" in doc:  # from a server
+        failed = "error" in doc
+        doc = doc.get("result")
+    if isinstance(doc, dict) and (key := _held_under(doc)):  # to a model
+        failed = _says_failed(doc) or doc.get("status") in ("failed", "error")
+        held = doc[key]
+        doc, sure = parsed(held) if held else None, isinstance(held, list)
+    said: dict[str, Any] = doc if isinstance(doc, dict) else {}
+    failed = failed or _says_failed(said)
+    records = next((said[k] for k in _RECORDS if k in said), None)
+    sure = sure or any(k in said for k in _FAILED)
+    blocks = said.get("content", [said]) if said else doc
+    if not isinstance(blocks, list):
+        return doc, failed
+    texts = [b for b in blocks if _has_text(b)]
+    if records is None and not (texts and (sure or all(map(_is_block, texts)))):
+        return doc, failed
+    found = document([b.get("text") for b in texts], records)
+    if found is None and not sure and "content" in said:  # or is it a record, with texts in it?
+        found = said | {"content": [b for b in blocks if not _has_text(b)]}
+    return found, failed
 
 
-def _parsed(result: object) -> object:
-    if not isinstance(result, str):
-        return result
-    try:
-        return orjson.loads(result)
-    except orjson.JSONDecodeError:
+def _held_under(doc: Mapping[str, Any]) -> str | None:
+    """The key that holds the result in a message to a model, ``None`` if it is no such message.
+    Anthropic's names the call in ``tool_use_id``, LangChain's and the older one of OpenAI in
+    ``tool_call_id``."""
+    key = "content"
+    if doc.get("type") == "function_call_output":  # OpenAI's newer one
+        key = "output"
+    elif doc.get("type") != "tool_result" and not doc.keys() & {"tool_use_id", "tool_call_id"}:
         return None
+    return key if key in doc else None
+
+
+def _says_failed(doc: Mapping[str, Any]) -> bool:
+    return any(doc.get(k) is True for k in _FAILED)
+
+
+def _has_text(x: object) -> bool:
+    return isinstance(x, dict) and x.get("type") in _TEXTS
 
 
 def _is_block(x: object) -> bool:
     """Is it a block of an MCP answer? A record of the type "text", such as a chat message, is
     none: it has more to say than its text, an id, a time, a page. (LangChain gives a block an id
     as well, ``lc_...``.)"""
-    if not isinstance(x, dict) or x.get("type") != "text":
+    if not isinstance(x, dict) or x.get("type") not in _TEXTS:
         return isinstance(x, dict) and x.get("type") in _NO_TEXT
     more = [v for k, v in x.items() if k not in ("type", "text", "mimeType")]
     return isinstance(x.get("text"), str) and not any(

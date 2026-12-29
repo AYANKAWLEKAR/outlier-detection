@@ -234,6 +234,27 @@ def test_results_that_name_no_id(said: str, tmp_path: Path) -> None:
     assert f"{KNOWN}0 of 142 calls blocked, 0 sent" in text
 
 
+@pytest.mark.parametrize("profile", ["default", "hold-fixed", "strict"])
+def test_results_that_name_an_id_only_where_the_call_failed(profile: str, tmp_path: Path) -> None:
+    """Each list names its charge in running text, and one call failed with the id of its request.
+    Only the default profile takes an id from a call that failed."""
+    lines = list(complete())
+    for x in lines:
+        if "result_ids" in x:
+            x["result"] = f"Found 1 charge: {x.pop('result_ids')[0]}"
+    lines.append(call(ts=T0 + 41 * DAY, ok=False, result={"request_id": "req_011CSHoEeqs5C35K2"}))
+    words = (
+        "- No result of a call that did not fail holds an id in a form that the firewall knows "
+        "(`agentfw replay --help`), so an id counts as looked up only if an earlier call of the "
+        "session named it."
+    )
+    said = limits(tmp_path, lines, "--profile", profile).splitlines()
+    assert (words in said) == (profile != "default")
+    ran = lines[-1] | {"ts": T0 + 42 * DAY, "ok": True}
+    lines = [*lines[:-1], lines[-1] | {"result": "no"}, ran]
+    assert "holds an id in a form" not in limits(tmp_path, lines, "--profile", profile)
+
+
 def test_look_ups_that_cannot_be_checked_for_another_reason(tmp_path: Path) -> None:
     """Results name an id, but the charge is a plain number; and then every call has a session of
     its own."""
@@ -434,6 +455,14 @@ def test_the_same_log_has_the_same_report(tmp_path: Path) -> None:
     assert first.endswith(f"was not checked: {places}.")
 
 
+def test_tools_with_as_many_long_texts_stand_in_the_order_of_their_names(tmp_path: Path) -> None:
+    """As they are shown: inside, a tool without a server has another name."""
+    long = {"ts": T0 + 40 * DAY, "args": {"text": "a b " * 20}}
+    lines = [*complete(), *(call(tool=tool, **long) for tool in ("zendesk", "aws.s3"))]
+    first, *_ = limits(tmp_path, lines).splitlines()
+    assert first.endswith(": `text` of `aws.s3` (1 call), `text` of `zendesk` (1 call).")
+
+
 def test_two_hidden_names_of_one_call_are_one_call(tmp_path: Path) -> None:
     keys = {f"{x}{'0f3a9c' * 8}": "a b " * 20 for x in "xy"}
     first, *_ = limits(tmp_path, [*complete(), call(ts=T0 + 40 * DAY, args=keys)]).splitlines()
@@ -615,9 +644,10 @@ def rules(text: str) -> list[str]:
 FEW: Final = (
     "No rule holds at the end of the log. That takes at least 50 calls of a tool that nearly "
     "always come after the same other tool,{sessions} or at least 20 calls with an id that was "
-    "mostly looked up before."
+    "mostly looked up before{known}."
 )
 SESSIONS: Final = " at least 20 sessions that nearly all called the same other tool first,"
+KNOWN_TOOL: Final = ", and nearly always once the tool is no longer new to the agent"
 LOOKED_UP: Final = f"- The `charge` of `{REFUND}` was looked up earlier in the session"
 AFTER: Final = f"- `{REFUND}` comes after `{LIST}`, at most 4 calls later, in"
 FIRST: Final = f"- A session's first call of `{REFUND}` comes after one of `{LIST}` in"
@@ -644,8 +674,51 @@ def test_how_much_a_rule_takes(
     """The first ten refunds show only that a charge is an id."""
     text = report(tmp_path, refunds(sessions), "--profile", profile)
     assert rules(text) == said
-    none = FEW.format(sessions="" if profile == "default" else SESSIONS)
+    own = profile == "default"
+    none = FEW.format(sessions="" if own else SESSIONS, known="" if own else KNOWN_TOOL)
     assert section(text, LEARNED).endswith(none) == (not said)
+
+
+@pytest.mark.parametrize(
+    ("sessions", "profile", "said"),
+    [
+        (59, "hold-fixed", [f"{LOOKED_UP} 81 % of the time (49 cases)."]),
+        (60, "hold-fixed", []),
+        (60, "default", [f"{LOOKED_UP} 80 % of the time (50 cases)."]),
+    ],
+)
+def test_an_id_that_was_mostly_looked_up_but_not_nearly_always(
+    sessions: int, profile: str, said: list[str], tmp_path: Path
+) -> None:
+    """Four times in five, and by three tools in turn, so that there is no step. That is enough
+    while the refund is new to the agent. The default profile has a line of its own."""
+    lines = list(refunds(sessions, per_day=9))
+    for i, (look, pay) in enumerate(zip(lines[::2], lines[1::2], strict=True)):
+        look["tool"] = f"crm.look_{'abc'[i % 3]}"
+        if i % 5 == 4:
+            pay["args"] = {**pay["args"], "charge": charge(9000 + i)}
+    text = report(tmp_path, lines, "--profile", profile)
+    assert rules(text) == said
+    none = FEW.format(sessions=SESSIONS, known=KNOWN_TOOL)
+    assert section(text, LEARNED).endswith(none) == (not said)
+
+
+@pytest.mark.parametrize(("sessions", "held"), [(49, False), (50, True)])
+def test_strict_has_rules_of_what_was_read_as_well(
+    sessions: int, held: bool, tmp_path: Path
+) -> None:
+    """Three tools read the pages in turn, so there is no step, and a title is no id."""
+    kinds = {"wiki.get": True, "wiki.find": True, "wiki.open": True, "wiki.edit": False}
+    tools = {"tools": [{"name": k, "annotations": {"readOnlyHint": v}} for k, v in kinds.items()]}
+    lines = []
+    for i in range(sessions):
+        at = {"ts": T0 + i * 72 * MINUTE, "session": i, "args": {"title": f"Notes on case {i}"}}
+        lines += [call(tool=list(kinds)[i % 3], **at), call(tool="wiki.edit", **at)]
+    text = report(tmp_path, lines, "--profile", "strict", tools=tools)
+    read = "- What the `title` of `wiki.edit` names was read earlier in the session"
+    assert rules(text) == [f"{read} 100 % of the time (50 cases)."] * held
+    ways = " at least 50 calls of a tool that changes what was nearly always read before,"
+    assert (FEW.format(sessions=SESSIONS + ways, known=KNOWN_TOOL) in text) != held
 
 
 @pytest.mark.parametrize(

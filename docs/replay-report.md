@@ -42,7 +42,7 @@ A call can have more than one reason. The report names one: first a look-up, a r
 | `X` adds up to more in a short time than usual | The amounts in `X`, added up over ten minutes: the one of this call and those of the calls that were learned. The ones of refused calls are left out, and those of flagged calls that were not learned as well. |
 | nothing in it stands out, but the line for a flag is very low for this agent | Only `default`: there the line depends on the agent's earlier calls. Where these were all much alike, a call can be flagged that is like them too. |
 
-With the profile `default` the words "that ran" are missing: there a refused call counts as well. Where this page counts sessions, `default` counts calls.
+A call that the log says was refused is judged and counted here like any other: the firewall says what it thinks of a call before it runs. With the profile `default` the words "that ran" are missing: there a refused call counts as well. Where this page counts sessions, `default` counts calls.
 
 ## The rules
 

@@ -1,6 +1,8 @@
 """What is kept of a tool's answer: how many records it lists and which ids it names. The proxy
 reads both from a live answer, ``agentfw replay`` from a logged one.
 
+``document`` finds what an MCP answer says; the other two read it.
+
 ``item_count`` (ruling RM1: list-shaped answers only): a list counts its length; an object counts
 the first list under one of ``LIST_KEYS``, else an integer ``totalSize``. Anything else, such as a
 single object (a fetched record, or a write's echo such as a refund) or a scalar, has none. The
@@ -14,14 +16,45 @@ document order. An id further down is not known to the session.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
+
+import orjson
 
 from agentfw.core.patterns import is_id_like
 
-__all__ = ["LIST_KEYS", "MAX_IDS", "id_values", "item_count"]
+__all__ = ["LIST_KEYS", "MAX_IDS", "document", "id_values", "item_count", "parsed"]
 
 LIST_KEYS = ("data", "records", "items", "messages", "results", "tickets")
 MAX_IDS = 256
+
+
+def parsed(x: object) -> object:
+    """JSON in a text; a text that is not JSON holds nothing (``None``)."""
+    if not isinstance(x, str):
+        return x
+    try:
+        return orjson.loads(x)
+    except orjson.JSONDecodeError:
+        return None
+
+
+def document(texts: Sequence[object], structured: object = None) -> object:
+    """What an MCP answer says: the JSON in its first text. Where that is a sentence for the model,
+    the records can stand in ``structuredContent`` (``structured``), which is for a program. The
+    Python library of MCP writes a list as a text for each record, and mostly the whole of it as
+    ``structuredContent`` as well, under ``result``."""
+    if isinstance(structured, dict) and structured.keys() == {"result"}:
+        whole = structured["result"]
+        if isinstance(whole, list):
+            return whole
+    first = parsed(texts[0]) if texts else None
+    if first is None:
+        return structured
+    if len(texts) > 1 and item_count(first) is None:
+        docs = [first, *map(parsed, texts[1:])]
+        if None not in docs:
+            return docs
+    return first
 
 
 def item_count(doc: object) -> int | None:
