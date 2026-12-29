@@ -12,6 +12,11 @@ from agentfw.core.envelope import Label, RawCall
 from agentfw.synth.generate import GenerateConfig, Manifest, generate, sw1_config
 from agentfw.synth.load import CATALOG_DIR, PERSONAS_DIR, TASKS_DIR, TIER0_PERSONA_IDS
 
+# Some tests make git repositories of their own. Inside a git hook, or where somebody set
+# ``GIT_DIR``, their commits would land in the repository this one is run from.
+for _name in [k for k in os.environ if k.startswith("GIT_")]:
+    del os.environ[_name]
+
 
 @pytest.fixture(scope="session")
 def tiny_dataset(tmp_path_factory: pytest.TempPathFactory) -> Path:

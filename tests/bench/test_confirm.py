@@ -23,7 +23,7 @@ from typing import Any
 import orjson
 import pytest
 
-from agentfw.bench import confirm, flood_probe, lag_probe, workflow_probe
+from agentfw.bench import confirm, confirm_start, flood_probe, lag_probe, workflow_probe
 from agentfw.bench.ablation import ablation_row, replay_detector
 from agentfw.bench.confirm import (
     Adaptation,
@@ -707,6 +707,24 @@ def test_a_folder_name_with_a_blank_changes_nothing(repo: Path) -> None:
     (here / "a note.txt").write_text("x")
     said = refusal(here / "protocol.json", repo / "data", **both)
     assert said is not None and "the evidence é/a note.txt" in said
+
+
+def test_the_folder_alone_says_which_repository_is_meant(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Git sets ``GIT_DIR`` for what its hooks start, and that one goes before the folder."""
+    other = repository(tmp_path / "other")
+    (other / "loose").touch()
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    assert confirm_start.root_of(repo) == repo.resolve()
+    assert confirm_start.listed(repo, "ls-files", "-z", "--others", "--exclude-standard") == []
+    assert confirm_start.ignored(repo, repo / "data" / "x")
+
+
+def test_no_test_can_write_to_the_repository_it_is_run_from() -> None:
+    """The tests of the driver make repositories of their own. See ``tests/conftest.py``."""
+    assert [k for k in os.environ if k.startswith("GIT_")] == []
 
 
 @pytest.mark.parametrize("name", ["extra.py", "agent.yaml", "extra.pyc"])

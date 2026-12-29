@@ -85,8 +85,15 @@ class Marker(BaseModel):
     ended: str | None
 
 
+def _env() -> dict[str, str]:
+    """Without git's own variables: the folder alone says which repository is meant. Inside a hook
+    ``GIT_DIR`` names the one the hook belongs to."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
 def _output(where: Path, *args: str) -> bytes:
-    return subprocess.run(["git", *args], cwd=where, capture_output=True, check=True).stdout
+    asked = ["git", *args]
+    return subprocess.run(asked, cwd=where, env=_env(), capture_output=True, check=True).stdout
 
 
 def git(where: Path, *args: str) -> str:
@@ -100,7 +107,7 @@ def listed(where: Path, *args: str) -> list[str]:
 
 def ignored(root: Path, path: Path) -> bool:
     asked = ["git", "check-ignore", "-q", str(path)]
-    return subprocess.run(asked, cwd=root, check=False).returncode == 0
+    return subprocess.run(asked, cwd=root, env=_env(), check=False).returncode == 0
 
 
 def root_of(where: Path) -> Path | None:
