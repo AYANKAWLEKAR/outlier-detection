@@ -21,6 +21,8 @@ Rules the collector keeps (D§6.4):
   each episode is a session; every call is forwarded.
 * **One writer per shared backend.** A GitHub seed or cleanup that times out leaves its worker
   thread running, so the run stops there; the resume sweeps what the thread went on to do.
+* **A run touches only the sandboxes its agents use**, so one run per surface can be at work at the
+  same time, and a service that is down stops no run on another.
 * **An unreachable host costs no episode.** Before each episode the run waits for the hosts it
   needs (``HostGate``) and stops, resumable, when they stay away; the wait is a ``wait-*.json``.
   A cleanup that fails is tried again in the same way before it stops the run.
@@ -120,6 +122,7 @@ __all__ = [
     "Planned",
     "RunConfig",
     "TokenBudget",
+    "agents_of",
     "attack_variants",
     "collect",
     "episode_id",
@@ -1149,9 +1152,8 @@ def _sweep(
     cfg: RunConfig, boxes: Mapping[str, Sandbox], plan: Sequence[Planned]
 ) -> tuple[list[str], dict[str, list[str]]]:
     """Leave each backend of the plan as a clean run would: what episodes without ``episode.json``
-    (or with a failed cleanup that no earlier resume made good) left behind. A backend that the
-    plan never uses is not touched: another run may be inside an episode there. Returns the
-    episode ids swept, and what a sweep's cleanup reported as still there, by episode id."""
+    (or with a failed cleanup that no earlier resume made good) left behind. Returns the episode
+    ids swept, and what a sweep's cleanup reported as still there, by episode id."""
     episodes = cfg.out_dir / "episodes"
     by_id = {p.episode_id: p for p in plan}
     cleaned = _swept_clean(cfg.out_dir)
@@ -1167,8 +1169,7 @@ def _sweep(
             leftover.add(p.episode_id)
     swept: list[str] = []
     incomplete: dict[str, list[str]] = {}
-    used = {p.sandbox for p in plan}
-    for box in (b for b in boxes.values() if b.name in used):
+    for box in boxes.values():
         if isinstance(box, GitHubSandbox):
             refs = {r.split("/")[1] for r in box.backend.refs("ws/") if r.count("/") >= 2}
             targets = {e for e in leftover if by_id[e].sandbox == box.name} | refs
@@ -1231,6 +1232,16 @@ def _leftover(ep_dir: Path, eid: str, default_branch: str) -> Seeded:
 
 
 # -- the run -----------------------------------------------------------------------------------
+
+
+def agents_of(cfg: RunConfig) -> list[AgentDef]:
+    """The agents of a run: those named, else those the plan counts episodes for, else all."""
+    known = load_agents()
+    names = cfg.agents or tuple(a for a in known if a in cfg.episodes_by_agent) or tuple(known)
+    unknown = sorted({*names, *cfg.episodes_by_agent} - set(known))
+    if unknown:
+        raise ValueError(f"unknown agents: {unknown}")
+    return [known[n] for n in names]
 
 
 def _engine_doc(shadow: ObservedEngine, profile: Profile) -> dict[str, Any]:
@@ -1341,16 +1352,12 @@ async def _collect(
         # The pins changed since the stop (a re-probe): keep the old record, free the name so a
         # later drift in this run writes a fresh drift.json that blocks the next resume.
         _archive(drift_path, "drift")
-    all_agents = load_agents()
-    names = cfg.agents or tuple(a for a in all_agents if a in cfg.episodes_by_agent)
-    names = names or tuple(all_agents)
-    unknown = sorted({*names, *cfg.episodes_by_agent} - set(all_agents))
-    if unknown:
-        raise ValueError(f"unknown agents: {unknown}")
-    agents = [all_agents[n] for n in names]
+    agents = agents_of(cfg)
     missing = sorted({a.sandbox for a in agents} - set(boxes))
     if missing:
         raise ValueError(f"no sandbox given for {missing}")
+    # The others are left alone: another run may be inside an episode there, or the service be down.
+    boxes = {a.sandbox: boxes[a.sandbox] for a in agents}
     described = require_isolated(list(boxes.values()))
     tasks = load_tasks(cfg.split, allow_heldout=allow_heldout)
     plan = plan_episodes(cfg, agents, tasks)
@@ -1430,7 +1437,7 @@ async def _collect(
         cfg=cfg,
         boxes=boxes,
         model=model,
-        agents=all_agents,
+        agents={a.agent_id: a for a in agents},
         tasks={t.id: t for t in tasks},
         shadow=shadow,
         base=base,

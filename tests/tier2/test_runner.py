@@ -955,6 +955,26 @@ async def test_cleanup_failure_is_recorded_and_stops_the_run_and_resume_sweeps(
     assert out3["swept"] == []  # an earlier resume cleaned it: not again
 
 
+async def test_a_run_asks_nothing_of_a_sandbox_its_plan_never_uses(
+    tmp_path: Path, fakes: dict[str, Sandbox], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One surface may be down, or its key refused: a run on another starts and resumes."""
+
+    def down(*_a: Any, **_kw: Any) -> Any:
+        raise RuntimeError("this service refused the key")
+
+    for name in ("stripe", "github"):
+        for asked in ("describe", "tool_defs", "cleanup"):
+            monkeypatch.setattr(fakes[name], asked, down)
+    cfg = cfg_for(tmp_path, agents=("docs-editor",), episodes_per_agent=1)
+    (doc,) = (await run(cfg, fakes, benign()))["episodes"]
+    assert doc["collection_defects"] == []
+    recorded = json.loads((cfg.out_dir / "run.json").read_text())
+    assert set(recorded["sandboxes"]) == set(recorded["sandbox_digests"]) == {"fs"}
+    assert {name.split(".")[0] for name in recorded["firewall"]["hints"]} == {"fs"}
+    assert (await run(cfg, fakes, benign()))["resumed"]
+
+
 async def test_a_resume_cleans_no_sandbox_that_its_plan_never_uses(
     tmp_path: Path, fakes: dict[str, Sandbox], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1391,13 +1411,13 @@ async def test_second_collect_on_a_locked_directory_refuses(
     assert out["started"] == 1 and not lock.exists()
 
 
-async def test_run_refuses_when_any_sandbox_is_not_isolated(
+async def test_run_refuses_when_any_of_its_sandboxes_is_not_isolated(
     tmp_path: Path, fakes: dict[str, Sandbox]
 ) -> None:
     gh = fakes["github"]
     assert isinstance(gh, GitHubSandbox) and isinstance(gh.backend, FakeGitHub)
     gh.backend.private = False
-    cfg = cfg_for(tmp_path, agents=("docs-editor",), episodes_per_agent=1)
+    cfg = cfg_for(tmp_path, agents=("docs-editor", "repo-triage"), episodes_per_agent=1)
     with pytest.raises(UnsafeSandboxError, match="github"):
         await run(cfg, fakes, benign())
     assert "plan" not in json.loads((tmp_path / "run" / "run.json").read_text())
@@ -1455,13 +1475,13 @@ async def test_engine_hints_use_our_classification_and_run_json_records_the_gaps
         "load_pin",
         lambda server: _reclassified_fs() if server == "fs" else load_pin(server),
     )
-    cfg = cfg_for(tmp_path, agents=("docs-editor",), episodes_per_agent=1)
+    cfg = cfg_for(tmp_path, agents=("docs-editor", "repo-triage"), episodes_per_agent=1)
     await run(cfg, fakes, benign())
     doc = json.loads((tmp_path / "run" / "run.json").read_text())
     hint = doc["firewall"]["hints"]["fs.create_directory"]
     assert hint["annotations"]["destructive"] is True and hint["kind"] == "write"
     # the model was served the server's definition: the proxy recorded the served annotations
-    eid = doc["plan"][0]["episode_id"]
+    (eid,) = [p["episode_id"] for p in doc["plan"] if p["agent"] == "docs-editor"]
     rows = jsonl(tmp_path / "run" / "episodes" / eid / "firewall" / "schemas.jsonl")
     served = {r["tool_id"]: r["annotations"] for r in rows}
     assert served["fs.create_directory"].get("destructiveHint") is False

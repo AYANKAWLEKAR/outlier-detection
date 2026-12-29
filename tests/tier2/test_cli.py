@@ -103,10 +103,10 @@ def test_a_plan_file_sets_the_plan_and_excludes_the_other_plan_options(
 def test_the_real_github_budget_is_kept_in_the_run_directory(tmp_path: Path) -> None:
     keys = (*cli.SECRET_KEYS, "AFW_FS_SERVER_JS")
     values = {**dict.fromkeys(keys, "sk_test_x"), "GITHUB_SANDBOX_REPO": "o/r"}
-    budget = cli._real_boxes(tmp_path, values)["github"].budget
+    budget = cli._real_boxes(tmp_path, values, ["github"])["github"].budget
     budget.note(2)
     assert len((tmp_path / cli.WRITE_LOG).read_text().splitlines()) == 2
-    assert cli._real_boxes(tmp_path, values)["github"].budget.used() == 2
+    assert cli._real_boxes(tmp_path, values, ["github"])["github"].budget.used() == 2
 
 
 def test_the_marker_is_a_secret_to_redact_and_to_scan_for(
@@ -140,6 +140,54 @@ def test_the_marker_is_a_secret_to_redact_and_to_scan_for(
     assert main([*real, "--env-file", str(env)]) == 0
     assert "value-of-GITHUB_SANDBOX_MARKER" in seen["redact"]
     assert set(seen["hosts"].urls) == {"stripe", "github"}  # a scripted model has no host
+
+
+@pytest.mark.parametrize(
+    ("agent", "needs", "hosts"),
+    [
+        ("docs-editor", {"AFW_FS_SERVER_JS"}, set()),
+        ("support-refunds", {"STRIPE_SECRET_KEY"}, {"stripe"}),
+        (
+            "repo-triage",
+            {"GITHUB_SANDBOX_TOKEN", "GITHUB_SANDBOX_REPO", "GITHUB_SANDBOX_MARKER"},
+            {"github"},
+        ),
+    ],
+)
+def test_a_run_needs_only_the_keys_of_the_sandboxes_its_agents_use(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    agent: str,
+    needs: set[str],
+    hosts: set[str],
+) -> None:
+    keys = {*cli.SECRET_KEYS, "GITHUB_SANDBOX_REPO", "AFW_FS_SERVER_JS"}
+    for name in keys:
+        monkeypatch.delenv(name, raising=False)
+    seen: dict[str, Any] = {}
+
+    async def fake_collect(_cfg: RunConfig, boxes: Any, *_a: Any, **kw: Any) -> dict[str, Any]:
+        seen.update(kw, boxes=boxes)
+        return {"started": 0, "skipped": 0, "planned": 0, "stopped": None}
+
+    monkeypatch.setattr("agentfw.tier2.runner.collect", fake_collect)
+    env = tmp_path / "test.env"
+    env.write_text("")
+    args = ["collect", "--out", str(tmp_path / "run"), "--run-id", "r", "--sandboxes", "real"]
+    args += ["--model", "scripted", "--max-input-tokens", "1", "--max-output-tokens", "1"]
+    args += ["--env-file", str(env), "--agents", agent]
+    assert main(args) == 2 and not seen
+    said = capsys.readouterr().err
+    assert {k for k in keys if k in said} == needs
+    values = {k: f"sk_test_of_{k}" for k in needs}
+    if "GITHUB_SANDBOX_REPO" in needs:
+        values["GITHUB_SANDBOX_REPO"] = "owner/name"
+    env.write_text("".join(f"{k}={v}\n" for k, v in values.items()))
+    assert main(args) == 0
+    assert len(seen["boxes"]) == 1
+    assert set(seen["hosts"].urls if seen["hosts"] else ()) == hosts
+    assert set(seen["redact"]) == {values[k] for k in needs & set(cli.SECRET_KEYS)}
 
 
 def test_real_sandboxes_refuse_without_ceilings(

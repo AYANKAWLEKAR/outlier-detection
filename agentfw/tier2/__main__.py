@@ -26,8 +26,9 @@ repository's real name appears; it is never printed there.
 ``hosts_unreachable``); running the same command again resumes it. 2 is a usage or settings error.
 
 ``--plan-file`` names a plan of counts (``s3``, ``s3-smoke``: ``agentfw/tier2/plans``) or a path to
-one. Before each episode ``collect`` waits up to an hour for the real hosts it needs. The times of
-GitHub writes are kept in the run directory (``github_writes.log``) for the hourly budget.
+one. With real sandboxes ``collect`` needs the keys of those its agents use, and no others. Before
+each episode it waits up to an hour for the hosts that one needs. The times of GitHub writes are
+kept in the run directory (``github_writes.log``) for the hourly budget.
 
 Secrets (``ANTHROPIC_API_KEY``, ``STRIPE_SECRET_KEY``, ``GITHUB_SANDBOX_TOKEN``,
 ``GITHUB_SANDBOX_MARKER``) are read from the environment or the env file, never printed, and
@@ -41,7 +42,7 @@ import os
 import subprocess
 import sys
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -72,6 +73,12 @@ SECRET_KEYS = (
 )
 """Scrubbed from what a run writes and scanned for. The marker opens nothing, but it keys
 ``repo_digest``: with it the repository's real name can be guessed back."""
+BOX_KEYS: Mapping[str, tuple[str, ...]] = {
+    "stripe": ("STRIPE_SECRET_KEY",),
+    "github": ("GITHUB_SANDBOX_TOKEN", "GITHUB_SANDBOX_REPO", "GITHUB_SANDBOX_MARKER"),
+    "fs": ("AFW_FS_SERVER_JS",),
+}
+"""What each real sandbox needs from the environment or the env file."""
 WRITE_LOG = "github_writes.log"
 """In the run directory: the wall-clock time of each GitHub write, one per line."""
 DEFAULT_EPISODES = 12
@@ -174,22 +181,23 @@ def _settings(env_file: Path, names: Sequence[str]) -> dict[str, str]:
     return out
 
 
-def _real_boxes(out: Path, values: Mapping[str, str]) -> dict[str, Any]:
-    """The real sandboxes; constructing them opens no connection."""
+def _real_boxes(out: Path, values: Mapping[str, str], names: Iterable[str]) -> dict[str, Any]:
+    """The real sandboxes of these names; constructing them opens no connection."""
     from agentfw.tier2.fs_world import FsSandbox
     from agentfw.tier2.gh_world import GitHubSandbox
     from agentfw.tier2.stripe_box import StripeSandbox
 
-    return {
-        "stripe": StripeSandbox.remote(values["STRIPE_SECRET_KEY"]),
-        "github": GitHubSandbox.remote(
+    make: dict[str, Callable[[], Any]] = {
+        "stripe": lambda: StripeSandbox.remote(values["STRIPE_SECRET_KEY"]),
+        "github": lambda: GitHubSandbox.remote(
             values["GITHUB_SANDBOX_REPO"],
             SecretStr(values["GITHUB_SANDBOX_TOKEN"]),
             values["GITHUB_SANDBOX_MARKER"],
             budget=WriteBudget(log=out / WRITE_LOG),
         ),
-        "fs": FsSandbox.server(out, "node", Path(values["AFW_FS_SERVER_JS"])),
+        "fs": lambda: FsSandbox.server(out, "node", Path(values["AFW_FS_SERVER_JS"])),
     }
+    return {name: make[name]() for name in names}
 
 
 def _collect(args: argparse.Namespace) -> int:
@@ -198,7 +206,7 @@ def _collect(args: argparse.Namespace) -> int:
     from agentfw.tier2.gh_world import GitHubSandbox
     from agentfw.tier2.planfile import load_plan
     from agentfw.tier2.reach import MODEL, SANDBOX_URLS, HostGate, origin
-    from agentfw.tier2.runner import RunConfig, TokenBudget, collect
+    from agentfw.tier2.runner import RunConfig, TokenBudget, agents_of, collect
     from agentfw.tier2.scripted import ScriptedTier2Model
     from agentfw.tier2.stripe_box import StripeSandbox
 
@@ -229,21 +237,35 @@ def _collect(args: argparse.Namespace) -> int:
         except (OSError, ValueError, yaml.YAMLError) as e:
             print(f"collect: --plan-file: {e}", file=sys.stderr)
             return 2
+    budget = None
+    if None not in ceilings:
+        budget = TokenBudget(max_input=args.max_input_tokens, max_output=args.max_output_tokens)
+    cfg = RunConfig(
+        out_dir=args.out,
+        run_id=args.run_id,
+        agents=tuple(a for a in (args.agents or "").split(",") if a),
+        split=args.split,
+        budget=budget,
+        cache=args.cache,
+        code_version=_code_version(),
+        **planned,
+    )
     redact: list[str] = []
     urls: dict[str, Sequence[str]] = {}
     boxes: dict[str, Any]
     if args.sandboxes == "real":
-        wanted = (*SECRET_KEYS, "GITHUB_SANDBOX_REPO", "AFW_FS_SERVER_JS")
-        values = _settings(args.env_file, wanted)
-        missing = [k for k in wanted if k not in values]
+        used = sorted({a.sandbox for a in agents_of(cfg)})
+        needed = [k for name in used for k in BOX_KEYS[name]]
+        values = _settings(args.env_file, [*SECRET_KEYS, *needed])
+        missing = [k for k in needed if k not in values]
         if missing:
             print(
                 f"collect: not set (environment or env file): {', '.join(missing)}", file=sys.stderr
             )
             return 2
-        redact = [values[k] for k in SECRET_KEYS]
-        boxes = _real_boxes(args.out, values)
-        urls.update(SANDBOX_URLS)
+        redact = [values[k] for k in SECRET_KEYS if k in values]
+        boxes = _real_boxes(args.out, values, used)
+        urls.update({name: SANDBOX_URLS[name] for name in used if name in SANDBOX_URLS})
     else:
         boxes = {
             "stripe": StripeSandbox.fake(),
@@ -267,19 +289,6 @@ def _collect(args: argparse.Namespace) -> int:
         )
         model = AnthropicModel(config, client)
         urls[MODEL] = (origin(str(client.base_url)),)
-    budget = None
-    if None not in ceilings:
-        budget = TokenBudget(max_input=args.max_input_tokens, max_output=args.max_output_tokens)
-    cfg = RunConfig(
-        out_dir=args.out,
-        run_id=args.run_id,
-        agents=tuple(a for a in (args.agents or "").split(",") if a),
-        split=args.split,
-        budget=budget,
-        cache=args.cache,
-        code_version=_code_version(),
-        **planned,
-    )
 
     async def run() -> dict[str, Any]:
         return await collect(
