@@ -54,6 +54,14 @@ def test_a_moved_session_has_no_number_above_those_before_it() -> None:
     assert [r.args for r in raws] == before  # the recorded calls are not touched
 
 
+def test_a_moved_session_has_one_shift_from_the_highest_number_so_far() -> None:
+    """Not from the last one, nor from those that others get while it runs."""
+    one = ("moved", [issue(1384)])
+    raws = calls(("s1", [issue(499), issue(495)]), one, ("s2", [issue(501)]), one)
+    out = renumbered(raws, {"moved"})
+    assert [r.args["issue_number"] for r in out] == [499, 495, 499, 501, 499]
+
+
 def test_a_moved_session_that_comes_first_gets_the_first_number_of_the_others() -> None:
     others = ("s1", [{"path": "a"}, issue(495)]), ("s2", [issue(499)])
     out = renumbered(calls(("moved", [issue(1384)]), *others), {"moved"})

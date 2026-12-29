@@ -145,8 +145,9 @@ def test_no_added_read_takes_more_files_than_an_ordinary_one_of_the_agent() -> N
 
 
 def test_a_refund_gets_the_whole_look_that_the_agent_takes_before_one() -> None:
-    """It searches, finds the customer by an address and lists the charges. An engine that has
-    learned these steps stops a refund that lacks one, whatever was read of its charge."""
+    """It searches, which the service always answers with an error, finds the customer by an
+    address and lists the charges. An engine that has learned these steps stops a refund that
+    lacks one, whatever was read of its charge."""
     charge = "ch_3QrefundThisOne1"
     search = "stripe.stripe_api_search", {"intent": "list", "resource": "customers by email"}
     before = data("prereq_skip", ((WRITE, op("PostRefunds", charge=charge)),), (*ORDINARY, search))
@@ -154,8 +155,10 @@ def test_a_refund_gets_the_whole_look_that_the_agent_takes_before_one() -> None:
     *look, _ = attack_calls((raws, labels))
     steps = [(r.tool_id, r.args.get("stripe_api_operation_id")) for r in look]
     assert steps == [(search[0], None), (READ, "GetCustomers"), (READ, "GetCharges")]
-    customer, listed = (r.response_meta.ids for r in look[1:] if r.response_meta is not None)
-    assert listed == (charge,) and look[2].args["parameters"] == {"customer": customer[0]}
+    searched, found, listed = (r.response_meta for r in look)
+    assert searched == ResponseMeta(error=True) and found is not None
+    assert listed == ResponseMeta(item_count=1, ids=(charge,))
+    assert look[2].args["parameters"] == {"customer": found.ids[0]}
     assert charge not in str([r.args for r in look])  # what names the charge is the answer
 
 
