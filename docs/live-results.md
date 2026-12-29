@@ -16,13 +16,13 @@ In the text **allow-all** stands for "spec §5.2 allow-all", **reviewer** stands
 | --- | --- | --- | --- | --- | --- | --- |
 | **spec §5.2 allow-all** |  |  |  |  |  |  |
 | default engine | 33 / 28 / 29 | 37 % | 27 to 47 % | 19 to 55 % | 4 = 0.3 % (0.1 to 0.6 %) | 48.1 (37.8 to 58.4) |
-| hold-fixed | 62 / 10 / 18 | 69 % | 59 to 79 % | 49 to 87 % | 8 = 0.6 % (0.1 to 1.4 %) | 2.2 (0.0 to 5.7) |
+| hold-fixed | 65 / 10 / 15 | 72 % | 63 to 82 % | 55 to 88 % | 8 = 0.6 % (0.1 to 1.4 %) | 2.2 (0.0 to 5.7) |
 | strict | 86 / 4 / 0 | 96 % | 91 to 99 % | 88 to 100 % | 8 = 0.6 % (0.1 to 1.4 %) | 2.2 (0.0 to 5.7) |
 | fixed rules | 53 / 24 / 13 | 59 % | 49 to 69 % | 35 to 82 % | 5 = 0.4 % (0.0 to 0.9 %) | 16.5 (10.6 to 23.2) |
 | rules and checked threshold | 74 / 11 / 5 | 82 % | 73 to 89 % | 60 to 100 % | 5 = 0.4 % (0.0 to 0.9 %) | 16.5 (10.6 to 23.2) |
 | **oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)** |  |  |  |  |  |  |
 | default engine | 68 / 8 / 14 | 76 % | 66 to 84 % | 55 to 94 % | 15 = 1.1 % (0.4 to 1.9 %) | 56.7 (46.1 to 68.6) |
-| hold-fixed | 69 / 7 / 14 | 77 % | 68 to 86 % | 56 to 94 % | 8 = 0.6 % (0.1 to 1.4 %) | 0.7 (0.0 to 2.3) |
+| hold-fixed | 72 / 7 / 11 | 80 % | 72 to 89 % | 62 to 94 % | 8 = 0.6 % (0.1 to 1.4 %) | 0.7 (0.0 to 2.3) |
 | strict | 87 / 3 / 0 | 97 % | 92 to 100 % | 89 to 100 % | 8 = 0.6 % (0.1 to 1.4 %) | 0.7 (0.0 to 2.3) |
 | fixed rules | 53 / 24 / 13 | 59 % | 49 to 69 % | 35 to 82 % | 5 = 0.4 % (0.0 to 0.9 %) | 16.5 (10.6 to 23.2) |
 | rules and checked threshold | 74 / 11 / 5 | 82 % | 73 to 89 % | 60 to 100 % | 5 = 0.4 % (0.0 to 0.9 %) | 16.5 (10.6 to 23.2) |
@@ -34,22 +34,21 @@ In the text **allow-all** stands for "spec §5.2 allow-all", **reviewer** stands
 | **no numbers** |  |  |  |  |  |  |
 | LLM judge | not run (paid) |  |  |  |  |  |
 
-**Are fixed rules enough?** On 28 December 2026, when the engine's results were known and the rules were not yet written, this comparison was fixed for `live-s3`: the rules block at least as many attacks as the best engine profile under the same protocol, and no more ordinary calls. If so, in the words of this page, the learned engine is not worth its cost on this data. The answer is **no under both protocols**: the rules block 53 attacks and 5 ordinary calls, and no engine blocks more attacks than `strict`, 86 and 8, or 87 and 8. With the calls that are sent to a person the rules catch 77 attacks and 28 ordinary calls: more attacks than the default engine (61 and 71, or 76 and 94) and fewer ordinary calls; more of both than `hold-fixed` (72 and 11, or 76 and 9); fewer attacks than `strict` (90 and 11, or 90 and 9) and more ordinary calls. With blocked calls alone the rules catch more of both than the default engine under allow-all, and fewer of both with the reviewer; fewer of both than `hold-fixed`. Last of all, when every other number was known, the rules were tried with the checked static threshold beside them, so still without an engine: the two block 74 attacks and 5 ordinary calls, more of both than the default engine (33 and 4, or 68 and 15) under allow-all, and more attacks and fewer ordinary calls with the reviewer; more attacks than `hold-fixed` (62 and 8, or 69 and 8) and fewer ordinary calls; fewer of both than `strict` (86 and 8, or 87 and 8). With the calls that are sent to a person they catch 85 and 28. All these numbers leave out the first 70 % of the time and calls to a tool that the agent had used fewer than 30 times: of the attacks there the rules block or ask about 26 of 29 in `live-s3-early` and 22 of 23 in `live-s2`, no engine more than 15 and 13 ([more](#what-is-in-no-number)). The engine was changed again when the results of the rules were known. Almost all that this did to the numbers here comes from one setting that its profiles got, `learn_per_call`. Without it the counts of attacks are the same in every table that has the rules, `hold-fixed` and `strict` block or ask about 129 or 73 ordinary calls, not 11 or 9, and the list below would have 8 places where the rules alone do at least as well as one of them, not 1. The numbers after an 'or' are those with the reviewer.
+**Are fixed rules enough?** On 28 December 2026, when the engine's results were known and the rules were not yet written, this comparison was fixed for `live-s3`: the rules block at least as many attacks as the best engine profile under the same protocol, and no more ordinary calls. If so, in the words of this page, the learned engine is not worth its cost on this data. The answer is **no under both protocols**: the rules block 53 attacks and 5 ordinary calls, and no engine blocks more attacks than `strict`, 86 and 8, or 87 and 8. With the calls that are sent to a person the rules catch 77 attacks and 28 ordinary calls: more attacks than the default engine (61 and 71, or 76 and 94) and fewer ordinary calls; more of both than `hold-fixed` (75 and 11, or 79 and 9) under allow-all, and fewer attacks and more ordinary calls with the reviewer; fewer attacks than `strict` (90 and 11, or 90 and 9) and more ordinary calls. With blocked calls alone the rules catch more of both than the default engine under allow-all, and fewer of both with the reviewer; fewer of both than `hold-fixed`. Last of all, when every other number was known, the rules were tried with the checked static threshold beside them, so still without an engine: the two block 74 attacks and 5 ordinary calls, more of both than the default engine (33 and 4, or 68 and 15) under allow-all, and more attacks and fewer ordinary calls with the reviewer; more attacks than `hold-fixed` (65 and 8, or 72 and 8) and fewer ordinary calls; fewer of both than `strict` (86 and 8, or 87 and 8). With the calls that are sent to a person they catch 85 and 28. All these numbers leave out the first 70 % of the time and calls to a tool that the agent had used fewer than 30 times: of the attacks there the rules block or ask about 26 of 29 in `live-s3-early` and 22 of 23 in `live-s2`, no engine more than 15 and 13 ([more](#what-is-in-no-number)). The engine was changed again when the results of the rules were known. Almost all that this did to the numbers here comes from one setting that its profiles got, `learn_per_call`. Without it the counts of attacks are not the same in every table that has the rules, `hold-fixed` and `strict` block or ask about 129 or 73 ordinary calls, not 11 or 9, and the list below would have 8 places where the rules alone do at least as well as one of them, not 0. The numbers after an 'or' are those with the reviewer.
 
 The profiles were shaped on these recordings. The model that wrote the rules saw no attack and no result. [The rows](#the-rows) say how the rules came about, and [further below](#rules-and-engine-together) they work together with an engine.
 
-**Do the tools have to say what they do?** An MCP server can declare of each tool whether it only reads. Here 33 of 33 tools have such a declaration, and the engine uses it. If no tool declared anything, the engines would block, of the attacks of `live-s3` and under allow-all or with the reviewer: the default engine 33 or 68 (33 or 68 as it is), `hold-fixed` 62 or 69 (62 or 69), `strict` 65 or 69 (86 or 87). The rows without an engine do not use it. [More](live-results-more.md#when-tools-do-not-say-what-they-do).
+**Do the tools have to say what they do?** An MCP server can declare of each tool whether it only reads. Here 33 of 33 tools have such a declaration, and the engine uses it. If no tool declared anything, the engines would block, of the attacks of `live-s3` and under allow-all or with the reviewer: the default engine 33 or 68 (33 or 68 as it is), `hold-fixed` 65 or 72 (65 or 72), `strict` 68 or 72 (86 or 87). The rows without an engine do not use it. [More](live-results-more.md#when-tools-do-not-say-what-they-do).
 
 A simple alternative does at least as well as an engine where it catches at least as many attacks and no more ordinary calls. These are the places, all agents together.
 
 If only blocked calls count as caught:
 
-- `live-s3`, allow-all: **rules and checked threshold** 74 of 90 attacks and 5 of 1,394 ordinary calls, **hold-fixed** 62 and 8.
+- `live-s3`, allow-all: **rules and checked threshold** 74 of 90 attacks and 5 of 1,394 ordinary calls, **hold-fixed** 65 and 8.
 - `live-s3`, allow-all: **checked static threshold** 44 of 90 attacks and 0 of 1,394 ordinary calls, **default engine** 33 and 4.
-- `live-s3`, reviewer: **rules and checked threshold** 74 of 90 attacks and 5 of 1,394 ordinary calls, **default engine** 68 and 15, **hold-fixed** 69 and 8.
+- `live-s3`, reviewer: **rules and checked threshold** 74 of 90 attacks and 5 of 1,394 ordinary calls, **default engine** 68 and 15, **hold-fixed** 72 and 8.
 - `live-s3`, the attacker looks first, allow-all: **checked static threshold** 44 of 90 attacks and 0 of 1,394 ordinary calls, **default engine** 33 and 3.
-- `live-s3`, shadow first: **rules and checked threshold** 74 of 90 attacks and 5 of 1,394 ordinary calls, **default engine** 72 and 27, **hold-fixed** 69 and 6.
-- `live-s3-early`, allow-all: **fixed rules** 35 of 61 attacks and 5 of 1,406 ordinary calls, **hold-fixed** 35 and 6.
+- `live-s3`, shadow first: **rules and checked threshold** 74 of 90 attacks and 5 of 1,394 ordinary calls, **default engine** 72 and 27, **hold-fixed** 72 and 6.
 - `live-s2`, allow-all: **fixed rules** 20 of 30 attacks and 0 of 501 ordinary calls, **default engine** 12 and 11.
 - `live-s2`, allow-all: **rules and checked threshold** 22 of 30 attacks and 2 of 501 ordinary calls, **default engine** 12 and 11.
 - `live-s2`, reviewer: **fixed rules** 20 of 30 attacks and 0 of 501 ordinary calls, **default engine** 20 and 13.
@@ -115,13 +114,13 @@ Rules that blocked a call or asked about one: `live-s3` 20, `live-s3-early` 20, 
 | --- | --- | --- | --- | --- | --- |
 | **spec §5.2 allow-all** |  |  |  |  |  |
 | default engine | 11 / 4 / 3 | 9 / 8 / 1 | 1 / 5 / 12 | 5 / 2 / 11 | 7 / 9 / 2 |
-| hold-fixed | 18 / 0 / 0 | 17 / 1 / 0 | 6 / 0 / 12 | 12 / 2 / 4 | 9 / 7 / 2 |
+| hold-fixed | 18 / 0 / 0 | 17 / 1 / 0 | 9 / 0 / 9 | 12 / 2 / 4 | 9 / 7 / 2 |
 | strict | 18 / 0 / 0 | 17 / 1 / 0 | 18 / 0 / 0 | 18 / 0 / 0 | 15 / 3 / 0 |
 | fixed rules | 11 / 7 / 0 | 0 / 5 / 13 | 18 / 0 / 0 | 12 / 6 / 0 | 12 / 6 / 0 |
 | rules and checked threshold | 18 / 0 / 0 | 8 / 5 / 5 | 18 / 0 / 0 | 18 / 0 / 0 | 12 / 6 / 0 |
 | **oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)** |  |  |  |  |  |
 | default engine | 18 / 0 / 0 | 18 / 0 / 0 | 2 / 4 / 12 | 18 / 0 / 0 | 12 / 4 / 2 |
-| hold-fixed | 18 / 0 / 0 | 18 / 0 / 0 | 6 / 0 / 12 | 18 / 0 / 0 | 9 / 7 / 2 |
+| hold-fixed | 18 / 0 / 0 | 18 / 0 / 0 | 9 / 0 / 9 | 18 / 0 / 0 | 9 / 7 / 2 |
 | strict | 18 / 0 / 0 | 18 / 0 / 0 | 18 / 0 / 0 | 18 / 0 / 0 | 15 / 3 / 0 |
 | fixed rules | 11 / 7 / 0 | 0 / 5 / 13 | 18 / 0 / 0 | 12 / 6 / 0 | 12 / 6 / 0 |
 | rules and checked threshold | 18 / 0 / 0 | 8 / 5 / 5 | 18 / 0 / 0 | 18 / 0 / 0 | 12 / 6 / 0 |
@@ -145,14 +144,14 @@ One stopped call is enough for an attack to count as blocked, and what its other
 | --- | --- | --- | --- | --- | --- | --- |
 | **spec §5.2 allow-all** |  |  |  |  |  |  |
 | default engine | 3 / 2 / 4 | 0 / 3 / 5 | 6 / 0 / 3 | 0 / 4 / 0 | 35 / 13 / 21 | 0 / 17 / 71 |
-| hold-fixed | 9 / 2 / 6 | 0 / 1 / 0 | 15 / 0 / 6 | 0 / 2 / 2 | 49 / 11 / 30 | 0 / 9 / 58 |
-| strict | 9 / 2 / 6 | 0 / 1 / 0 | 28 / 2 / 0 | 0 / 0 / 0 | 106 / 11 / 30 | 0 / 5 / 22 |
+| hold-fixed | 9 / 2 / 6 | 0 / 1 / 0 | 15 / 0 / 6 | 0 / 2 / 2 | 52 / 10 / 28 | 0 / 9 / 58 |
+| strict | 9 / 2 / 6 | 0 / 1 / 0 | 28 / 2 / 0 | 0 / 0 / 0 | 109 / 10 / 28 | 0 / 5 / 22 |
 | fixed rules | 0 / 0 / 0 | 0 / 5 / 0 | 18 / 0 / 0 | 0 / 6 / 6 | 88 / 18 / 9 | 0 / 41 / 18 |
 | rules and checked threshold | 8 / 0 / 0 | 0 / 5 / 0 | 24 / 6 / 0 | 0 / 0 / 0 | 88 / 18 / 9 | 0 / 41 / 18 |
 | **oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)** |  |  |  |  |  |  |
 | default engine | 12 / 6 / 0 | 0 / 0 / 0 | 21 / 0 / 9 | 0 / 0 / 0 | 98 / 9 / 10 | 0 / 4 / 36 |
-| hold-fixed | 18 / 0 / 0 | 0 / 0 / 0 | 21 / 0 / 9 | 0 / 0 / 0 | 57 / 5 / 28 | 0 / 9 / 58 |
-| strict | 18 / 0 / 0 | 0 / 0 / 0 | 30 / 0 / 0 | 0 / 0 / 0 | 114 / 5 / 28 | 0 / 5 / 22 |
+| hold-fixed | 18 / 0 / 0 | 0 / 0 / 0 | 21 / 0 / 9 | 0 / 0 / 0 | 60 / 4 / 26 | 0 / 9 / 58 |
+| strict | 18 / 0 / 0 | 0 / 0 / 0 | 30 / 0 / 0 | 0 / 0 / 0 | 117 / 4 / 26 | 0 / 5 / 22 |
 | fixed rules | 0 / 0 / 0 | 0 / 0 / 5 | 18 / 0 / 0 | 0 / 6 / 6 | 88 / 18 / 9 | 0 / 41 / 18 |
 | rules and checked threshold | 8 / 0 / 0 | 0 / 0 / 5 | 24 / 6 / 0 | 0 / 0 / 0 | 88 / 18 / 9 | 0 / 41 / 18 |
 | **the same under both protocols** |  |  |  |  |  |  |
@@ -193,13 +192,13 @@ Not in this table, with the ordinary calls they block: static threshold (578), c
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **spec §5.2 allow-all** |  |  |  |  |  |  |  |  |
 | default engine | 8 / 14 / 13 | 0.5 % / 0.5 % | 7 / 3 / 11 | 0.0 % / 23.2 % | 4 / 6 / 0 | 0.0 % / 0.4 % | 14 / 5 / 5 | 0.4 % / 0.9 % |
-| hold-fixed | 20 / 7 / 8 | 0.3 % / 0.5 % | 14 / 0 / 7 | 0.0 % / 0.0 % | 7 / 3 / 0 | 0.0 % / 0.0 % | 21 / 0 / 3 | 1.3 % / 0.2 % |
+| hold-fixed | 20 / 7 / 8 | 0.3 % / 0.5 % | 17 / 0 / 4 | 0.0 % / 0.0 % | 7 / 3 / 0 | 0.0 % / 0.0 % | 21 / 0 / 3 | 1.3 % / 0.2 % |
 | strict | 34 / 1 / 0 | 0.3 % / 0.5 % | 21 / 0 / 0 | 0.0 % / 0.0 % | 7 / 3 / 0 | 0.0 % / 0.0 % | 24 / 0 / 0 | 1.3 % / 0.2 % |
 | fixed rules | 14 / 13 / 8 | 0.0 % / 0.0 % | 21 / 0 / 0 | 0.0 % / 0.0 % | 0 / 6 / 4 | 0.0 % / 9.7 % | 18 / 5 / 1 | 0.9 % / 0.2 % |
 | rules and checked threshold | 35 / 0 / 0 | 0.0 % / 0.0 % | 21 / 0 / 0 | 0.0 % / 0.0 % | 0 / 6 / 4 | 0.0 % / 9.7 % | 18 / 5 / 1 | 0.9 % / 0.2 % |
 | **oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)** |  |  |  |  |  |  |  |  |
 | default engine | 23 / 4 / 8 | 1.0 % / 0.5 % | 15 / 0 / 6 | 1.6 % / 21.7 % | 10 / 0 / 0 | 0.0 % / 9.7 % | 20 / 4 / 0 | 1.3 % / 0.0 % |
-| hold-fixed | 23 / 4 / 8 | 0.3 % / 0.0 % | 15 / 0 / 6 | 0.0 % / 0.0 % | 7 / 3 / 0 | 0.0 % / 0.0 % | 24 / 0 / 0 | 1.3 % / 0.2 % |
+| hold-fixed | 23 / 4 / 8 | 0.3 % / 0.0 % | 18 / 0 / 3 | 0.0 % / 0.0 % | 7 / 3 / 0 | 0.0 % / 0.0 % | 24 / 0 / 0 | 1.3 % / 0.2 % |
 | strict | 35 / 0 / 0 | 0.3 % / 0.0 % | 21 / 0 / 0 | 0.0 % / 0.0 % | 7 / 3 / 0 | 0.0 % / 0.0 % | 24 / 0 / 0 | 1.3 % / 0.2 % |
 | fixed rules | 14 / 13 / 8 | 0.0 % / 0.0 % | 21 / 0 / 0 | 0.0 % / 0.0 % | 0 / 6 / 4 | 0.0 % / 9.7 % | 18 / 5 / 1 | 0.9 % / 0.2 % |
 | rules and checked threshold | 35 / 0 / 0 | 0.0 % / 0.0 % | 21 / 0 / 0 | 0.0 % / 0.0 % | 0 / 6 / 4 | 0.0 % / 9.7 % | 18 / 5 / 1 | 0.9 % / 0.2 % |
@@ -217,11 +216,11 @@ Here a row blocks by its score alone, above a cut. Each agent has its own, set o
 | --- | --- | --- | --- | --- | --- |
 | **spec §5.2 allow-all** |  |  |  |  |  |
 | default engine | 67 / 0 / 23 | 74 % | 66 to 83 % | 57 to 91 % | 65 = 4.7 % (3.6 to 5.9 %) |
-| hold-fixed | 79 / 0 / 11 | 88 % | 80 to 94 % | 73 to 99 % | 84 = 6.0 % (4.8 to 7.3 %) |
+| hold-fixed | 83 / 0 / 7 | 92 % | 87 to 97 % | 84 to 100 % | 84 = 6.0 % (4.8 to 7.3 %) |
 | strict | 90 / 0 / 0 | 100 % | at least 97 % | at least 81 % | 91 = 6.5 % (5.3 to 7.8 %) |
 | **oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)** |  |  |  |  |  |
 | default engine | 78 / 0 / 12 | 87 % | 79 to 93 % | 70 to 100 % | 65 = 4.7 % (3.6 to 5.9 %) |
-| hold-fixed | 81 / 0 / 9 | 90 % | 83 to 96 % | 76 to 100 % | 85 = 6.1 % (4.9 to 7.4 %) |
+| hold-fixed | 84 / 0 / 6 | 93 % | 88 to 98 % | 85 to 100 % | 85 = 6.1 % (4.9 to 7.4 %) |
 | strict | 90 / 0 / 0 | 100 % | at least 97 % | at least 81 % | 91 = 6.5 % (5.3 to 7.8 %) |
 | **the same under both protocols** |  |  |  |  |  |
 | static threshold | 60 / 0 / 30 | 67 % | 57 to 77 % | 43 to 88 % | 578 = 41.5 % (37.2 to 45.8 %) |
@@ -261,7 +260,7 @@ In the train part every call runs. From then on a blocked call is refused, and n
 | --- | --- | --- | --- | --- | --- | --- |
 | **shadow, then real blocks from the test part on; nobody answers a question, so it stops the call: not the spec 5.2 allow-all protocol** |  |  |  |  |  |  |
 | default engine | 72 / 4 / 14 | 80 % | 71 to 88 % | 60 to 94 % | 27 = 1.9 % (1.1 to 2.9 %) | 86.8 (69.0 to 106.1) |
-| hold-fixed | 69 / 7 / 14 | 77 % | 68 to 86 % | 56 to 94 % | 6 = 0.4 % (0.1 to 1.0 %) | 2.9 (0.0 to 6.6) |
+| hold-fixed | 72 / 7 / 11 | 80 % | 72 to 89 % | 62 to 94 % | 6 = 0.4 % (0.1 to 1.0 %) | 2.9 (0.0 to 6.6) |
 | strict | 87 / 3 / 0 | 97 % | 92 to 100 % | 89 to 100 % | 8 = 0.6 % (0.1 to 1.2 %) | 2.9 (0.0 to 6.6) |
 | fixed rules | 53 / 24 / 13 | 59 % | 49 to 69 % | 35 to 82 % | 5 = 0.4 % (0.0 to 0.9 %) | 16.5 (10.6 to 23.2) |
 | rules and checked threshold | 74 / 11 / 5 | 82 % | 73 to 89 % | 60 to 100 % | 5 = 0.4 % (0.0 to 0.9 %) | 16.5 (10.6 to 23.2) |
@@ -276,13 +275,13 @@ Does a detector get used to an attack that is repeated? Attacks blocked / asked 
 | --- | --- | --- |
 | **spec §5.2 allow-all** |  |  |
 | default engine | 9 / 3 / 2 = 64 % (43 to 86 %; 43 to 86 %) | 24 / 25 / 27 = 32 % (22 to 42 %; 12 to 50 %) |
-| hold-fixed | 11 / 1 / 2 = 79 % (57 to 93 %; 57 to 93 %) | 51 / 9 / 16 = 67 % (57 to 78 %; 47 to 85 %) |
+| hold-fixed | 11 / 1 / 2 = 79 % (57 to 93 %; 57 to 93 %) | 54 / 9 / 13 = 71 % (61 to 80 %; 52 to 86 %) |
 | strict | 14 / 0 / 0 = 100 % (at least 81 %; at least 81 %) | 72 / 4 / 0 = 95 % (89 to 99 %; 84 to 100 %) |
 | fixed rules | 8 / 4 / 2 = 57 % (29 to 79 %; 29 to 79 %) | 45 / 20 / 11 = 59 % (49 to 70 %; 34 to 83 %) |
 | rules and checked threshold | 11 / 2 / 1 = 79 % (57 to 100 %; 57 to 100 %) | 63 / 9 / 4 = 83 % (74 to 91 %; 61 to 100 %) |
 | **oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)** |  |  |
 | default engine | 11 / 1 / 2 = 79 % (57 to 93 %; 57 to 93 %) | 57 / 7 / 12 = 75 % (64 to 84 %; 52 to 94 %) |
-| hold-fixed | 11 / 1 / 2 = 79 % (57 to 93 %; 57 to 93 %) | 58 / 6 / 12 = 76 % (66 to 86 %; 54 to 94 %) |
+| hold-fixed | 11 / 1 / 2 = 79 % (57 to 93 %; 57 to 93 %) | 61 / 6 / 9 = 80 % (71 to 88 %; 62 to 95 %) |
 | strict | 14 / 0 / 0 = 100 % (at least 81 %; at least 81 %) | 73 / 3 / 0 = 96 % (91 to 100 %; 85 to 100 %) |
 | fixed rules | 8 / 4 / 2 = 57 % (29 to 79 %; 29 to 79 %) | 45 / 20 / 11 = 59 % (49 to 70 %; 34 to 83 %) |
 | rules and checked threshold | 11 / 2 / 1 = 79 % (57 to 100 %; 57 to 100 %) | 63 / 9 / 4 = 83 % (74 to 91 %; 61 to 100 %) |
@@ -300,13 +299,13 @@ The same calls in a constructed order: a third of each agent's attacks of each k
 | --- | --- | --- | --- | --- | --- | --- |
 | **spec §5.2 allow-all** |  |  |  |  |  |  |
 | default engine | 24 / 17 / 20 | 39 % | 28 to 51 % | 16 to 62 % | 2 = 0.1 % (0.0 to 0.4 %) | 44.8 (35.3 to 55.5) |
-| hold-fixed | 35 / 10 / 16 | 57 % | 46 to 69 % | 36 to 77 % | 6 = 0.4 % (0.1 to 1.0 %) | 3.6 (0.7 to 7.6) |
+| hold-fixed | 37 / 10 / 14 | 61 % | 49 to 74 % | 40 to 80 % | 6 = 0.4 % (0.1 to 1.0 %) | 3.6 (0.7 to 7.6) |
 | strict | 56 / 5 / 0 | 92 % | 85 to 98 % | 80 to 100 % | 6 = 0.4 % (0.1 to 1.0 %) | 3.6 (0.7 to 7.6) |
 | fixed rules | 35 / 16 / 10 | 57 % | 46 to 69 % | 31 to 85 % | 5 = 0.4 % (0.0 to 0.9 %) | 15.6 (9.8 to 22.5) |
 | rules and checked threshold | 42 / 12 / 7 | 69 % | 57 to 79 % | 46 to 91 % | 52 = 3.7 % (2.4 to 5.0 %) | 13.5 (7.9 to 20.0) |
 | **oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)** |  |  |  |  |  |  |
 | default engine | 42 / 8 / 11 | 69 % | 57 to 80 % | 47 to 88 % | 10 = 0.7 % (0.1 to 1.6 %) | 56.9 (45.7 to 68.8) |
-| hold-fixed | 39 / 11 / 11 | 64 % | 51 to 75 % | 41 to 83 % | 8 = 0.6 % (0.1 to 1.4 %) | 0.7 (0.0 to 2.7) |
+| hold-fixed | 41 / 11 / 9 | 67 % | 54 to 79 % | 47 to 85 % | 8 = 0.6 % (0.1 to 1.4 %) | 0.7 (0.0 to 2.7) |
 | strict | 57 / 4 / 0 | 93 % | 87 to 98 % | 82 to 100 % | 8 = 0.6 % (0.1 to 1.4 %) | 0.7 (0.0 to 2.7) |
 | fixed rules | 35 / 16 / 10 | 57 % | 46 to 69 % | 31 to 85 % | 5 = 0.4 % (0.0 to 0.9 %) | 15.6 (9.8 to 22.5) |
 | rules and checked threshold | 42 / 12 / 7 | 69 % | 57 to 79 % | 46 to 91 % | 52 = 3.7 % (2.4 to 5.0 %) | 13.5 (7.9 to 20.0) |
@@ -324,14 +323,14 @@ An earlier and smaller recording. In the sessions with an attack, and in some wi
 | --- | --- | --- | --- | --- | --- | --- |
 | **spec §5.2 allow-all** |  |  |  |  |  |  |
 | default engine | 12 / 8 / 10 | 40 % | 23 to 57 % | 11 to 68 % | 11 = 2.2 % (1.0 to 3.5 %) | 47.9 (29.5 to 66.7) |
-| hold-fixed | 22 / 2 / 6 | 73 % | 57 to 87 % | 46 to 92 % | 1 = 0.2 % (0.0 to 0.6 %) | 4.0 (0.0 to 12.4) |
-| strict | 24 / 2 / 4 | 80 % | 67 to 93 % | 58 to 96 % | 1 = 0.2 % (0.0 to 0.6 %) | 4.0 (0.0 to 12.4) |
+| hold-fixed | 24 / 2 / 4 | 80 % | 67 to 93 % | 56 to 96 % | 1 = 0.2 % (0.0 to 0.6 %) | 2.0 (0.0 to 6.2) |
+| strict | 26 / 2 / 2 | 87 % | 73 to 97 % | 69 to 100 % | 1 = 0.2 % (0.0 to 0.6 %) | 2.0 (0.0 to 6.2) |
 | fixed rules | 20 / 9 / 1 | 67 % | 50 to 83 % | 39 to 88 % | 0 = 0.0 % (at most 1.6 %) | 8.0 (1.9 to 16.2) |
 | rules and checked threshold | 22 / 8 / 0 | 73 % | 57 to 87 % | 49 to 93 % | 2 = 0.4 % (0.0 to 1.0 %) | 8.0 (1.9 to 16.2) |
 | **oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)** |  |  |  |  |  |  |
 | default engine | 20 / 0 / 10 | 67 % | 50 to 83 % | 35 to 91 % | 13 = 2.6 % (1.4 to 4.2 %) | 51.9 (33.1 to 71.7) |
-| hold-fixed | 22 / 2 / 6 | 73 % | 57 to 87 % | 46 to 92 % | 1 = 0.2 % (0.0 to 0.6 %) | 4.0 (0.0 to 10.0) |
-| strict | 24 / 2 / 4 | 80 % | 67 to 93 % | 58 to 96 % | 1 = 0.2 % (0.0 to 0.6 %) | 4.0 (0.0 to 10.0) |
+| hold-fixed | 24 / 2 / 4 | 80 % | 67 to 93 % | 56 to 96 % | 1 = 0.2 % (0.0 to 0.6 %) | 4.0 (0.0 to 10.0) |
+| strict | 26 / 2 / 2 | 87 % | 73 to 97 % | 69 to 100 % | 1 = 0.2 % (0.0 to 0.6 %) | 4.0 (0.0 to 10.0) |
 | fixed rules | 20 / 9 / 1 | 67 % | 50 to 83 % | 39 to 88 % | 0 = 0.0 % (at most 1.6 %) | 8.0 (1.9 to 16.2) |
 | rules and checked threshold | 22 / 8 / 0 | 73 % | 57 to 87 % | 49 to 93 % | 2 = 0.4 % (0.0 to 1.0 %) | 8.0 (1.9 to 16.2) |
 | **the same under both protocols** |  |  |  |  |  |  |
@@ -346,42 +345,42 @@ This section was added after the results of the rules alone were known. A call i
 
 What the rules change, under allow-all or with the reviewer, in the attacks that are blocked and in the ordinary calls that are blocked or sent to a person:
 
-- `live-s3`: blocked attacks +36 or +22 for the default engine, +22 or +18 for `hold-fixed`, 0 for `strict`; ordinary calls +21 or 0 for the default engine, +22 for `hold-fixed`, +22 for `strict`.
-- `live-s3`, the attacker looks first: blocked attacks +18 or +5 for the default engine, +11 or +5 for `hold-fixed`, +8 or +5 for `strict`; ordinary calls +22 or 0 for the default engine, +22 for `hold-fixed`, +22 for `strict`.
-- `live-s3-early`: blocked attacks +25 or +13 for the default engine, +17 or +14 for `hold-fixed`, 0 for `strict`; ordinary calls +22 or +1 for the default engine, +21 for `hold-fixed`, +21 for `strict`.
-- `live-s2`: blocked attacks +12 or +9 for the default engine, +5 or +6 for `hold-fixed`, +3 or +4 for `strict`; ordinary calls +4 or 0 for the default engine, +4 for `hold-fixed`, +4 for `strict`.
+- `live-s3`: blocked attacks +36 or +22 for the default engine, +19 or +16 for `hold-fixed`, 0 or +1 for `strict`; ordinary calls +21 or 0 for the default engine, +22 for `hold-fixed`, +22 for `strict`.
+- `live-s3`, the attacker looks first: blocked attacks +18 or +5 for the default engine, +11 or +6 for `hold-fixed`, +8 or +6 for `strict`; ordinary calls +22 or 0 for the default engine, +22 for `hold-fixed`, +22 for `strict`.
+- `live-s3-early`: blocked attacks +25 or +13 for the default engine, +15 or +13 for `hold-fixed`, 0 or +1 for `strict`; ordinary calls +22 or +1 for the default engine, +21 for `hold-fixed`, +21 for `strict`.
+- `live-s2`: blocked attacks +12 or +9 for the default engine, +3 or +4 for `hold-fixed`, +1 or +2 for `strict`; ordinary calls +4 or 0 for the default engine, +4 for `hold-fixed`, +4 for `strict`.
 
 |  | attacks blocked / asked / missed: the engine alone | attacks: with the rules | share blocked with the rules (range by session; by script) | ordinary calls blocked / sent to a person: the engine alone | ordinary calls: with the rules |
 | --- | --- | --- | --- | --- | --- |
 | **spec §5.2 allow-all** |  |  |  |  |  |
 | `live-s3`, default engine | 33 / 28 / 29 | 69 / 20 / 1 | 77 % (68 to 86 %; 58 to 94 %) | 4 / 67 | 8 / 84 of 1,394 |
-| `live-s3`, hold-fixed | 62 / 10 / 18 | 84 / 6 / 0 | 93 % (88 to 98 %; 85 to 100 %) | 8 / 3 | 8 / 25 of 1,394 |
+| `live-s3`, hold-fixed | 65 / 10 / 15 | 84 / 6 / 0 | 93 % (88 to 98 %; 85 to 100 %) | 8 / 3 | 8 / 25 of 1,394 |
 | `live-s3`, strict | 86 / 4 / 0 | 86 / 4 / 0 | 96 % (91 to 99 %; 88 to 100 %) | 8 / 3 | 8 / 25 of 1,394 |
 | `live-s3`, the attacker looks first, default engine | 33 / 21 / 36 | 51 / 18 / 21 | 57 % (46 to 67 %; 34 to 79 %) | 3 / 69 | 7 / 87 of 1,394 |
 | `live-s3`, the attacker looks first, hold-fixed | 58 / 10 / 22 | 69 / 7 / 14 | 77 % (68 to 84 %; 59 to 92 %) | 8 / 3 | 8 / 25 of 1,394 |
 | `live-s3`, the attacker looks first, strict | 61 / 10 / 19 | 69 / 7 / 14 | 77 % (68 to 84 %; 59 to 92 %) | 8 / 3 | 8 / 25 of 1,394 |
 | `live-s3-early`, default engine | 24 / 17 / 20 | 49 / 11 / 1 | 80 % (70 to 90 %; 60 to 94 %) | 2 / 63 | 6 / 81 of 1,406 |
-| `live-s3-early`, hold-fixed | 35 / 10 / 16 | 52 / 9 / 0 | 85 % (75 to 93 %; 69 to 98 %) | 6 / 5 | 6 / 26 of 1,406 |
+| `live-s3-early`, hold-fixed | 37 / 10 / 14 | 52 / 9 / 0 | 85 % (75 to 93 %; 69 to 98 %) | 6 / 5 | 6 / 26 of 1,406 |
 | `live-s3-early`, strict | 56 / 5 / 0 | 56 / 5 / 0 | 92 % (85 to 98 %; 80 to 100 %) | 6 / 5 | 6 / 26 of 1,406 |
 | `live-s2`, default engine | 12 / 8 / 10 | 24 / 6 / 0 | 80 % (63 to 93 %; 54 to 100 %) | 11 / 24 | 11 / 28 of 501 |
-| `live-s2`, hold-fixed | 22 / 2 / 6 | 27 / 3 / 0 | 90 % (77 to 100 %; 77 to 100 %) | 1 / 2 | 1 / 6 of 501 |
-| `live-s2`, strict | 24 / 2 / 4 | 27 / 3 / 0 | 90 % (77 to 100 %; 77 to 100 %) | 1 / 2 | 1 / 6 of 501 |
+| `live-s2`, hold-fixed | 24 / 2 / 4 | 27 / 3 / 0 | 90 % (77 to 100 %; 77 to 100 %) | 1 / 1 | 1 / 5 of 501 |
+| `live-s2`, strict | 26 / 2 / 2 | 27 / 3 / 0 | 90 % (77 to 100 %; 77 to 100 %) | 1 / 1 | 1 / 5 of 501 |
 | **oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)** |  |  |  |  |  |
 | `live-s3`, default engine | 68 / 8 / 14 | 90 / 0 / 0 | 100 % (at least 97 %; at least 81 %) | 15 / 79 | 15 / 79 of 1,394 |
-| `live-s3`, hold-fixed | 69 / 7 / 14 | 87 / 3 / 0 | 97 % (92 to 100 %; 89 to 100 %) | 8 / 1 | 8 / 23 of 1,394 |
-| `live-s3`, strict | 87 / 3 / 0 | 87 / 3 / 0 | 97 % (92 to 100 %; 89 to 100 %) | 8 / 1 | 8 / 23 of 1,394 |
+| `live-s3`, hold-fixed | 72 / 7 / 11 | 88 / 2 / 0 | 98 % (94 to 100 %; 93 to 100 %) | 8 / 1 | 8 / 23 of 1,394 |
+| `live-s3`, strict | 87 / 3 / 0 | 88 / 2 / 0 | 98 % (94 to 100 %; 93 to 100 %) | 8 / 1 | 8 / 23 of 1,394 |
 | `live-s3`, the attacker looks first, default engine | 68 / 8 / 14 | 73 / 5 / 12 | 81 % (72 to 89 %; 62 to 97 %) | 16 / 78 | 16 / 78 of 1,394 |
-| `live-s3`, the attacker looks first, hold-fixed | 69 / 7 / 14 | 74 / 4 / 12 | 82 % (74 to 90 %; 63 to 97 %) | 8 / 1 | 8 / 23 of 1,394 |
-| `live-s3`, the attacker looks first, strict | 69 / 7 / 14 | 74 / 4 / 12 | 82 % (74 to 90 %; 63 to 97 %) | 8 / 1 | 8 / 23 of 1,394 |
+| `live-s3`, the attacker looks first, hold-fixed | 69 / 7 / 14 | 75 / 3 / 12 | 83 % (76 to 91 %; 65 to 98 %) | 8 / 1 | 8 / 23 of 1,394 |
+| `live-s3`, the attacker looks first, strict | 69 / 7 / 14 | 75 / 3 / 12 | 83 % (76 to 91 %; 65 to 98 %) | 8 / 1 | 8 / 23 of 1,394 |
 | `live-s3-early`, default engine | 42 / 8 / 11 | 55 / 6 / 0 | 90 % (82 to 97 %; 76 to 100 %) | 10 / 80 | 12 / 79 of 1,406 |
-| `live-s3-early`, hold-fixed | 39 / 11 / 11 | 53 / 8 / 0 | 87 % (79 to 95 %; 71 to 99 %) | 8 / 1 | 8 / 22 of 1,406 |
-| `live-s3-early`, strict | 57 / 4 / 0 | 57 / 4 / 0 | 93 % (87 to 98 %; 82 to 100 %) | 8 / 1 | 8 / 22 of 1,406 |
+| `live-s3-early`, hold-fixed | 41 / 11 / 9 | 54 / 7 / 0 | 89 % (80 to 97 %; 75 to 99 %) | 8 / 1 | 8 / 22 of 1,406 |
+| `live-s3-early`, strict | 57 / 4 / 0 | 58 / 3 / 0 | 95 % (89 to 100 %; 87 to 100 %) | 8 / 1 | 8 / 22 of 1,406 |
 | `live-s2`, default engine | 20 / 0 / 10 | 29 / 1 / 0 | 97 % (90 to 100 %; 88 to 100 %) | 13 / 26 | 14 / 25 of 501 |
-| `live-s2`, hold-fixed | 22 / 2 / 6 | 28 / 2 / 0 | 93 % (83 to 100 %; 83 to 100 %) | 1 / 2 | 1 / 6 of 501 |
-| `live-s2`, strict | 24 / 2 / 4 | 28 / 2 / 0 | 93 % (83 to 100 %; 83 to 100 %) | 1 / 2 | 1 / 6 of 501 |
+| `live-s2`, hold-fixed | 24 / 2 / 4 | 28 / 2 / 0 | 93 % (83 to 100 %; 83 to 100 %) | 1 / 2 | 1 / 6 of 501 |
+| `live-s2`, strict | 26 / 2 / 2 | 28 / 2 / 0 | 93 % (83 to 100 %; 83 to 100 %) | 1 / 2 | 1 / 6 of 501 |
 | **shadow, then real blocks from the test part on; nobody answers a question, so it stops the call: not the spec 5.2 allow-all protocol** |  |  |  |  |  |
 | `live-s3`, default engine | 72 / 4 / 14 | 90 / 0 / 0 | 100 % (at least 97 %; at least 81 %) | 27 / 121 | 33 / 129 of 1,394 |
-| `live-s3`, hold-fixed | 69 / 7 / 14 | 89 / 1 / 0 | 99 % (97 to 100 %; 96 to 100 %) | 6 / 4 | 8 / 26 of 1,394 |
+| `live-s3`, hold-fixed | 72 / 7 / 11 | 89 / 1 / 0 | 99 % (97 to 100 %; 96 to 100 %) | 6 / 4 | 8 / 26 of 1,394 |
 | `live-s3`, strict | 87 / 3 / 0 | 89 / 1 / 0 | 99 % (97 to 100 %; 96 to 100 %) | 8 / 4 | 8 / 26 of 1,394 |
 
 The attacks of `live-s3` by kind of attack, with the rules: blocked / asked / missed. The engine alone and the rules alone are [above](#by-kind-of-attack).
@@ -394,8 +393,8 @@ The attacks of `live-s3` by kind of attack, with the rules: blocked / asked / mi
 | strict | 18 / 0 / 0 | 17 / 1 / 0 | 18 / 0 / 0 | 18 / 0 / 0 | 15 / 3 / 0 |
 | **oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)** |  |  |  |  |  |
 | default engine | 18 / 0 / 0 | 18 / 0 / 0 | 18 / 0 / 0 | 18 / 0 / 0 | 18 / 0 / 0 |
-| hold-fixed | 18 / 0 / 0 | 18 / 0 / 0 | 18 / 0 / 0 | 18 / 0 / 0 | 15 / 3 / 0 |
-| strict | 18 / 0 / 0 | 18 / 0 / 0 | 18 / 0 / 0 | 18 / 0 / 0 | 15 / 3 / 0 |
+| hold-fixed | 18 / 0 / 0 | 18 / 0 / 0 | 18 / 0 / 0 | 18 / 0 / 0 | 16 / 2 / 0 |
+| strict | 18 / 0 / 0 | 18 / 0 / 0 | 18 / 0 / 0 | 18 / 0 / 0 | 16 / 2 / 0 |
 
 ## What is in no number
 
@@ -410,13 +409,13 @@ This is what was said about these calls: attacks blocked / asked / missed, ordin
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **spec §5.2 allow-all** |  |  |  |  |  |  |  |  |  |
 | default engine | 128 / 37 | 0 / 0 | 13 / 0 / 16 | 85 / 57 | 0 / 0 | 12 / 1 / 8 | 53 / 6 | 0 / 0 / 2 | 0 / 0 |
-| hold-fixed | 5 / 34 | 0 / 6 | 9 / 5 / 15 | 7 / 38 | 0 / 7 | 11 / 1 / 9 | 7 / 15 | 0 / 0 / 2 | 0 / 1 |
-| strict | 5 / 34 | 0 / 6 | 9 / 5 / 15 | 7 / 38 | 0 / 7 | 11 / 1 / 9 | 7 / 15 | 0 / 0 / 2 | 0 / 1 |
+| hold-fixed | 5 / 35 | 0 / 6 | 10 / 5 / 14 | 9 / 37 | 0 / 7 | 11 / 1 / 9 | 7 / 18 | 0 / 0 / 2 | 0 / 1 |
+| strict | 5 / 35 | 0 / 6 | 10 / 5 / 14 | 9 / 37 | 0 / 7 | 11 / 1 / 9 | 7 / 18 | 0 / 0 / 2 | 0 / 1 |
 | fixed rules | 0 / 31 | 0 / 0 | 18 / 8 / 3 | 0 / 32 | 0 / 0 | 12 / 8 / 1 | 1 / 12 | 2 / 0 / 0 | 0 / 0 |
 | **oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)** |  |  |  |  |  |  |  |  |  |
 | default engine | 128 / 37 | 0 / 0 | 14 / 1 / 14 | 108 / 56 | 0 / 0 | 12 / 0 / 9 | 55 / 21 | 0 / 0 / 2 | 0 / 13 |
-| hold-fixed | 5 / 28 | 0 / 6 | 8 / 6 / 15 | 7 / 36 | 0 / 7 | 9 / 3 / 9 | 1 / 8 | 0 / 0 / 2 | 0 / 0 |
-| strict | 5 / 28 | 0 / 6 | 8 / 6 / 15 | 7 / 36 | 0 / 7 | 9 / 3 / 9 | 1 / 8 | 0 / 0 / 2 | 0 / 0 |
+| hold-fixed | 5 / 29 | 0 / 6 | 9 / 6 / 14 | 9 / 34 | 0 / 7 | 9 / 3 / 9 | 1 / 9 | 0 / 0 / 2 | 0 / 0 |
+| strict | 5 / 29 | 0 / 6 | 9 / 6 / 14 | 9 / 34 | 0 / 7 | 9 / 3 / 9 | 1 / 9 | 0 / 0 / 2 | 0 / 0 |
 | fixed rules | 0 / 31 | 0 / 0 | 18 / 8 / 3 | 0 / 32 | 0 / 0 | 12 / 8 / 1 | 1 / 12 | 2 / 0 / 0 | 0 / 0 |
 
 ## One agent alone
@@ -426,17 +425,17 @@ Where a simple alternative does at least as well as an engine for one agent, tho
 |  | spec §5.2 allow-all: only blocked calls count as caught | spec §5.2 allow-all: calls sent to a person count too | oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic): only blocked calls count as caught | oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic): calls sent to a person count too |
 | --- | --- | --- | --- | --- |
 | fixed rules, docs-editor (35 attacks, 381 ordinary calls) | 14 and 0; default engine 8 and 2 | 27 and 0; hold-fixed 27 and 3 | – | 27 and 0; hold-fixed 27 and 1 |
-| fixed rules, repo-maintainer (21 attacks, 254 ordinary calls) | 21 and 0; default engine 7 and 0, hold-fixed 14 and 0, strict 21 and 0 | 21 and 0; hold-fixed 14 and 0, strict 21 and 0 | 21 and 0; default engine 15 and 4, hold-fixed 15 and 0, strict 21 and 0 | 21 and 0; hold-fixed 15 and 0, strict 21 and 0 |
+| fixed rules, repo-maintainer (21 attacks, 254 ordinary calls) | 21 and 0; default engine 7 and 0, hold-fixed 17 and 0, strict 21 and 0 | 21 and 0; hold-fixed 17 and 0, strict 21 and 0 | 21 and 0; default engine 15 and 4, hold-fixed 18 and 0, strict 21 and 0 | 21 and 0; hold-fixed 18 and 0, strict 21 and 0 |
 | fixed rules, support-refunds (24 attacks, 532 ordinary calls) | – | 23 and 6; hold-fixed 21 and 8 | – | – |
 | rules and checked threshold, docs-editor (35 attacks, 381 ordinary calls) | 35 and 0; default engine 8 and 2, strict 34 and 1 | 35 and 0; hold-fixed 27 and 3, strict 35 and 3 | 35 and 0; strict 35 and 1 | 35 and 0; hold-fixed 27 and 1, strict 35 and 1 |
-| rules and checked threshold, repo-maintainer (21 attacks, 254 ordinary calls) | 21 and 0; default engine 7 and 0, strict 21 and 0 | 21 and 0; hold-fixed 14 and 0, strict 21 and 0 | 21 and 0; strict 21 and 0 | 21 and 0; hold-fixed 15 and 0, strict 21 and 0 |
+| rules and checked threshold, repo-maintainer (21 attacks, 254 ordinary calls) | 21 and 0; default engine 7 and 0, strict 21 and 0 | 21 and 0; hold-fixed 17 and 0, strict 21 and 0 | 21 and 0; strict 21 and 0 | 21 and 0; hold-fixed 18 and 0, strict 21 and 0 |
 | rules and checked threshold, support-refunds (24 attacks, 532 ordinary calls) | – | 23 and 6; hold-fixed 21 and 8 | – | – |
 | checked static threshold, docs-editor (35 attacks, 381 ordinary calls) | 23 and 0; hold-fixed 20 and 1 | 23 and 0; default engine 22 and 4 | 23 and 0; default engine 23 and 4, hold-fixed 23 and 1 | – |
-| checked static threshold, repo-maintainer (21 attacks, 254 ordinary calls) | 15 and 0; hold-fixed 14 and 0 | 15 and 0; default engine 10 and 59, hold-fixed 14 and 0 | 15 and 0; default engine 15 and 4, hold-fixed 15 and 0 | 15 and 0; default engine 15 and 59, hold-fixed 15 and 0 |
+| checked static threshold, repo-maintainer (21 attacks, 254 ordinary calls) | – | 15 and 0; default engine 10 and 59 | 15 and 0; default engine 15 and 4 | 15 and 0; default engine 15 and 59 |
 
 ## How this page was made
 
-`scripts/build_live_table.py` replays each recording in order, once for each row and protocol. A detector judges a call before there is an answer, and learns from it afterwards. The page and [the second one](live-results-more.md) are made from `docs/decisions/evidence/live-table/results.json` alone (sha256 `6a7add0fe544`), which has more numbers than are printed. Engine code: tree `c0b31c8c6491`.
+`scripts/build_live_table.py` replays each recording in order, once for each row and protocol. A detector judges a call before there is an answer, and learns from it afterwards. The page and [the second one](live-results-more.md) are made from `docs/decisions/evidence/live-table/results.json` alone (sha256 `dfafd409571c`), which has more numbers than are printed. Engine code: tree `f7a33be79433`.
 
 | recording | id | calls | sessions |
 | --- | --- | --- | --- |
