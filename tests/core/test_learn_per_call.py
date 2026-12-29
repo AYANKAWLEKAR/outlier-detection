@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import dataclasses
 import random
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any, Final
 
 import orjson
@@ -17,7 +17,7 @@ from agentfw.core.detectors.base import signed_log1p
 from agentfw.core.detectors.first_time import NameCounts
 from agentfw.core.detectors.magnitude import MagnitudeDetector, MagRecord
 from agentfw.core.detectors.novelty import NoveltyDetector, NoveltyRecord, session_hash
-from agentfw.core.detectors.sequence import FlowRecord, SequenceDetector
+from agentfw.core.detectors.sequence import FlowRecord, ReadRecord, SequenceDetector
 from agentfw.core.engine import Engine
 from agentfw.core.envelope import (
     ActionEnvelope,
@@ -39,6 +39,7 @@ from agentfw.core.state import (
     key_nov,
     key_prior_mag,
     key_prior_nov,
+    key_read,
     key_sought,
     key_type,
 )
@@ -1157,6 +1158,80 @@ def test_two_sessions_with_a_new_name_do_not_end_the_question() -> None:
     assert save(7, 0, Outcome.APPROVED, group="us") is ask
     assert save(8, 0, Outcome.APPROVED, target="them") is ask
     assert save(9, 0, share="all") is Decision.ALLOW  # three of the last ten did
+
+
+Step = tuple[str, str | list[str]]
+
+
+def edits(
+    conf: EngineConfig,
+    sessions: int,
+    steps: Callable[[int], Iterable[Step]],
+    yes: Outcome = Outcome.ALLOWED,
+) -> tuple[list[int], tuple[int, int]]:
+    """An agent that reads files and saves files: how many calls of each session are flagged, and
+    how many saves of all that counted were of a file it had read. ``yes``: what becomes of a
+    flagged call."""
+    hints = {"disk.read": ToolHint(kind="read"), "disk.save": ToolHint(kind="write")}
+    eng, tr = Engine(conf, hints=hints), SessionTracker()
+    flagged = [0] * sessions
+    for i in range(sessions):
+        for k, (tool, file) in enumerate(steps(i)):
+            e = make_env(
+                tracker=tr,
+                agent_id=AGENT,
+                tool_id=f"disk.{tool}",
+                session_id=f"s{i}",
+                ts_unix_ms=1_700_000_000_000 + i * 6 * 3_600_000 + k * 20_000,
+                args={"file": file},
+                response_meta=ResponseMeta(),
+            )
+            ok = eng.score(e).decision is Decision.ALLOW
+            outcome = Outcome.ALLOWED if ok else yes
+            eng.update(e, outcome)
+            tr.observe(e, outcome)
+            flagged[i] += not ok
+    recs = [eng.store.get(key_read(AGENT, "disk.save", path)) for path in ("file", "file[]")]
+    (rec,) = (r for r in recs if isinstance(r, ReadRecord))
+    return flagged, (rec.present, rec.total)
+
+
+@pytest.mark.parametrize("yes", [Outcome.APPROVED, Outcome.ALLOWED])
+def test_a_new_file_after_many_edits_is_not_held_to_a_read(yes: Outcome) -> None:
+    """Each session edits two files that it read, in turn, and then writes a new one. Counted by
+    call, twenty of twenty-one saves are of a file that was read, and the new one would be stopped
+    in every session."""
+
+    def steps(i: int) -> list[Step]:
+        own, other, new = (f"{x}/{word(i)}.md" for x in ("src", "lib", "notes"))
+        edited: list[Step] = [("save", own), ("save", other)] * 10
+        return [("read", own), ("read", other), *edited, ("save", new)]
+
+    flagged, counted = edits(profile_config("strict"), 60, steps, yes)
+    assert not any(flagged), flagged
+    assert counted == (120, 180)
+
+
+@pytest.mark.parametrize(
+    ("steps", "read", "by_call"),
+    [
+        ([("read", "a"), ("read", "b"), *[("save", "a"), ("save", "b")] * 3], (2, 2), (6, 6)),
+        ([("read", "a"), ("save", "new"), ("save", "new"), ("save", "new")], (0, 1), (0, 3)),
+        ([("read", "a"), *[("save", "a"), ("save", "new")] * 3], (1, 2), (3, 6)),
+        ([("save", "a"), ("read", "a"), ("save", "b"), ("save", "a")], (0, 2), (1, 3)),  # too late
+        ([("read", "a"), ("read", "b"), ("save", ["a"]), ("save", ["a", "b"])], (2, 2), (2, 2)),
+        ([("read", "a"), ("save", ["a"]), ("save", ["a", "new"])], (1, 2), (1, 2)),
+        ([("read", "a"), ("save", ["a", "new"]), ("save", ["new"])], (0, 1), (0, 2)),
+        ([("read", "a"), ("save", ["new"]), ("save", ["a", "new"])], (1, 2), (0, 2)),
+    ],
+)
+def test_a_session_counts_a_file_once_among_the_reads_before_a_save(
+    steps: list[Step], read: tuple[int, int], by_call: tuple[int, int]
+) -> None:
+    """When it is first saved. Of a list only the new ones say whether it was read."""
+    conf = profile_config("strict")
+    assert edits(conf, 1, lambda _: steps)[1] == read
+    assert edits(conf.replace(learn_per_call=False), 1, lambda _: steps)[1] == by_call
 
 
 @EACH

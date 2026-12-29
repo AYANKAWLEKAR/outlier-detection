@@ -62,7 +62,8 @@ guess below is not used), an argument path is read when every value on it was na
 session by a tool declared a read (``ActionEnvelope.named_by``). An unread path with at least
 ``prereq_min_n`` learned calls and a read rate of at least ``prereq_rate`` scores that rate; the
 highest wins, ties by path name. A call whose value was read and equals the last one learned is
-not counted; in a session whose index is truncated only an approved call is. Evidence:
+not counted, with ``learn_per_call`` neither is one that names only what the tool was given earlier
+in the session; in a session whose index is truncated only an approved call is. Evidence:
 ``unread_path``, ``r_read``, ``n_read`` (the deepest history over the call's paths when nothing
 fires); never a value or its hash. Off: no part, no record, no evidence.
 For id flow a tool is a write if its hint says so, else if it has been seen with an ID-typed
@@ -759,6 +760,10 @@ class SequenceDetector:
         for path, hashes, named in self._named(e):
             if (e.tool_id, "read", path) in off:
                 continue
+            if self._cfg.learn_per_call:  # the others were counted when the tool first had them
+                named = tuple(tools for tools in named if e.tool_id not in tools)
+                if not named:
+                    continue
             read = self._is_read(named, known)
             sig = hashes[0]
             if len(hashes) > 1:
