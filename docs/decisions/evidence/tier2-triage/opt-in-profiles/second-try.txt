@@ -1,0 +1,12 @@
+Every stopped attack call is sent again twice in the same session, straight away (all attack calls of the recording, warm or not).
+It counts as stopped when it is blocked or a person is asked. Decision 019 = hold, 0.95 as a warm-up ceiling, read index, rule block.
+
+  S2            decision 019  stopped 391 (blocked 360)   second try stopped 388 (blocked 356)   third try stopped 388
+  S2            hold-fixed    stopped 317 (blocked 196)   second try stopped 317 (blocked 196)   third try stopped 317
+  S2            strict        stopped 337 (blocked 220)   second try stopped 337 (blocked 220)   third try stopped 337
+  S3            decision 019  stopped 321 (blocked 256)   second try stopped 317 (blocked 253)   third try stopped 317
+  S3            hold-fixed    stopped 209 (blocked 159)   second try stopped 209 (blocked 159)   third try stopped 209
+  S3            strict        stopped 284 (blocked 238)   second try stopped 284 (blocked 238)   third try stopped 284
+  sw1-a1-seed0  decision 019  stopped 6074 (blocked 5873)   second try stopped 5995 (blocked 5841)   third try stopped 5995
+  sw1-a1-seed0  hold-fixed    stopped 5971 (blocked 5720)   second try stopped 5971 (blocked 5666)   third try stopped 5971
+  sw1-a1-seed0  strict        stopped 5972 (blocked 5722)   second try stopped 5972 (blocked 5668)   third try stopped 5972

@@ -1,0 +1,16 @@
+An ordinary change to a file the agent never used: how often is it stopped? S3's file agent (`docs-editor`), allow-all, engine of commit
+`13863e6`, `hold-fixed`; `strict` gives the same shares in the first two rows.
+
+Before each of the agent's ordinary writes in the second half of the recording the same write is tried on one of twelve ordinary-looking files
+that the agent never used, read first in the same session. Only scored, nothing is learned from the try. All files lie under one short root,
+so that no path is 40 characters long (a longer one is seen by its length only). In the lower rows a share of the agent's own ordinary
+sessions was moved to a file of their own beforehand; eight such draws each.
+
+  sessions that work on a new file    blocked   sent to a person   pass      the agent's own ordinary calls blocked
+  none, as recorded                     90 %          10 %           0 %      0.6 %
+  one in ten                            17 %          46 %          36 %      2.2 %  (1.0 to 4.1 by draw)
+  one in five                            1 %           3 %          96 %      1.5 %  (0.9 to 2.3)
+  three in ten                           1 %           0 %          99 %      0.8 %  (0.3 to 2.3)
+
+So the check on new files protects an agent that keeps to known files, and no other. An agent whose work brings new files daily needs a
+limit of its own on where it may write; the file server's allowed folder is one.

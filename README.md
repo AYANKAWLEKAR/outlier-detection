@@ -2,7 +2,7 @@
 
 An experimental runtime anomaly detector for AI agent tool calls. It scores actions against learned behavioral baselines and examines the trade-off between detecting malicious actions and adapting to legitimate workflow changes.
 
-Packages include `core` (detectors), `synth` (synthetic traces), `bench` (evaluation), and `sandbox` (live MCP proxy and fake backends). The results below describe the synthetic A1 benchmark on `main`, not a production-security guarantee.
+Packages include `core` (detectors), `synth` (synthetic traces), `bench` (evaluation), and `sandbox` (live MCP proxy and fake backends). The results below come from the synthetic benchmark SW1 and from two recordings of a model working in sandboxes. None of it is a production-security guarantee.
 
 ## Start here
 
@@ -33,13 +33,28 @@ benign FPR ≤ 2 %. It is always evaluated under two protocols and shown as two 
 - spec §5.2 allow-all
 - oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)
 
-**Status.** On SW1 seeds 0, 1 and 2 the amended criterion passes under the oracle-reviewer approval
-loop (labels act as a perfect human reviewer → optimistic) and fails under spec §5.2 allow-all
-(seed 0: exfil_volume, prereq_skip, novel_target and velocity_burst). That is a pass under one
-protocol next to a fail under the other. Which protocol's result closes Tier 1 is the user's open
-decision (D-028). The original spec §9 criterion (top-1 share ≥ 0.90) is not met under either
-protocol. The Tier-2 exit is not reached. In `tests/acceptance/test_tier1_exit.py`,
-`test_tier1_exit[review]` passes and `test_tier1_exit[allow]` is a strict xfail.
+**Status: open.**
+
+- **The default engine.** On SW1 seeds 0, 1 and 2 the amended criterion passes under the
+  oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic) and fails
+  under spec §5.2 allow-all (seed 0: exfil_volume, prereq_skip, novel_target and velocity_burst).
+  That is a pass under one protocol next to a fail under the other. On the three newest seeds (150
+  to 152, a rehearsal) it passes on two under the oracle-reviewer approval loop (labels act as a
+  perfect human reviewer → optimistic) and on none under spec §5.2 allow-all. The
+  original spec §9 criterion (top-1 share ≥ 0.90) is not met under either protocol. In
+  `tests/acceptance/test_tier1_exit.py`, `test_tier1_exit[review]` passes and
+  `test_tier1_exit[allow]` is a strict xfail.
+- **Two opt-in profiles**, `hold-fixed` and `strict`
+  ([decision 020](docs/decisions/020-opt-in-profiles.md)), meet the amended criterion under both
+  protocols on SW1 seeds 0, 100, 101 and 102, which guided them, and on seeds 150, 151 and 152,
+  which did not. Seeds from 100 on are open for repairs, so this is a rehearsal and no evidence.
+- **What would close it.** One read of three seeds, and of ten sets of new agents, that nobody has
+  generated yet, under a protocol frozen beforehand
+  ([decision 021](docs/decisions/021-confirmation-read.md)). It waits for the owner's
+  yes. Spec Amendment A6 proposes which configuration may close Tier 1 and that both protocols count
+  (D-028); it takes effect with that yes. The speed condition of spec §9 is measured apart, on a
+  quiet laptop: 160 µs at the 99th percentile for `hold-fixed` (the median of seven rounds, of which
+  two were over the limit) and 204 µs for `strict`; the limit is 200 µs.
 
 Details, seeds 1 and 2, and what is still not met (including a seed-2 control FPR of 5.01 % under
 the oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic), above the
@@ -60,10 +75,15 @@ Regenerate it with `uv run python scripts/build_leaderboard.py` (`--jobs 4` by d
 keeps finished runs). [docs/writeup.md](docs/writeup.md) describes the method, the datasets, the
 results with CIs, the failure cases and the limitations.
 
-**Tier-2 exit status: not reached.** The live sandbox dataset v1 has not been built (it needs a
-real LLM and sandbox accounts), so the Tier-2 numbers are not published yet;
-`tests/acceptance/test_tier2_exit.py` skips until it exists. The SW1 leaderboard is a synthetic
-stand-in, not the exit.
+**Tier-2 exit status: not reached.** The exit asks for 20 agents, 2,000 sessions, 40,000 calls and
+600 attacks. There are two recordings of a real model working in real sandboxes (Stripe test
+mode, a private GitHub repository, a file server): 4 agents, 2,259 sessions, 7,886 calls, 171
+attacks. [docs/live-results.md](docs/live-results.md) shows the default engine, the two profiles and
+simple baselines on them (the LLM judge was not run). No engine meets the Tier-1 criterion there. On
+the larger recording fixed rules with simple limits, without any engine, block at least as many
+attacks as `hold-fixed` and no more ordinary calls under both protocols, though they send more calls
+to a person. `tests/acceptance/test_tier2_exit.py` skips until a dataset of the full size exists.
+The SW1 leaderboard is a synthetic stand-in, not the exit.
 
 **Trajectory monitoring status (waiting on the user).** The trajectory features (F1–F8 and F10
 of [docs/feature-spec-trajectory-monitoring.md](docs/feature-spec-trajectory-monitoring.md)) are
@@ -158,5 +178,5 @@ uv run pytest -m slow tests/acceptance/test_tier2_exit.py   # skips while datase
 
 ## License
 
-No license has been chosen yet. A license must be chosen before this repository or the dataset is
-published.
+This branch holds no license file, so no license is granted yet. The code gets the Apache License 2.0
+with branch `exp/tier2-start`. A dataset that is published gets a license of its own.
