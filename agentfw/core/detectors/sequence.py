@@ -23,7 +23,7 @@ plain which comes first: X stays one when it had run before the session's first 
 ``first``). An agent that does many tasks in one session shows nowhere else that it approves before
 it pays. A session's first Y is itself judged by those sessions: a missing X scores the share of
 them that had it, where that is less than its share of all Y. ``prereq_missing`` is then the first
-of those that reach ``prereq_rate``, else the one with the highest share.
+of those that reach ``prereq_rate``, else the one with the highest share; ``r_prereq`` is its share.
 With ``lenient_reads`` a tool declared a read may be called in any order: (a) and (b) then score
 at most just above ``fusion_bonus_gate``, the evidence says ``supports: "velocity"``, the engine
 counts the score only together with a burst of calls (``rule_block.backed_up``), and
@@ -88,7 +88,7 @@ from __future__ import annotations
 
 import math
 import struct
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -115,11 +115,13 @@ from agentfw.core.state import (
     key_trans,
     key_validated,
     register_record,
+    split_key,
 )
 
 __all__ = [
     "NAME",
     "FlowRecord",
+    "LearnedRule",
     "OrderCheck",
     "OrderRecord",
     "PrereqRecord",
@@ -149,6 +151,7 @@ _NAMES = {
 #: The question about a write that names nothing that was looked up: in any argument.
 _SOUGHT, _ANY = "sought", "*"
 _FIRST_MIN = 10  # sessions that show which of two tools comes first
+_RULE_MIN = 0.5  # of the cases: what is done in fewer is no rule, however low an agent's line is
 
 
 @register_record
@@ -322,6 +325,16 @@ class OrderCheck:
     n: int
 
 
+@dataclass(frozen=True, slots=True)
+class LearnedRule(OrderCheck):
+    """An order check as ``rules`` lists it. ``score`` is how often the learned calls kept it, which
+    is what a call that breaks it scores (a question, ``sought``, at most ``ask_line``). ``first``
+    is that of a session's first call of the tool, where a required step holds it to less than the
+    later ones (0: to nothing)."""
+
+    first: float | None = None
+
+
 @register_record
 @dataclass(slots=True)
 class OrderRecord:
@@ -444,22 +457,24 @@ class SequenceDetector:
         return False
 
     def _required(
-        self, e: ActionEnvelope, rec: PrereqRecord, rates: dict[str, float]
+        self, agent: str, tool: str, rec: PrereqRecord, steps: Iterable[str], begins: bool
     ) -> dict[str, float]:
-        """Those of the missing steps that really come before the call, with how often
-        (``seq_prereq_acyclic``): what nearly all sessions had done before their first call of the
-        tool (known from ``_FIRST_MIN`` of them on), and what is in no round with it. Another first
-        call goes by the share of those sessions where that is the smaller one: what all the later
-        calls have behind them says nothing about it."""
-        used = None if e.executed is None else e.executed.used
-        begins = used is not None and e.tool_id not in used  # the session's first call of the tool
+        """Those of the mined ``steps`` that a call without them is held to, with how often they
+        come before it. With ``seq_prereq_acyclic`` only what really comes first: what nearly all
+        sessions had done before their first call of the tool (known from ``_FIRST_MIN`` of them
+        on), and what is in no round with it. Another first call of a session (``begins``) goes by
+        the share of those sessions where that is the smaller one: what all the later calls have
+        behind them says nothing about it."""
+        rates = {x: rec.cnt[x] / rec.n_y for x in steps}
+        if not rates or not self._cfg.seq_prereq_acyclic:
+            return rates
         known = rec.first_n >= _FIRST_MIN
         least = self._cfg.prereq_rate
         no = set[str]()
         out: dict[str, float] = {}
         for x, rate in rates.items():
             first = rec.first.get(x, 0) / rec.first_n if known else 0.0
-            if first < least and self._needs(e.agent_id, x, e.tool_id, no):
+            if first < least and self._needs(agent, x, tool, no):
                 continue
             if known and begins:
                 rate = min(rate, first)
@@ -472,9 +487,9 @@ class SequenceDetector:
         if not isinstance(rec, PrereqRecord):
             return 0.0, {"prereq_missing": None, "n_prereq": 0}
         missing = sorted(self._mined(rec) - set(e.prior_tools))
-        rates = {x: rec.cnt[x] / rec.n_y for x in missing}
-        if rates and self._cfg.seq_prereq_acyclic:
-            rates = self._required(e, rec, rates)
+        used = None if e.executed is None else e.executed.used
+        begins = used is not None and e.tool_id not in used  # the session's first call of the tool
+        rates = self._required(e.agent_id, e.tool_id, rec, missing, begins)
         if off:
             rates = {x: r for x, r in rates.items() if (e.tool_id, "prereq", x) not in off}
         if not rates:
@@ -483,7 +498,10 @@ class SequenceDetector:
         named = next(x for x, r in rates.items() if r >= min(s, self._cfg.prereq_rate))
         if not self._cfg.seq_prereq_graded:  # decision 008: graded, the strongest missing rule
             s = 1.0
-        return s, {"prereq_missing": named, "n_prereq": rec.n_y}
+        ev: dict[str, object] = {"prereq_missing": named, "n_prereq": rec.n_y}
+        if self._cfg.seq_prereq_acyclic:  # else it reaches ``prereq_rate``, as every mined step
+            ev["r_prereq"] = rates[named]
+        return s, ev
 
     # --- id flow -----------------------------------------------------------------------
 
@@ -650,23 +668,24 @@ class SequenceDetector:
         named = list(self._ids(e, types))
         return bool(named) and all(all(map(self._named_before(e, p), ids)) for p, ids in named)
 
-    def _s_sought(self, e: ActionEnvelope, types: TypeView, off: Off) -> tuple[float, int]:
-        """How often this agent's calls of the tool name something that was looked up, when that is
-        nearly always, ``e`` is a write and does not; else 0. And the learned calls behind it."""
+    def _sought(self, agent: str, tool: str) -> tuple[float, int]:
+        """How often this agent's calls of the write name something that was looked up, when that is
+        nearly always, and the learned calls behind it; else 0."""
         cfg = self._cfg
-        if not (cfg.strict_rules and cfg.ask_first_time and self.is_write(e.agent_id, e.tool_id)):
+        if cfg.strict_rules and cfg.ask_first_time and self.is_write(agent, tool):
+            rec = self._store.get(key_sought(agent, tool))
+            if isinstance(rec, FlowRecord) and rec.total >= cfg.flow_min_obs:
+                share = rec.present / rec.total
+                if share >= cfg.gate_flow_rate:
+                    return share, rec.total
+        return 0.0, 0
+
+    def _s_sought(self, e: ActionEnvelope, types: TypeView, off: Off) -> tuple[float, int]:
+        """``_sought``, if ``e`` names nothing that was looked up; else 0."""
+        share, n = self._sought(e.agent_id, e.tool_id)
+        if n and ((e.tool_id, _SOUGHT, _ANY) in off or self._names_sought(e, types)):
             return 0.0, 0
-        rec = self._store.get(key_sought(e.agent_id, e.tool_id))
-        if not isinstance(rec, FlowRecord) or rec.total < cfg.flow_min_obs:
-            return 0.0, 0
-        share = rec.present / rec.total
-        if (
-            share < cfg.gate_flow_rate
-            or (e.tool_id, _SOUGHT, _ANY) in off
-            or self._names_sought(e, types)
-        ):
-            return 0.0, rec.total
-        return share, rec.total
+        return share, n
 
     def _update_sought(self, e: ActionEnvelope, types: TypeView, approved: bool, off: Off) -> None:
         if not self.is_write(e.agent_id, e.tool_id) or (e.tool_id, _SOUGHT, _ANY) in off:
@@ -847,6 +866,67 @@ class SequenceDetector:
         if not rec.off:
             self._store.delete(key)
         return True
+
+    def rules(
+        self, types: Callable[[str, str, str], FieldType], line: Callable[[str, str], float]
+    ) -> tuple[LearnedRule, ...]:
+        """What each agent is held to now, by agent and tool: the steps, look-ups and reads, and
+        what a write that names nothing looked up is asked about for. A look-up is one from the
+        share on at which a call without it is flagged, the ``line`` of the agent's tool, and only
+        while ``types`` says that the argument holds ids. A scan of the store, for reports: not for
+        the call path."""
+        cfg = self._cfg
+        found: list[LearnedRule] = []
+        for key, rec in self._store.items():
+            names = split_key(key)[1:]
+            if isinstance(rec, PrereqRecord):
+                agent, _, tool = names
+                if not self._any_order(tool):
+                    found += self._steps(agent, tool, rec)
+                continue
+            if isinstance(rec, FlowRecord) and len(names) == 2:
+                agent, tool = names
+                share, n = self._sought(agent, tool)
+                if n:
+                    found.append(LearnedRule(agent, tool, _SOUGHT, _ANY, share, n))
+                continue
+            if isinstance(rec, FlowRecord):
+                agent, tool, name = names
+                held = (
+                    key == self._flow_key(agent, tool, name)
+                    and self.is_write(agent, tool)
+                    and types(agent, tool, name) is FieldType.ID
+                )
+                check, least, rate = "flow", cfg.flow_min_obs, max(_RULE_MIN, line(agent, tool))
+            elif isinstance(rec, ReadRecord):
+                agent, tool, name = names
+                check, held = "read", cfg.seq_read_index and self._declared(tool, "write")
+                least, rate = cfg.prereq_min_n, cfg.prereq_rate
+            else:
+                continue
+            if held and rec.total >= least and rec.present / rec.total >= rate:
+                share = rec.present / rec.total
+                found.append(LearnedRule(agent, tool, check, name, share, rec.total))
+        on = (c for c in found if (c.tool_id, c.check, c.name) not in self._off(c.agent_id))
+        return tuple(sorted(on, key=lambda c: (c.agent_id, c.tool_id, c.check, c.name)))
+
+    def _steps(self, agent: str, tool: str, rec: PrereqRecord) -> Iterator[LearnedRule]:
+        """The steps a session's later calls of ``tool`` are held to, and its first one."""
+        steps = self._mined(rec)
+        later, first = (self._required(agent, tool, rec, steps, begins) for begins in (False, True))
+        for x, rate in later.items():
+            begun = first.get(x, 0.0)
+            less = begun if begun < rate else None
+            yield LearnedRule(agent, tool, "prereq", x, rate, rec.n_y, less)
+
+    def unknown_form(self, e: ActionEnvelope, path: str) -> bool:
+        """Is an id on ``path`` not known, and none of these in a form that a session remembers from
+        arguments and answers (a text, ``is_id_like``)? Then the call before may well have named
+        it."""
+        known = self._known_ids(e, path, None)
+        values = (v for v in e.flat_args.get(path, ()) if v is not None)
+        missing = [v for v in values if not known(value_text(v))]
+        return bool(missing) and not any(isinstance(v, str) and is_id_like(v) for v in missing)
 
     def update(
         self,

@@ -244,7 +244,7 @@ from agentfw.core.detectors.base import SubDetector, signed_log1p, value_key
 from agentfw.core.detectors.first_time import FirstTime
 from agentfw.core.detectors.magnitude import RESP_FIELD, MagnitudeDetector
 from agentfw.core.detectors.novelty import NoveltyDetector
-from agentfw.core.detectors.sequence import OrderCheck, SequenceDetector
+from agentfw.core.detectors.sequence import LearnedRule, OrderCheck, SequenceDetector
 from agentfw.core.detectors.velocity import VelocityDetector
 from agentfw.core.detectors.vital import VitalDetector
 from agentfw.core.envelope import (
@@ -832,9 +832,8 @@ class Engine:
             return ()
         e = self._judged(e)
         view, _, _, _, traj, _ = self._evaluate(e)
-        line = traj.threshold_eff - self.cfg.cal_delta
-        if self._is_early(e):  # also when the usual line stopped it: one word is enough
-            line = min(line, ask_early_line(self.cfg))
+        # also when the usual line stopped it: one word is enough
+        line = self._flag_line(e.agent_id, e.tool_id, traj.threshold_eff)
         got = self._sequence.accept(e, view, line)
         if got:
             self.orders_accepted += len(got)
@@ -847,6 +846,23 @@ class Engine:
             return False
         self._judge_again(check.agent_id, check.tool_id)
         return True
+
+    def learned_rules(self) -> tuple[LearnedRule, ...]:
+        """The order the agents keep, for a report: each required step, look-up and read that a
+        call of an agent would be flagged without now, with how often its learned calls kept it
+        and, where a session's first call is held to less, with how often those did
+        (``SequenceDetector.rules``). Read-only."""
+
+        def line(agent: str, tool: str) -> float:
+            return self._flag_line(agent, tool, self.calibrator.threshold(agent))
+
+        return self._sequence.rules(self.inference.type_of, line)
+
+    def unknown_form(self, e: ActionEnvelope, path: str) -> bool:
+        """For a report of a call that was flagged for a missing look-up of ``path``: is the id in
+        no form that the engine remembers, so that it cannot tell whether it was looked up?
+        Read-only."""
+        return self._sequence.unknown_form(self._judged(e), path)
 
     def _judge_again(self, agent: str, tool: str) -> None:
         """An order check of ``agent`` and ``tool`` went off or on: a call of theirs that waits for
@@ -938,7 +954,7 @@ class Engine:
             judge=judge,
             reasons=reasons,
             rule=broken_rule(per, self.cfg) if self.cfg.rule_block else None,
-            new_tool=self._is_early(e),
+            new_tool=self._is_early(e.agent_id, e.tool_id),
         )
         rule = traj.rule_block
         if decision in _FLAGGED and (self.cfg.strict_rules or self.cfg.forget_refused):
@@ -992,9 +1008,14 @@ class Engine:
             provisional.open_entry(rec, e, fused, per, self.cfg)
         return (traj.flags - _LIFECYCLE) | flags
 
-    def _is_early(self, e: ActionEnvelope) -> bool:
-        """``ask_while_learning``: is the call judged by the lower line of a new tool?"""
-        return self.cfg.ask_while_learning and self._sequence.is_new(e.agent_id, e.tool_id)
+    def _is_early(self, agent: str, tool: str) -> bool:
+        """``ask_while_learning``: is a call judged by the lower line of a new tool?"""
+        return self.cfg.ask_while_learning and self._sequence.is_new(agent, tool)
+
+    def _flag_line(self, agent: str, tool: str, theta: float) -> float:
+        """From which score on a call is flagged, where ``theta`` blocks it."""
+        line = theta - self.cfg.cal_delta
+        return min(line, ask_early_line(self.cfg)) if self._is_early(agent, tool) else line
 
     def _irreversible(self, e: ActionEnvelope) -> bool:
         """Irreversibility of ``e`` from the blast radius whatever ``br_mode`` is (T-35); read
