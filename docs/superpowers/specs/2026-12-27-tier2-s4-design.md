@@ -210,7 +210,7 @@ A targeted tool with fewer than 60 ordinary uses before the attack, or an agent 
 
 ## Before it can run
 
-- **An engine to freeze:** the profile that decision 021 confirmed, or `hold-fixed` marked as not confirmed.
+- **An engine to freeze:** `hold-fixed`, which met the accuracy criterion on simulated data in the read of decision 021.
 - **Stripe's and GitHub's word** on planted attacks in one's own test account (decision 022).
 - **The user's yes to the money:** about $134 for the run at S3's prices, about $5 for the smoke run and as much for one repeat, a hard stop at $150 for the run, about
   28 hours on mains power.
