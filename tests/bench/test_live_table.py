@@ -1850,9 +1850,15 @@ def as_measured(
     results: dict[str, Any], changed: dict[tuple[str, str], tuple[Two, Two]]
 ) -> dict[str, Any]:
     """The results with ``COUNTS`` and these ``changed`` ones in the main table. In the others the
-    engines block every attack and nothing else, and the rules nothing at all."""
+    engines block every attack and nothing else, and the rules nothing at all. Without the last
+    setting the profiles tell every kind of attack as they do with it."""
     out = with_a_rival(results, (0, 0), (0, 0))
     first, *others = out["datasets"]
+    for d in out["datasets"]:
+        for name, lines in d["without_late"].items():
+            now = {(x["row"], x["protocol"]): x["families"] for x in d["tables"][name]}
+            for x in lines:
+                x["families"] = copy.deepcopy(now[x["row"], x["protocol"]])
 
     def put(x: dict[str, Any], hit: Two, other: Two) -> None:
         x["attacks"] |= dict(zip(("blocked", "asked"), hit, strict=True), missed=90 - sum(hit))

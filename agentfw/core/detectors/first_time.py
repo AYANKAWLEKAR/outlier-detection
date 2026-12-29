@@ -25,7 +25,9 @@ learned (of a tool's arguments the ``NAMES_MAX`` used most are remembered). A te
 number, an id, an address or a link is not: nobody else reads what it says, so a yes to ``"1,200"``
 is none to ``"900,000"``. It is asked about until this very text was learned (``TEXTS_MAX`` are
 kept, no long one), or until so many of the argument's latest calls bring one that the score falls
-under the line: more than 15 % of them, in the profiles.
+under the line: more than 15 % of them, in the profiles. An agent that looks twenty things up by id
+and one in words of its own, in every session, would be asked about these for ever; so with
+``learn_per_call`` it is the share of the tool's latest sessions here too, where that is more.
 
 It only asks (evidence ``asks``): the score ends at the line for an approval, and ``fusion.fuse``
 neither adds it to another score nor another to it. Every question is a score, so a reason, of its
@@ -79,6 +81,7 @@ _LONG: Final = "long"
 _ON, _OFF = "true", "false"
 _MAYBE_SWITCH = frozenset({FieldType.BOOL, FieldType.UNKNOWN})
 _Kinds = Mapping[str, Sequence[str | None]]  # with the texts of each; None: a long one, not kept
+_Did = str | tuple[str, str]  # a place with a new name, or an argument with the kind of its text
 
 
 def _share(weight: float, n: int) -> float:
@@ -125,13 +128,14 @@ class NameCounts:
     or inside one of them (``metadata``). ``fresh``: by the place, the calls after the first that
     brought a new one there, faded, and ``n`` at the last of them. ``sessions``
     (``learn_per_call``): the latest, each by a hash of its name, with the places where it brought
-    one. To the first of all everything is new, which says nothing."""
+    one (to the first of all everything is new, which says nothing) and the arguments in which it
+    brought a text, each with its kind."""
 
     KIND: ClassVar[str] = "names"
     n: int = 0
     fresh: dict[str, tuple[float, int]] = field(default_factory=dict)
     seen: dict[str, Use] = field(default_factory=dict)
-    sessions: dict[str, set[str]] = field(default_factory=dict)
+    sessions: dict[str, set[_Did]] = field(default_factory=dict)
 
     def rate(self, place: str = "") -> float:
         """How many of the latest calls brought a new name there; the first call says nothing about
@@ -139,10 +143,14 @@ class NameCounts:
         weight, at = self.fresh.get(place, (0.0, self.n))
         return _share(weight * _FADE ** (self.n - at), self.n - 1)
 
+    def in_sessions(self, least: int, what: _Did) -> float:
+        """How many of the latest sessions did it, once ``least`` of them did."""
+        some = sum(what in did for did in self.sessions.values())
+        return some / len(self.sessions) if some >= least else 0.0
+
     def share(self, least: int, place: str = "") -> float:
-        """That, or how many of the latest sessions brought one: the larger, once ``least`` did."""
-        rate, some = self.rate(place), sum(place in places for places in self.sessions.values())
-        return rate if some < least else max(rate, some / len(self.sessions))
+        """That, or how many of the latest sessions brought one: the larger."""
+        return max(self.rate(place), self.in_sessions(least, place))
 
     def is_new(self, name: str, holds: bool) -> bool:
         """Was the name never used, or never with a value and now it ``holds`` one?"""
@@ -164,16 +172,22 @@ class NameCounts:
             out[name] = at[::-1]
         return out
 
-    def count(self, new: Collection[str], session: str | None = None) -> None:
-        """Count a call that brought a new name in each of these places."""
+    def count(
+        self,
+        new: Collection[str],
+        session: str | None = None,
+        texts: Iterable[tuple[str, str]] = (),
+    ) -> None:
+        """Count a call that brought a new name in each of these places, and these kinds of text, by
+        argument."""
         first = self.n == 0
         self.n += 1
         if session is not None:
             who = session_hash(session)
             says = not first if who not in self.sessions else len(self.sessions) > 1
             mine = self.sessions.setdefault(who, set())
-            if says and len(mine) < NAMES_MAX:
-                mine |= set(new)
+            if len(mine) < NAMES_MAX:
+                mine.update(texts, new if says else ())
             drop_oldest(self.sessions)
         if first:
             return
@@ -205,7 +219,8 @@ class NameCounts:
                 use = self.seen[name] = Use()
             if kinds is not None:
                 use.push(kinds, rare)
-        self.count(places, session)
+        texts = [(x, kind) for x, kinds in used.items() if kinds for kind in kinds if kinds[kind]]
+        self.count(places, session, texts)
 
     def to_dict(self) -> dict[str, object]:
         seen = [[x, u.n, {k: [*c] for k, c in u.kinds.items()}, [*u.texts]] for x, u in
@@ -213,7 +228,10 @@ class NameCounts:
         fresh = [[place, *counts] for place, counts in self.fresh.items()]
         out: dict[str, object] = {"n": self.n, "fresh": fresh, "seen": seen}
         if self.sessions:
-            out["sessions"] = [[who, *sorted(at)] for who, at in self.sessions.items()]
+            out["sessions"] = [
+                [who, *(x if isinstance(x, str) else [*x] for x in sorted(did, key=str))]
+                for who, did in self.sessions.items()
+            ]
         return out
 
     @classmethod
@@ -227,7 +245,10 @@ class NameCounts:
             for x, n, kinds, texts in d["seen"]
         }
         fresh = {str(place): (float(w), int(at)) for place, w, at in d["fresh"]}
-        sessions = {str(who): set(map(str, at)) for who, *at in d.get("sessions", ())}
+        sessions = {
+            str(who): {x if isinstance(x, str) else (str(x[0]), str(x[1])) for x in did}
+            for who, *did in d.get("sessions", ())
+        }
         return cls(int(d["n"]), fresh, seen, sessions)
 
 
@@ -305,17 +326,22 @@ class FirstTime:
             return None if few or ft is FieldType.NUMERIC else _PLAIN
         return "switch" if ft is FieldType.BOOL else None
 
-    def _questions(self, kinds: _Kinds, ft: FieldType, use: Use) -> list[tuple[Ask, float]]:
+    def _questions(
+        self, args: NameCounts, path: str, kinds: _Kinds, ft: FieldType
+    ) -> list[tuple[Ask, float]]:
         """What is asked about a known argument, each with how often it brings such a value."""
-        out: list[tuple[Ask, float]] = []
+        use, out = args.seen[path], list[tuple[Ask, float]]()
         for kind, texts in kinds.items():
             if (asks := self._question(kind, ft, use)) is None:
                 continue
             p = use.share(kind)
-            if kind not in use.kinds or (
-                p <= self._rare and any(t not in use.texts for t in texts)
-            ):
-                out.append((asks, p))
+            if kind in use.kinds:
+                if p > self._rare or all(t in use.texts for t in texts):
+                    continue
+                p = max(p, args.in_sessions(self._some, (path, kind)))
+                if p > self._rare:
+                    continue
+            out.append((asks, p))
         # what a long text says goes before how long it is
         return out if len(out) < 2 else [x for x in out if x[0] != _LONG]
 
@@ -340,8 +366,7 @@ class FirstTime:
                 if args.is_new(path, kinds is not None):
                     names.append(path)  # it goes without saying what texts it never had
                 elif kinds:
-                    use = args.seen[path]
-                    new += [(path, *x) for x in self._questions(kinds, types(path), use)]
+                    new += [(path, *x) for x in self._questions(args, path, kinds, types(path))]
             if names:
                 where = {path: at[0] for path, at in args.places(names).items()}
                 share = {place: args.share(self._some, place) for place in set(where.values())}

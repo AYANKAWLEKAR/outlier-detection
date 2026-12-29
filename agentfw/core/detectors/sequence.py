@@ -6,6 +6,10 @@ else k=0 (unigram). With ``V = len(tools) + 1`` (the +1 is an "unseen" slot) the
 probability is ``P = (c + a) / (total + a*V)``; ``H`` is the entropy of that distribution over the
 V outcomes and ``s_trans = (1 - P) * (1 - H / ln V)`` (0 when ``V <= 2``). Evidence: ``k``, ``p``,
 ``entropy_ratio``, ``n_trans`` (the backed-off context's ``total``, 0 without a record).
+With ``learn_per_call`` a step that the session took before, the tool after the same two, is not
+counted for k=2 and k=1 (``_again``; the session remembers its last 32 calls). Forty edits in a row
+say once that an edit follows two others. By call, what every session does once when it is done with
+them would be unusual every time.
 
 Prerequisites (b): per (agent, tool Y) we count Y-observations in which tool X was anywhere in the
 ``prior_tools`` window (once per observation). X is a prerequisite when ``n_y >= prereq_min_n`` and
@@ -24,6 +28,10 @@ plain which comes first: X stays one when it had run before the session's first 
 it pays. A session's first Y is itself judged by those sessions: a missing X scores the share of
 them that had it, where that is less than its share of all Y. ``prereq_missing`` is then the first
 of those that reach ``prereq_rate``, else the one with the highest share; ``r_prereq`` is its share.
+With ``learn_per_call`` as well, a session's first Y is also held to what at least ``cal_fixed`` of
+those sessions, once there are ``flow_min_obs``, had run at any time before theirs, and scores that
+share (``_always``). By call, one approval before ten payments is in the window of the first few
+only, and so no prerequisite of any.
 With ``lenient_reads`` a tool declared a read may be called in any order: (a) and (b) then score
 at most just above ``fusion_bonus_gate``, the evidence says ``supports: "velocity"``, the engine
 counts the score only together with a burst of calls (``rule_block.backed_up``), and
@@ -375,8 +383,9 @@ class LearnedRule(OrderCheck):
     """An order check as ``rules`` lists it. ``score`` is how often the learned calls kept it, with
     ``learn_per_call`` for a look-up, a read and the question ``sought`` how many of the sessions
     did, which is what a call that breaks it scores (the question at most ``ask_line``). ``first``
-    is that of a session's first call of the tool, where a required step holds it to less than the
-    later ones (0: to nothing)."""
+    is that of a session's first call of the tool, where a required step does not hold it to the
+    same as the later ones: to less (0: to nothing), or to more. ``score`` 0: only a first call is
+    held to it, and ``n`` counts those."""
 
     first: float | None = None
 
@@ -502,7 +511,7 @@ class SequenceDetector:
         no |= done
         return False
 
-    def _required(
+    def _ordered(
         self, agent: str, tool: str, rec: PrereqRecord, steps: Iterable[str], begins: bool
     ) -> dict[str, float]:
         """Those of the mined ``steps`` that a call without them is held to, with how often they
@@ -528,14 +537,40 @@ class SequenceDetector:
                 out[x] = rate
         return out
 
+    def _always(self, rec: PrereqRecord) -> dict[str, float]:
+        """What nearly all sessions did, at any time, before their first call of the tool, with how
+        many of them (``learn_per_call``): from the share on that stops a call, and once as many
+        sessions as a look-up takes calls say so."""
+        least = self._cfg.cal_fixed
+        if not self._cfg.learn_per_call or least is None or rec.first_n < self._cfg.flow_min_obs:
+            return {}
+        shares = {x: c / rec.first_n for x, c in rec.first.items()}
+        return {x: share for x, share in shares.items() if share >= least}
+
+    def _required(
+        self,
+        agent: str,
+        tool: str,
+        rec: PrereqRecord,
+        near: Iterable[str],
+        used: AbstractSet[str] | None,
+    ) -> dict[str, float]:
+        """What a call of ``tool`` lacks, by name, with what it scores for each: the steps before it
+        (``_ordered``) that are not ``near``, among the last tools, and, if it is the session's
+        first call of the tool, those of ``_always`` that are not ``used``, among all that the
+        session ran (``None``: nobody knows, and then neither whether it is the first)."""
+        begins = used is not None and tool not in used
+        rates = self._ordered(agent, tool, rec, self._mined(rec) - set(near), begins)
+        if used is not None and begins:
+            rates |= {x: share for x, share in self._always(rec).items() if x not in used}
+        return dict(sorted(rates.items()))
+
     def _s_prereq(self, e: ActionEnvelope, off: Off = _NONE_OFF) -> tuple[float, dict[str, object]]:
         rec = self._store.get(key_prereq(e.agent_id, e.tool_id))
         if not isinstance(rec, PrereqRecord):
             return 0.0, {"prereq_missing": None, "n_prereq": 0}
-        missing = sorted(self._mined(rec) - set(e.prior_tools))
         used = None if e.executed is None else e.executed.used
-        begins = used is not None and e.tool_id not in used  # the session's first call of the tool
-        rates = self._required(e.agent_id, e.tool_id, rec, missing, begins)
+        rates = self._required(e.agent_id, e.tool_id, rec, e.prior_tools, used)
         if off:
             rates = {x: r for x, r in rates.items() if (e.tool_id, "prereq", x) not in off}
         if not rates:
@@ -716,7 +751,8 @@ class SequenceDetector:
 
     def _sought(self, agent: str, tool: str) -> tuple[float, int]:
         """How often this agent's calls of the write name something that was looked up, when that is
-        nearly always, and the learned calls behind it; else 0."""
+        nearly always, and the learned calls behind it; else 0. With ``learn_per_call`` a call that
+        names only what the tool was given earlier in the session is no case."""
         cfg = self._cfg
         if cfg.strict_rules and cfg.ask_first_time and self.is_write(agent, tool):
             rec = self._store.get(key_sought(agent, tool))
@@ -963,12 +999,13 @@ class SequenceDetector:
 
     def _steps(self, agent: str, tool: str, rec: PrereqRecord) -> Iterator[LearnedRule]:
         """The steps a session's later calls of ``tool`` are held to, and its first one."""
-        steps = self._mined(rec)
-        later, first = (self._required(agent, tool, rec, steps, begins) for begins in (False, True))
-        for x, rate in later.items():
-            begun = first.get(x, 0.0)
-            less = begun if begun < rate else None
-            yield LearnedRule(agent, tool, "prereq", x, rate, rec.n_y, less)
+        nothing: frozenset[str] = frozenset()
+        later, first = (self._required(agent, tool, rec, (), used) for used in (None, nothing))
+        for x in later.keys() | first.keys():
+            rate, begun = later.get(x, 0.0), first.get(x, 0.0)
+            n = rec.n_y if rate else rec.first_n
+            other = None if begun == rate else begun
+            yield LearnedRule(agent, tool, "prereq", x, rate, n, other)
 
     def unknown_form(self, e: ActionEnvelope, path: str) -> bool:
         """Is an id on ``path`` not known, and none of these in a form that a session remembers from
@@ -997,7 +1034,7 @@ class SequenceDetector:
             self._store.put(key, trec)
         k2, k1 = _contexts(e.prior_tools)
         t = e.tool_id
-        if (t, "trans", k1) not in off:
+        if (t, "trans", k1) not in off and not self._again(e):
             d2 = trec.c2.setdefault(k2, {})
             d2[t] = d2.get(t, 0) + 1
             d1 = trec.c1.setdefault(k1, {})
@@ -1026,6 +1063,15 @@ class SequenceDetector:
             self._update_sought(e, types, approved, off)
         if self._cfg.seq_read_index:
             self._update_read(e, approved, off)
+
+    def _again(self, e: ActionEnvelope) -> bool:
+        """Did the session take this step before, the tool after the same two, as far as it
+        remembers the calls that ran? Then it says nothing new (``learn_per_call``)."""
+        if not self._cfg.learn_per_call:
+            return False
+        ran = [r.tool_id for r in e.recent if r.ran]
+        steps = list(zip(ran, ran[1:], ran[2:], strict=False))
+        return (*e.prior_tools[-2:], e.tool_id) in steps
 
     def _validate(self, e: ActionEnvelope) -> None:
         """An irreversible call consumed these producers' output: lift their age discount."""

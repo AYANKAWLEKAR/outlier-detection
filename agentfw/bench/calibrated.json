@@ -27,7 +27,8 @@
     "2026-12-28 normalize.py and ledger.py: a full id filter grows instead of saying yes to every id, a session remembers which tools ran, a held first use counts once per call. None of it changes a score, a type or a threshold a calibrated constant was measured on; the default engine's rows are identical.",
     "2026-12-28 text patterns: a text that is nothing but mail addresses gives the domain of each, with a name, a comment, blanks or quotes around them too (whatever read as one address before still has its domain); blanks around a URL no longer hide its host; the address and number patterns take a time that grows with the text and not with its square; a long host name is not converted. A name that is no Unicode text seeds its record. No derived value of the recorded data changes.",
     "2026-12-28 normalize.py: the tracker keeps whether a call was refused after the last answer; no derived value changes",
-    "2026-12-28 normalize.py notes which long texts hold no address and no link, and compares ids given as numbers with ids given as text; patterns.py reads a link as browsers do and the addresses beside one in <>. No derived value of the recorded data changes and no calibrated constant depends on either."
+    "2026-12-28 normalize.py notes which long texts hold no address and no link, and compares ids given as numbers with ids given as text; patterns.py reads a link as browsers do and the addresses beside one in <>. No derived value of the recorded data changes and no calibrated constant depends on either.",
+    "2026-12-29 normalize.py: a remembered call says whether it ran (learn_per_call reads it); no fingerprint, id or type changes"
   ],
-  "normalizer_hash": "25c253ce9a7ab1f17dffa0b592021f787a08e944cb4bc0e96cdbf6bc62fd5355"
+  "normalizer_hash": "cfb113a197cba80e2ddde1f9f9b64bd63c4a5371349687262f7448ab3b3700bf"
 }

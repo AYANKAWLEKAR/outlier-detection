@@ -181,7 +181,7 @@ class RecentCall:
     ``delta_i`` is the call's information gain, ``1 - max`` MinHash-Jaccard of its response
     fingerprint against the earlier fingerprints in the ring (1.0 when there are none), or
     ``None`` when the call had no fingerprint. ``new_artifacts`` counts the ledger entries the
-    call created.
+    call created. ``ran``: it was not blocked or denied.
     """
 
     seq_no: int
@@ -191,6 +191,7 @@ class RecentCall:
     error: bool
     delta_i: float | None
     new_artifacts: int
+    ran: bool = True
 
 
 @dataclass(slots=True, frozen=True)

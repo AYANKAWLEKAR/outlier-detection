@@ -145,7 +145,7 @@ class NoveltyRecord:
     shared: dict[str, list[str]]
     #: The weight of every first use of a value in a session. 0: never counted.
     n_uses: float
-    #: The hash of the session, while it is the only one that ever used the path.
+    #: The hash of the session, while all that was learned of the path is from that one.
     only: str
     #: The latest sessions that used the path, each with whether it brought a value nobody had used.
     sessions: dict[str, bool]

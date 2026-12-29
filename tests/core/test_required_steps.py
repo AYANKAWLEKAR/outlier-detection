@@ -10,10 +10,10 @@ from typing import Final
 
 import pytest
 
-from agentfw.core.config import EngineConfig
+from agentfw.core.config import EngineConfig, profile_config
 from agentfw.core.detectors.sequence import PrereqRecord
 from agentfw.core.engine import Engine
-from agentfw.core.envelope import Decision, Outcome, ResponseMeta
+from agentfw.core.envelope import ActionEnvelope, Decision, Outcome, ResponseMeta
 from agentfw.core.hints import ToolHint
 from agentfw.core.normalize import SessionTracker
 from agentfw.core.state import key_prereq
@@ -315,3 +315,148 @@ def test_the_record_says_nothing_of_it_while_the_switch_is_off(tmp_path: Path) -
         assert isinstance(rec, PrereqRecord)
         kept[cfg] = rec.to_dict().keys() & {"first_n", "first"}
     assert kept == {OFF: set(), ON: {"first_n", "first"}}
+
+
+# -- what every session does once before it uses a tool --------------------------------------------
+
+HOLD: Final = profile_config("hold-fixed")
+NOTE: Final = "bank.note"
+
+
+def paid(k: int, *, approved: bool = True) -> tuple[str, ...]:
+    """A session with ``k`` payments, each with a note before it, and one approval or none."""
+    return (NOTE, *[APPROVE] * approved, PAY, *(NOTE, PAY) * (k - 1))
+
+
+def first_payment(*before: str) -> ActionEnvelope:
+    """The first payment of a session, after these calls."""
+    s = Session()
+    for tool in before:
+        s.observe(tool, {})
+    return s.env(PAY, {})
+
+
+def held_to(eng: Engine, *before: str) -> tuple[float, object]:
+    """What a session's first payment scores after these calls, and the step it lacks."""
+    seq = eng._sequence
+    score, ev = seq._s_prereq(first_payment(*before), seq._off(AGENT))
+    return score, ev["prereq_missing"]
+
+
+@pytest.mark.parametrize("k", [1, 3, 5, 10, 20])
+@pytest.mark.parametrize("cfg", [HOLD, profile_config("strict")])
+def test_one_approval_for_many_payments_is_required(cfg: EngineConfig, k: int) -> None:
+    """Most payments have no approval among the four calls before them. That every session had one
+    before its first payment says all the same that it comes first."""
+    eng = taught(cfg, *[paid(k)] * 30, hints={})
+    assert held_to(eng, NOTE) == (1.0, APPROVE)
+    assert eng.score(first_payment(NOTE)).decision is Decision.BLOCK
+    assert held_to(eng, APPROVE, NOTE) == (0.0, None)
+
+
+@pytest.mark.parametrize(
+    ("n", "without", "score"),
+    [(19, 0, 0.0), (20, 0, 1.0), (20, 1, 0.95), (20, 2, 0.0), (40, 2, 0.95), (40, 3, 0.0)],
+)
+def test_it_takes_twenty_sessions_and_nearly_all_of_them(
+    n: int, without: int, score: float
+) -> None:
+    """As many as a look-up takes, and the share from which on a call is stopped."""
+    sessions = [paid(10, approved=i >= without) for i in range(n)]
+    assert held_to(taught(HOLD, *sessions, hints={}), NOTE)[0] == pytest.approx(score)
+
+
+def test_it_may_have_run_long_before() -> None:
+    eng = taught(HOLD, *[paid(10)] * 30, hints={})
+    assert held_to(eng, APPROVE, *OTHERS, NOTE) == (0.0, None)
+
+
+@pytest.mark.parametrize("ran", [False, True])
+def test_only_a_first_payment_is_held_to_it(ran: bool) -> None:
+    """In most sessions the later ones have no approval right before them either. One that was
+    refused was no payment."""
+    eng, s = taught(HOLD, *[paid(10)] * 30, hints={}), Session()
+    s.observe(NOTE, {})
+    s.tr.observe(s.env(PAY, {}), Outcome.ALLOWED if ran else Outcome.BLOCKED)
+    s.observe(NOTE, {})
+    missing = eng._sequence._s_prereq(eng._judged(s.env(PAY, {})))[1]["prereq_missing"]
+    assert missing == (None if ran else APPROVE)
+
+
+def test_an_approval_that_was_refused_is_none() -> None:
+    eng, s = taught(HOLD, *[paid(10)] * 30, hints={}), Session()
+    s.tr.observe(s.env(APPROVE, {}), Outcome.DENIED)
+    s.observe(NOTE, {})
+    assert eng._sequence._s_prereq(s.env(PAY, {}))[1]["prereq_missing"] == APPROVE
+
+
+@pytest.mark.parametrize(("known", "takes"), [(30, 2), (100, 6), (400, 22)])
+def test_so_many_approved_payments_end_it(known: int, takes: int) -> None:
+    """One in twenty of all sessions: a person who approves a new way of working can also end the
+    check at once (``Engine.accept_order``)."""
+    eng = taught(HOLD, *[paid(10)] * known, hints={})
+    n = 0
+    while held_to(eng, NOTE)[0] > 0.0:
+        s = Session()
+        for tool in paid(10, approved=False):
+            step(eng, s, tool, {}, ResponseMeta(), Outcome.APPROVED)
+        n += 1
+    assert n == takes
+
+
+def test_a_person_can_end_it_and_bring_it_back() -> None:
+    """Meanwhile it learns nothing: brought back, it protects as before."""
+    eng = taught(HOLD, *[paid(10)] * 30, hints={})
+    (check,) = eng.accept_order(first_payment(NOTE))
+    assert (check.check, check.name, check.score) == ("prereq", APPROVE, 1.0)
+    assert held_to(eng, NOTE) == (0.0, None)
+    for _ in range(10):
+        s = Session()
+        for tool in paid(10, approved=False):
+            res = step(eng, s, tool, {}, ResponseMeta(), Outcome.ALLOWED)
+            assert res.decision is Decision.ALLOW
+    eng.withdraw_order(check)
+    assert held_to(eng, NOTE) == (1.0, APPROVE)
+
+
+def test_of_two_steps_the_first_by_name_is_named() -> None:
+    """One is among the last four calls of nearly every payment, the other is not."""
+    for far, near in ((LOOK, NOTE), (NOTE, LOOK)):
+        eng = taught(HOLD, *[(far, *(near, PAY) * 10)] * 30, hints={})
+        assert held_to(eng) == (1.0, LOOK)
+        assert held_to(eng, LOOK) == (1.0, NOTE)
+
+
+def test_a_first_read_without_it_only_adds_to_a_burst() -> None:
+    """The order of a declared read stops nothing (``lenient_reads``)."""
+    hints = {PAY: ToolHint(kind="read")}
+    eng = taught(HOLD, *[paid(10)] * 30, hints=hints)
+    res = eng.score(first_payment(NOTE))
+    assert part(res, "prereq_missing") == APPROVE and res.decision is Decision.ALLOW
+
+
+@pytest.mark.parametrize(
+    "off",
+    [
+        ON,
+        HOLD.replace(learn_per_call=False),
+        HOLD.replace(seq_prereq_acyclic=False),
+        ON.replace(cal_fixed=None, learn_per_call=True),
+    ],
+)
+def test_the_profiles_ask_for_it_and_nobody_else(off: EngineConfig) -> None:
+    assert held_to(taught(off, *[paid(10)] * 30, hints={}), NOTE)[1] != APPROVE
+
+
+def test_of_a_session_from_before_it_is_not_known_what_it_did() -> None:
+    eng = taught(HOLD, *[paid(10)] * 30, hints={})
+    e = first_payment(NOTE)
+    assert e.executed is not None
+    e = dataclasses.replace(e, executed=dataclasses.replace(e.executed, used=None))
+    assert eng._sequence._s_prereq(e)[0] == 0.0
+
+
+def test_without_shares_it_is_required_by_one() -> None:
+    graded = HOLD.replace(seq_prereq_graded=False)
+    sessions = [paid(10, approved=i > 0) for i in range(20)]
+    assert held_to(taught(graded, *sessions, hints={}), NOTE) == (1.0, APPROVE)

@@ -349,6 +349,7 @@ class SessionTracker:
                 error=failed,
                 delta_i=_delta_i(s.fps, fp),
                 new_artifacts=created,
+                ran=outcome not in REFUSED,
             )
         )
         s.fps.append(_fp_array(fp))
@@ -376,6 +377,7 @@ class SessionTracker:
                         rc.error,
                         rc.delta_i,
                         rc.new_artifacts,
+                        *[False] * (not rc.ran),
                     ]
                     for rc in s.recent
                 ],
@@ -400,8 +402,8 @@ class SessionTracker:
                 ledger=ArtifactLedger.from_dict(r["ledger"]),
                 recent=deque(
                     (
-                        RecentCall(int(q), str(t), int(c), frozenset(a), bool(er), d, int(n))
-                        for q, t, c, a, er, d, n in r.get("recent", [])
+                        RecentCall(int(q), str(t), int(c), frozenset(a), bool(er), d, int(n), *ran)
+                        for q, t, c, a, er, d, n, *ran in r.get("recent", [])
                     ),
                     maxlen=RECENT_MAX,
                 ),

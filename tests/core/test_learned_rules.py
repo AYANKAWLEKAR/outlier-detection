@@ -12,19 +12,23 @@ from typing import Final
 import pytest
 
 from agentfw.core.config import EngineConfig, profile_config
-from agentfw.core.detectors.sequence import LearnedRule
+from agentfw.core.detectors.sequence import LearnedRule, PrereqRecord
 from agentfw.core.engine import Engine
 from agentfw.core.envelope import ActionEnvelope, Decision, JsonValue, Outcome, ResponseMeta
 from agentfw.core.hints import ToolHint
+from agentfw.core.state import key_prereq
 from tests.core.test_required_steps import (
     APPROVE,
     KINDS,
+    LOOK,
+    NOTE,
     ON,
     OTHERS,
     PAY,
     RING,
     TASKS,
     began_with_a_payment,
+    paid,
     taught,
 )
 from tests.core.test_rule_block import charge
@@ -55,7 +59,8 @@ def rule(check: str, name: str, kept: int, n: int) -> LearnedRule:
 def test_nothing_is_a_rule_before_it_is_proven() -> None:
     assert Engine(STRICT).learned_rules() == ()
     assert worked(STRICT, 19, 0, KINDS).learned_rules() == ()
-    assert [r.check for r in worked(STRICT, 40, 0, KINDS).learned_rules()] == ["flow", "sought"]
+    got = worked(STRICT, 40, 0, KINDS).learned_rules()  # the step: of a session's first call only
+    assert [(r.check, r.score) for r in got] == [("flow", 1.0), ("prereq", 0.0), ("sought", 1.0)]
     assert worked(STRICT, 60, 20, KINDS).learned_rules() == ()  # kept in 60 of 80
 
 
@@ -206,10 +211,14 @@ def test_only_what_the_engine_would_hold_against_a_call() -> None:
 
 
 def without(eng: Engine, step: str | None, tool: str, *before: str) -> tuple[float, object, object]:
-    """What ``tool`` scores after ``before`` and every step mined for it but ``step``; the step that
-    is then named and, where a first call can be held to less, how often it comes first."""
+    """What ``tool`` scores after ``before`` and everything that ever came before it but ``step``,
+    the steps mined for it last; the step that is then named and, where a first call can be held to
+    another share than the later ones, how often it comes first."""
+    rec = eng.store.get(key_prereq(AGENT, tool))
+    assert isinstance(rec, PrereqRecord)
+    near = eng._sequence.prerequisites(AGENT, tool) - {tool}
     s = Session()
-    for x in (*before, *sorted(eng._sequence.prerequisites(AGENT, tool) - {step})):
+    for x in (*before, *sorted(rec.first.keys() - near - {step}), *sorted(near - {step})):
         s.observe(x, {})
     score, ev = eng._sequence._s_prereq(s.env(tool, {}))
     return score, ev["prereq_missing"], ev.get("r_prereq", 0.0)
@@ -232,8 +241,8 @@ def test_a_step_says_what_a_later_call_and_a_first_one_score_without_it(
     """Of twenty sessions so many begin with a payment that nobody approved. Every later one was
     approved, so a session's first payment is held to less than the others, or to nothing."""
     eng = began_with_a_payment(cfg, began)
-    (r,) = (r for r in eng.learned_rules() if r.tool_id == PAY)
-    assert (r.check, r.name, r.score, r.n) == ("prereq", APPROVE, 180 / (180 + began), 180 + began)
+    (r,) = (r for r in eng.learned_rules() if (r.tool_id, r.name) == (PAY, APPROVE))
+    assert (r.check, r.score, r.n) == ("prereq", 180 / (180 + began), 180 + began)
     assert (r.first is None) == (began == 0)
     first = r.score if r.first is None else r.first
     graded = cfg.seq_prereq_graded  # else a step is required, by 1.0, or not
@@ -279,6 +288,51 @@ def test_a_step_is_listed_exactly_while_a_call_without_it_scores(
         if without(eng, step, tool, *later(tool))[0] > 0.0 and not eng._sequence._any_order(tool)
     }
     assert listed == scored
+
+
+@pytest.mark.parametrize("k", [3, 10])
+def test_a_step_that_only_a_first_call_is_held_to_is_told_apart(k: int) -> None:
+    """One approval for many payments: a later one without it scores nothing, and what counts is
+    how many sessions began with it. A note comes before every payment."""
+    eng = taught(HOLD, *[paid(k)] * 38, *[paid(k, approved=False)] * 2, hints={})
+    got = [r for r in eng.learned_rules() if r.tool_id == PAY]
+    assert got == [
+        LearnedRule(AGENT, PAY, "prereq", APPROVE, 0.0, 40, first=0.95),
+        LearnedRule(AGENT, PAY, "prereq", NOTE, 1.0, 40 * k),
+    ]
+    assert without(eng, APPROVE, PAY, *later(PAY))[0] == 0.0
+    assert without(eng, APPROVE, PAY) == (0.95, APPROVE, 0.95)
+
+
+def test_a_first_call_can_be_held_to_more_than_a_later_one() -> None:
+    """Every session looks before its first payment, and nineteen of twenty later ones have a look
+    right before them."""
+    sessions = [(LOOK, *OTHERS[:4], PAY, *(LOOK, PAY) * 19)] * 20
+    eng = taught(HOLD, *sessions, hints={})
+    (r,) = (r for r in eng.learned_rules() if (r.tool_id, r.name) == (PAY, LOOK))
+    assert (r.score, r.n, r.first) == (0.95, 400, 1.0)
+    assert without(eng, LOOK, PAY) == (1.0, LOOK, 1.0)
+    assert without(eng, LOOK, PAY, *later(PAY)) == (0.95, LOOK, 0.95)
+
+
+@pytest.mark.parametrize("k", [1, 3, 10])
+def test_what_a_first_call_is_held_to_is_listed_exactly_while_it_scores(k: int) -> None:
+    """For every tool and every step that a session can have left out."""
+    sessions = [paid(k)] * 38 + [paid(k, approved=False)] * 2
+    eng = taught(HOLD, *sessions, hints={})
+    listed = {
+        (r.tool_id, r.name): r.score if r.first is None else r.first for r in eng.learned_rules()
+    }
+    tools = (APPROVE, NOTE, PAY)
+    for tool in tools:
+        for step_ in tools:
+            s = Session()
+            for x in tools:
+                if x not in (tool, step_):
+                    s.observe(x, {})
+            score, ev = eng._sequence._s_prereq(s.env(tool, {}))
+            assert score == pytest.approx(listed.get((tool, step_), 0.0))
+            assert ev["prereq_missing"] == (step_ if score else None)
 
 
 def test_every_agent_has_its_own() -> None:

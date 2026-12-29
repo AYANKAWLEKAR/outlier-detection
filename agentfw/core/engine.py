@@ -85,10 +85,10 @@ default. The first five need ``"hold"``:
   before it began (``SequenceDetector._required``).
 - ``lenient_reads``: a tool declared a read is stopped neither for its place in the order nor for a
   record it never read before, up to a number a day (``core.detectors.novelty``).
-- ``learn_per_call``: one call is one example, however long a list it carries, and what a session
-  does again says nothing new. It concerns every count of values, and how usual a new value, a
-  look-up, a read before a write and a new name are goes by how many sessions have one
-  (``core.by_session``).
+- ``learn_per_call``: one call is one example, however long a list it carries. How usual something
+  is (a new value, a look-up, a read before a write, a new name, a text) goes by how many sessions
+  have it (``core.by_session``), and a step that a session takes again in the same place says
+  nothing new about the order. Amounts, types, rates and sums still count every call.
 - ``strict`` alone: ``seq_read_index`` and ``rule_block`` (A4), without which the read rule and the
   block for a clear break do not exist.
 
@@ -851,9 +851,10 @@ class Engine:
 
     def learned_rules(self) -> tuple[LearnedRule, ...]:
         """The order the agents keep, for a report: each required step, look-up and read that a
-        call of an agent would be flagged without now, with how often its learned calls kept it
-        and, where a session's first call is held to less, with how often those did
-        (``SequenceDetector.rules``). Read-only."""
+        call of an agent would be flagged without now, and that a write names something looked up
+        (``sought``), with how often its learned calls kept it and, where that is not the same for
+        a session's first call, with how often those did (``SequenceDetector.rules``). That a tool
+        never came after the two before it is no rule, and not listed. Read-only."""
 
         def line(agent: str, tool: str) -> float:
             return self._flag_line(agent, tool, self.calibrator.threshold(agent))
