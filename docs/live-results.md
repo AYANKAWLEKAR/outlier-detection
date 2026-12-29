@@ -436,7 +436,7 @@ Where a simple alternative does at least as well as an engine for one agent, tho
 
 ## How this page was made
 
-`scripts/build_live_table.py` replays each recording in order, once for each row and protocol. A detector judges a call before there is an answer, and learns from it afterwards. The page and [the second one](live-results-more.md) are made from `docs/decisions/evidence/live-table/results.json` alone (sha256 `3be9809d8a8c`), which has more numbers than are printed. Engine code: tree `3967e4831cda`, with changes that are not committed.
+`scripts/build_live_table.py` replays each recording in order, once for each row and protocol. A detector judges a call before there is an answer, and learns from it afterwards. The page and [the second one](live-results-more.md) are made from `docs/decisions/evidence/live-table/results.json` alone (sha256 `6a7add0fe544`), which has more numbers than are printed. Engine code: tree `c0b31c8c6491`.
 
 | recording | id | calls | sessions |
 | --- | --- | --- | --- |
