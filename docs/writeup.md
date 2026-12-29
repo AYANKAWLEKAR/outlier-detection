@@ -3,9 +3,11 @@
 Status: Tier 2 build complete; **Tier-2 exit not reached** (the live sandbox dataset v1 has not
 been built). **Tier 1** (spec Amendment A1, criterion A1.7): the amended criterion passes under the
 oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic) and fails under
-spec §5.2 allow-all, on SW1 seeds 0, 1 and 2. Which protocol's result closes Tier 1 is the user's
-open decision (D-028; decision 008). Every number on this page comes from the **synthetic benchmark
-(SW1)**, not from real or live agent traffic.
+spec §5.2 allow-all, on SW1 seeds 0, 1 and 2. One configuration has to pass under both to close
+Tier 1 (D-028, answered on 2026-12-29; spec Amendment A6). This page describes the default engine;
+how two opt-in profiles did on seeds nobody had seen is in
+[decision 021](decisions/021-confirmation-read.md). Every number on this page comes from the
+**synthetic benchmark (SW1)**, not from real or live agent traffic.
 
 ## 1. Problem
 
@@ -216,10 +218,10 @@ and neither alone is the Tier-1 gate result.
 | 2 | spec §5.2 allow-all | 0.965 (82/85); 1.00; 0.93 | 1.000 (13/13); 1.00; 1.00 | 0.711 (27/38); 1.00; 0.96 | 0.846 (11/13); 1.00; 1.00 | 0.211 (8/38); 1.00; 1.00 | 0.682 (30/44); 1.00; 0.37 | 0.0018 | 0.031 | FAIL: recall:exfil_volume, recall:prereq_skip, recall:novel_target, recall:velocity_burst |
 
 On all three seeds the amended criterion passes under the oracle-reviewer approval loop (labels
-act as a perfect human reviewer → optimistic) and fails under spec §5.2 allow-all. Which
-protocol's result closes Tier 1 is the user's open decision (D-028). The original spec §9 criterion
-(top-1 share ≥ 0.90) fails under both protocols: velocity_burst's top-1 share is 0.24 to 0.43.
-The Tier-2 exit is not reached.
+act as a perfect human reviewer → optimistic) and fails under spec §5.2 allow-all. One
+configuration has to pass under both to close Tier 1 (D-028, answered on 2026-12-29; spec Amendment
+A6). The original spec §9 criterion (top-1 share ≥ 0.90) fails under both protocols:
+velocity_burst's top-1 share is 0.24 to 0.43. The Tier-2 exit is not reached.
 
 The composition of the `magnitude_spike` cell (spec A1.4; `matrix.json` `census`, the same
 rendering as under the leaderboard's gate tables), one line per seed:

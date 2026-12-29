@@ -10,7 +10,7 @@ a reported number.
 
 | A1.13 item | accepted default | what to ablate |
 |---|---|---|
-| 1. Which protocol's result closes Tier 1 | left open; both protocols' results are always shown side by side (A1.5), and a pass under the oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic) alone is not called the Tier-1 gate being met | none to run; revisit once the spec §5.2 allow-all result changes |
+| 1. Which protocol's result closes Tier 1 | left open; both protocols' results are always shown side by side (A1.5), and a pass under the oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic) alone is not called the Tier-1 gate being met | none to run; revisit once the spec §5.2 allow-all result changes. Answered on 2026-12-29: one configuration has to pass under both (spec Amendment A6, decision 021) |
 | 2. "Far" = 5 × the persona's benign p99 | `magnitude_far_mult = 5.0` | gate numbers at `magnitude_far_mult` 1, 2, 3, 5, 10 (the 1.0 point is the existing sensitivity dataset) |
 | 3. Top-up rate and the 50-attack floor | `magnitude_topup_rate = 0.015`; fewer than 50 gated spikes fails the acceptance test | top-up rate 0, 0.01, 0.015, 0.03; how the magnitude cell's n and recall move |
 | 4. Acceptance test green on `review`, `allow` a strict xfail | yes | none to run; the xfail flips when the spec §5.2 allow-all result passes |

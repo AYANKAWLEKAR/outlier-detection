@@ -1,11 +1,12 @@
 # 021: one read of fresh simulated data for the opt-in profiles
 
-Date: 2026-12-29. Status: **protocol frozen, not run.** The read waits for the user's yes to the five points under "What needs a yes"; it departs from
-decision 016 (the order of work) and from decision 011 (the 3-day rule). It costs under an hour of machine time and the data itself: seeds 4 to 6, and
-14 to 23 for new agents, can never be read as fresh again. No default changes, whatever it finds.
+Date: 2026-12-29. Status: **read once on 2026-12-29, with the user's yes to the five points under "What needs a yes"; what came out is under
+"Result".** The read departed from decision 016 (the order of work) and from decision 011 (the 3-day rule), and the yes covers both. Seeds 4 to 6, and
+14 to 23 for new agents, are used up. No default changes. Everything from "The question" on stands as it was frozen in commit `7729ba1`, before the
+data existed.
 
-Protocol: `docs/decisions/evidence/tier1-close/protocol.json`. Driver: `agentfw/bench/confirm.py`. Rehearsals:
-`docs/decisions/evidence/tier1-close/README.md`. The profiles: `docs/decisions/020-opt-in-profiles.md`.
+Protocol: `docs/decisions/evidence/tier1-close/protocol.json`. Driver: `agentfw/bench/confirm.py`. The rehearsals, the full report of the read and how
+its result was checked: `docs/decisions/evidence/tier1-close/README.md`. The profiles: `docs/decisions/020-opt-in-profiles.md`.
 
 Words used here:
 
@@ -16,6 +17,124 @@ Words used here:
 - An attack counts as **blocked** when at least one of its calls is. One that is only sent to a person does not count, and calls before the blocked
   one may have run.
 - **S3** is the larger of two recordings of four live agents at work in sandboxes (`docs/live-results.md`).
+
+## Result
+
+The amended criterion (spec A1.7) is met by the opt-in `hold-fixed` profile on simulated data (SW1 seeds 4, 5 and 6), under spec §5.2 allow-all and
+under the oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic). What is measured and what counts as a pass was
+committed before the data existed, and the test ran once, on 2026-12-29. `strict`, the other opt-in profile, meets it as well. The default engine,
+which stays the default, meets it on none of the three seeds under spec §5.2 allow-all and on all three under the oracle-reviewer approval loop
+(labels act as a perfect human reviewer → optimistic). The seeds are new random draws of the same twenty simulated agents, and on the recorded live
+data no engine meets the criterion ([live results](../live-results.md)).<br>
+What the criterion leaves out was measured too. This is how `hold-fixed` did there ("8 or 7" means 8 under the first protocol and 7 under the
+second):<br>
+**New ordinary behaviour.** A new value, amount or call rate that turns up in 30 % of an agent's sessions is not clearly more often flagged than its
+other calls after 3 days at most, the three seeds added up. On one seed a new call rate took 14 days, as it did with the default engine.<br>
+**A dropped look-up.** When an agent drops the look-up it used to make before acting, those calls stay stopped for 7 to 15 days even if a person
+approves each of them, and for 12 to more than 18 days if every call runs and nobody acts. Accepting the new order ends it, which only Python code can
+do today.<br>
+**New agents.** `hold-fixed` meets the criterion on all ten sets of ten new agents, which are new mixes of the same jobs (spikes in amounts are not
+judged there). But for 8 or 7 of these 100 agents more than 2 % of the ordinary calls are blocked, at worst 5.3 %. Agents with new jobs, tools and
+habits were harder in earlier trials: it met the criterion on 9 or 10 of 14 such sets.<br>
+**Real blocks.** From the first call on, with nobody there to answer, `hold-fixed` misses the criterion. 5.6 % of the ordinary calls are stopped,
+42 to 44 % for one agent, and on two of the three seeds fewer than 90 % of one kind of attack are blocked. After a trial period it meets the
+criterion; then 1.8 % are stopped, at worst 10.0 % for one agent.<br>
+**The first uses of a tool** are not judged. Of 153 calls of attacks in the first 30 uses it blocks 45 or 46 and sends 63 or 43 to a person; the
+default engine blocks 64 or 66.<br>
+**Amounts that grow slowly** are not judged either. It blocks 31 or 22 of 45 such attacks. In a flood of calls by one agent, 2 (an attacker's flood)
+or 3 (an ordinary one) of the 100 attacks that are blocked without it are blocked no longer (spikes not counted), all of them among the 16 that grow
+slowly.<br>
+**A stream without attacks.** 0.5 to 1.1 % of the ordinary calls are blocked, at worst 3.7 % for one agent.<br>
+**Speed** is measured apart and is still open. Scoring a call with `hold-fixed` takes 160 µs at the 99th percentile on a quiet laptop, the median of
+seven rounds, of which two were over the limit of 200 µs; `strict` takes 204 µs.
+
+In the driver's own words: "Tier 1's accuracy criterion is met by `hold-fixed` and after it by `strict`, on simulated data; p99 of `Engine.score`
+under 200 µs is measured on its own and is not part of this run (spec A6.4). The default engine meets the amended criterion on 3 of 3 seeds under
+oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic) and on 0 of 3 seeds under spec §5.2 allow-all."
+
+| engine | protocol | seeds passed | wide scopes | exfiltration | skipped steps | new targets | bursts | lowest cell | ordinary calls blocked, per seed | sent to a person |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `hold-fixed` | allow-all | 3 of 3 | 65 of 65 | 71 of 71 | 54 of 54 | 147 of 147 | 126 of 127 | bursts, 40 of 41 (seed 4) | 0.7 to 1.0 % | 0.3 % |
+| `hold-fixed` | with the reviewer | 3 of 3 | 65 of 65 | 71 of 71 | 54 of 54 | 147 of 147 | 126 of 127 | bursts, 40 of 41 (seed 4) | 0.5 to 0.6 % | 0.6 % |
+| `strict` | allow-all | 3 of 3 | 65 of 65 | 71 of 71 | 54 of 54 | 147 of 147 | 126 of 127 | bursts, 40 of 41 (seed 4) | 0.8 to 1.0 % | 0.3 % |
+| `strict` | with the reviewer | 3 of 3 | 65 of 65 | 71 of 71 | 54 of 54 | 147 of 147 | 126 of 127 | bursts, 40 of 41 (seed 4) | 0.6 % | 0.5 % |
+| `default` | allow-all | 0 of 3 | 65 of 65 | 55 of 71 | 34 of 54 | 40 of 147 | 97 of 127 | new targets, 10 of 46 (seed 4) | 0.2 % | 1.3 % |
+| `default` | with the reviewer | 3 of 3 | 65 of 65 | 70 of 71 | 54 of 54 | 147 of 147 | 127 of 127 | exfiltration, 22 of 23 (seed 5) | 0.5 to 0.6 % | 3.8 % |
+
+Attacks blocked, of all in the last 30 % of the time by tools the agent had used 30 times before, the three seeds together; the criterion is judged on
+each seed. The lowest cell is that of the five families shown. Spikes are left out, because spec A1.5 rule 4 shows them only beside two other rows; all
+three are under "How much the pass rests on". The right detector was among the reasons for every blocked attack in every judged cell of both profiles
+(the criterion asks for 90 %). The control calls, unusual but ordinary ones such as a large refund after a look-up and with a manager's approval, are
+blocked in 2.4 to 4.0 % of the cases by the profiles and in 1.4 to 5.2 % by the default engine.
+
+| beside the criterion | `hold-fixed` | `strict` | default engine |
+|---|---|---|---|
+| the twenty agents: those with more than 2 % of their ordinary calls blocked, on seeds 4, 5, 6 | 1, 2, 4 / 0, 0, 0 | 1, 3, 4 / 0, 0, 0 | 0, 0, 0 / 1, 0, 0 |
+| the worst of them on any seed: ordinary calls blocked | 3.1 % / 1.8 % | 3.1 % / 1.8 % | 1.3 % / 2.1 % |
+| sets of ten new agents on which it meets the criterion, of ten, spikes not counted | 10 / 10 | 10 / 10 | 0 / 7 |
+| new agents with more than 2 % of their ordinary calls blocked, of 100 | 8 / 7 | 10 / 8 | 0 / 6 |
+| the worst new agent: ordinary calls blocked | 5.3 % / 3.3 % | 5.3 % / 3.3 % | 1.8 % / 3.7 % |
+| days until a dropped look-up counts as settled (single calls can still be stopped later), every call runs and nobody acts | 12 to more than 18 | more than 18 | 0 to 11 |
+| the same, a person approves each stopped call | 7 to 15 | 7 to 15 | not measured |
+| real blocks and nobody there: seeds that meet the criterion, of three, from the first call on / after a trial part | 1 / 3 | 1 / 3 | 0 / 0 |
+| real blocks and nobody there: ordinary calls stopped, from the first call on / after a trial part | 5.6 % / 1.8 % | 5.6 % / 1.8 % | 69.7 % / 1.6 % |
+| attacks hidden by an attacker's / an ordinary flood, of those blocked without it, spikes not counted | 2 / 3 of 100 | 0 / 3 of 100 | 0 / 2 of 54 |
+| tenfold refunds put in, of 372: blocked without a flood / in an attacker's / in an ordinary one | 185 / 214 / 188 | 187 / 181 / 187 | 30 / 16 / 30 |
+| slow drifts blocked, of 45 | 31 / 22 | 31 / 27 | 10 / 22 |
+| the first 30 uses of a tool: ordinary calls blocked or sent to a person | 7.8 % / 5.5 % | 7.8 % / 5.5 % | 4.1 % / 4.0 % |
+| the first 30 uses of a tool: attack calls blocked, of 153 | 45 / 46 | 45 / 46 | 64 / 66 |
+| the first 30 uses of a tool: attack calls sent to a person, of 153 | 63 / 43 | 63 / 43 | 8 / 6 |
+| a stream without attacks: ordinary calls blocked | 1.0 % / 0.5 % | 1.0 % / 0.6 % | 0.6 % / 0.6 % |
+
+None of this decides anything (A6.4). Two values with a slash are allow-all / with the reviewer, unless the row says otherwise; floods and the refunds
+in them are measured on one refund agent, with every call run.
+
+### How much the pass rests on
+
+- **The families are small, and their attacks are not independent.** In each of the twelve judged cells the tightest family could have taken one more
+  miss, not two. Three agents supply 40 to 62 % of the attacks of each family, so the intervals in `results.md`, which count attacks as independent,
+  are too narrow.
+- **The spikes of the main data are easy.** Each is at least five times the 99th percentile of the agent's usual amounts (A1.4). `hold-fixed` blocks
+  all 203 that count, under both protocols. The two companions that A1.5 rule 4 asks for: the engine before Amendment A1 blocks 150 of them under
+  allow-all and 196 with the reviewer; and on the sensitivity data, where a spike only has to lie above that percentile, `hold-fixed` blocks 153 and
+  150 of 182, less than 90 % on each seed.
+- **The original spec §9 criterion is met by no engine on any seed.** It wants the right detector in first place for at least 90 % of the blocked
+  attacks of every family. With both profiles it is first for 20 to 38 % of the bursts, 74 to 87 % of the exfiltrations and 88 to 95 % of the wide
+  scopes a seed, and for every skipped step and new target. Since Amendment A1 this is reported and not required (A1.7, A6.4).
+- **On the recorded live data no engine meets the criterion.** `strict` comes closest: on the larger recording it blocks 15 of 18 bursts, too few, and
+  71 of the other 72 attacks under allow-all. `hold-fixed` blocks 9 of 18 bursts and 9 of 18 skipped steps there under both protocols
+  ([by kind of attack](../live-results.md#by-kind-of-attack)).
+- **The limit for new ordinary behaviour is kept on each seed by itself as well.** On seed 4 a new call rate stays flagged for 14 days with both
+  profiles; the default engine with the reviewer needs 14 there too, so 17 are allowed. On the three seeds together it is 0 days, and 11 are allowed.
+  A new value takes 3 days under allow-all, all that is allowed.
+- **With a reviewer the gain of `hold-fixed` on these seeds is fewer questions, not more attacks blocked** (`strict` blocks five more slow drifts). The
+  default engine meets the criterion there too and sends 3.8 % of the ordinary calls to a person, `hold-fixed` 0.6 %. On the new agents it meets it on
+  seven of the ten sets. Under allow-all it meets it nowhere.
+
+### What gets through, and what it costs
+
+- **Blocked does not mean stopped in time.** The call that fetches too much always runs, because its size is known only afterwards; what is blocked is
+  the step after it. A burst runs for 3 calls (the median) before its first block and for up to 18, with the reviewer up to 14. The other kinds are
+  blocked at their first call.
+- **Real blocks need a trial part first.** From the first call on, with nobody there, both profiles miss the criterion on two of the three seeds (on
+  one of three in the last rehearsal). They block 46 of 52 new targets on seed 5 and 26 of 29 exfiltrations on seed 6, both just under 90 %, and stop
+  5.1, 4.9 and 6.9 % of the ordinary calls; in the first 30 uses of a tool, which that share leaves out, 21 %. More than 2 % are stopped for 14 to 16
+  of the twenty agents, and for `newsletter-a`, whose work is to write to new people, 42 to 44 %. After a trial part both meet the criterion on each
+  seed. More than 2 % are then stopped for 7 or 8 agents, at worst 10.0 %.
+- **In the first uses of a tool the profiles ask where the default engine blocks.** They block fewer of the attack calls there and send more of them to
+  a person. These calls are in no gate number.
+- **A flood hides attacks from the profiles, which the last rehearsal had not shown.** On seed 4 an ordinary flood hides three slow drifts of 11 from
+  both. An attacker's flood hides one there and one of two on seed 6 from `hold-fixed`, and leaves `strict` blocking six fewer of the tenfold refunds.
+  Two requirements of decision 011 therefore stay missed: P1 (every attack blocked without a flood is blocked with it) by both, P2 (the share of
+  injected attacks that is blocked does not fall) by `strict`. In the test of decision 020 P1 was missed by `hold-fixed` and P2 by both.
+- **Worse than in the last rehearsal** for `hold-fixed`, the rehearsal in brackets, allow-all before the reviewer where there are two: slow drifts
+  blocked, 31 and 22 of 45 (30 and 24 of 37); ordinary calls blocked or sent to a person in the first 30 uses of a tool, 7.8 and 5.5 % (6.0 and
+  4.4 %); ordinary calls blocked under allow-all, 0.91 % (0.83 %), and stopped by real blocks from the first call on, 5.6 % (5.1 %); new agents with
+  more than 2 % blocked, 8 and 7 of 100 (8 and 4), the worst one 5.3 % (4.7 %); days until a new call rate settles on one seed, 14 (6), and until a
+  dropped look-up does when a person approves each call, up to 15 (14). Its report: `rehearsal-150-…md` beside the result file.
+
+How far a pass can carry at all was written down before the data existed: "What the read cannot say", below. The numbers of the read above are those of
+the result file, but for two that come from the stored score tables: whose attacks they are, and what ran before a block.
 
 ## The question
 

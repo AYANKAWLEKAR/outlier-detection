@@ -1136,7 +1136,7 @@ No derived value, score or decision of the recorded data changes.
 
 ## Amendment A6 (2026-12-28): which configuration may close Tier 1 (default unchanged)
 
-Status: **proposed by recommendation after the user delegated the choice; it takes effect with the user's yes to the one-time read of decision 021.** No engine setting, score or default changes. This section records no gate result. The text of §1–§10 and of Amendments A1 to A5 above is left as written.
+Status: **in force since 2026-12-29, with the user's yes to the one-time read of decision 021.** It was proposed by recommendation after the user had delegated the choice. No engine setting, score or default changes. This section records no gate result. The text of §1–§10 and of Amendments A1 to A5 above is left as written.
 
 ### A6.1 Amends A1.5 and A1.13 item 1: both protocols
 

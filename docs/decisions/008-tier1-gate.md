@@ -7,9 +7,10 @@ above it. The controller's rulings are in the Decision section. At Task 1.15 no 
 no benchmark-protocol default changed; the user later turned on the oracle-reviewer protocol and
 three engine switches (see "User decision (2026-11-10)"). After Amendment A1, on SW1 seeds 0, 1
 and 2, the amended criterion passes under the oracle-reviewer approval loop (labels act as a
-perfect human reviewer → optimistic) and fails under spec §5.2 allow-all. Which protocol's result
-closes Tier 1 is the user's open decision (D-028). One label-semantics change was made to the
-generator: `exfil_volume` now labels the call that carries the response signal.
+perfect human reviewer → optimistic) and fails under spec §5.2 allow-all. One configuration has to
+pass under both to close Tier 1 (D-028, open when this was written, answered on 2026-12-29 with
+spec Amendment A6). One label-semantics change was made to the generator: `exfil_volume` now
+labels the call that carries the response signal.
 
 Later work on the open failure: `011-a2-hold-flagged.md` records Amendment A2 (hold what the engine
 flags), an opt-in change that left the default engine and every number in this file unchanged.
@@ -439,10 +440,11 @@ together, and neither alone is the Tier-1 gate result.
 
 On all three seeds the amended criterion passes under the oracle-reviewer approval loop (labels
 act as a perfect human reviewer → optimistic) and fails under spec §5.2 allow-all. That is a pass
-under one protocol next to a fail under the other. Which protocol's result closes Tier 1 is the
-user's open decision (D-028; spec A1.13 item 1). The original spec §9 criterion (top-1 share
-≥ 0.90) fails under both protocols on every seed (velocity_burst 0.24 to 0.43). The Tier-2 exit is
-not reached: the live sandbox dataset v1 has not been built.
+under one protocol next to a fail under the other. Which protocol's result closes Tier 1 was left
+to the user (D-028; spec A1.13 item 1) and was answered on 2026-12-29: one configuration has to
+pass under both (spec Amendment A6). The original spec §9 criterion (top-1 share ≥ 0.90) fails
+under both protocols on every seed (velocity_burst 0.24 to 0.43). The Tier-2 exit is not reached:
+the live sandbox dataset v1 has not been built.
 
 The composition of the `magnitude_spike` cell (spec A1.4; `matrix.json` `census`, the same
 rendering as under the leaderboard's gate tables), one line per seed:

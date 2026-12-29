@@ -1,7 +1,7 @@
 # 019: a clear rule break blocks on its own evidence (opt-in)
 
 Date: 2026-12-27. Status: approach and design approved by the user; built on branch `exp/rule-block`; **off by default**. The gate
-is still not met and no default changes.
+was not met when this was written, and no default changes (for the opt-in profiles see decision 021, 2026-12-29).
 
 Design: `docs/superpowers/specs/2026-12-26-rule-block-design.md`. Numbers: `docs/decisions/evidence/tier2-triage/rule-block/README.md`.
 

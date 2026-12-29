@@ -24,37 +24,83 @@ The script runs Ruff checks, formatting checks, mypy, and pytest with `not slow 
 
 ## Tier 1 status
 
-Tier 1 is evaluated with the amended criterion of spec Amendment A1 (A1.7): per gated family
-(`slow_drift` excluded, `magnitude_spike` in bucket 10-100) attack-level recall ≥ 0.90 and
-among-the-reasons share ≥ 0.90 at the engine's live per-agent thresholds on warm test rows, and
-benign FPR ≤ 2 %. It is always evaluated under two protocols and shown as two labelled results
-(spec A1.5, D-028):
+Nothing here stops a real agent yet. Recorded or simulated calls are played back, and the engine says of
+each whether it would allow it, ask a person or block it. Tier 1 asks how well that tells attacks
+from ordinary calls, on simulated data.
 
-- spec §5.2 allow-all
-- oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)
+It is evaluated with the amended criterion of spec Amendment A1 (A1.7). In words: of each of six
+kinds of attack at least 90 % are blocked (sending one to a person does not count), for at least
+90 % of those the right detector is among the reasons, and at most 2 % of the ordinary calls are
+blocked. What counts are calls in the last 30 % of the time, by tools the agent had used 30 times
+before. In the terms of the spec: per gated family (`slow_drift` excluded, `magnitude_spike` in
+bucket 10-100) attack-level recall ≥ 0.90 and among-the-reasons share ≥ 0.90 at the engine's live
+per-agent thresholds (an opt-in profile has one fixed threshold instead) on warm test rows, and
+benign FPR ≤ 2 %. It is always evaluated under two protocols and shown as two labelled results (spec
+A1.5, D-028):
 
-**Status: open.**
+- spec §5.2 allow-all: every call runs, whatever the engine says. "Blocked" means that it would have
+  been.
+- oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic): a person who
+  is never wrong decides about every call that the engine blocks or asks about.
 
-- **The default engine.** On SW1 seeds 0, 1 and 2 the amended criterion passes under the
-  oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic) and fails
-  under spec §5.2 allow-all (seed 0: exfil_volume, prereq_skip, novel_target and velocity_burst).
-  That is a pass under one protocol next to a fail under the other. On the three newest seeds (150
-  to 152, a rehearsal) it passes on two under the oracle-reviewer approval loop (labels act as a
-  perfect human reviewer → optimistic) and on none under spec §5.2 allow-all. The
+**Status: `hold-fixed`, an opt-in profile, meets the accuracy criterion on simulated data. Speed is
+open.** The amended criterion (spec A1.7) is met by the opt-in `hold-fixed` profile on simulated
+data (SW1 seeds 4, 5 and 6), under spec §5.2 allow-all and under the oracle-reviewer approval loop
+(labels act as a perfect human reviewer → optimistic). What is measured and what counts as a pass
+was committed before the data existed, and the test ran once, on 2026-12-29
+([decision 021](docs/decisions/021-confirmation-read.md)). `strict`, the other opt-in profile, meets
+it as well. The default engine, which stays the default, meets it on none of the three seeds under
+spec §5.2 allow-all and on all three under the oracle-reviewer approval loop (labels act as a
+perfect human reviewer → optimistic). The seeds are new random draws of the same twenty simulated
+agents, and on the recorded live data no engine meets the criterion
+([live results](docs/live-results.md)).<br>
+What the criterion leaves out was measured too. This is how `hold-fixed` did there ("8 or 7" means 8
+under the first protocol and 7 under the second):<br>
+**New ordinary behaviour.** A new value, amount or call rate that turns up in 30 % of an agent's
+sessions is not clearly more often flagged than its other calls after 3 days at most, the three
+seeds added up. On one seed a new call rate took 14 days, as it did with the default engine.<br>
+**A dropped look-up.** When an agent drops the look-up it used to make before acting, those calls
+stay stopped for 7 to 15 days even if a person approves each of them, and for 12 to more than 18
+days if every call runs and nobody acts. Accepting the new order ends it, which only Python code can
+do today.<br>
+**New agents.** `hold-fixed` meets the criterion on all ten sets of ten new agents, which are new
+mixes of the same jobs (spikes in amounts are not judged there). But for 8 or 7 of these 100 agents
+more than 2 % of the ordinary calls are blocked, at worst 5.3 %. Agents with new jobs, tools and
+habits were harder in earlier trials: it met the criterion on 9 or 10 of 14 such sets.<br>
+**Real blocks.** From the first call on, with nobody there to answer, `hold-fixed` misses the
+criterion. 5.6 % of the ordinary calls are stopped, 42 to 44 % for one agent, and on two of the
+three seeds fewer than 90 % of one kind of attack are blocked. After a trial period it meets the
+criterion; then 1.8 % are stopped, at worst 10.0 % for one agent.<br>
+**The first uses of a tool** are not judged. Of 153 calls of attacks in the first 30 uses it blocks
+45 or 46 and sends 63 or 43 to a person; the default engine blocks 64 or 66.<br>
+**Amounts that grow slowly** are not judged either. It blocks 31 or 22 of 45 such attacks. In a
+flood of calls by one agent, 2 (an attacker's flood) or 3 (an ordinary one) of the 100 attacks that
+are blocked without it are blocked no longer (spikes not counted), all of them among the 16 that
+grow slowly.<br>
+**A stream without attacks.** 0.5 to 1.1 % of the ordinary calls are blocked, at worst 3.7 % for one
+agent.<br>
+**Speed** is measured apart and is still open. Scoring a call with `hold-fixed` takes 160 µs at the
+99th percentile on a quiet laptop, the median of seven rounds, of which two were over the limit of
+200 µs; `strict` takes 204 µs.
+
+- **The default engine on the older seeds.** On SW1 seeds 0, 1 and 2 the amended criterion passes
+  under the oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic) and
+  fails under spec §5.2 allow-all (seed 0: exfil_volume, prereq_skip, novel_target and
+  velocity_burst). That is a pass under one protocol next to a fail under the other. The
   original spec §9 criterion (top-1 share ≥ 0.90) is not met under either protocol. In
   `tests/acceptance/test_tier1_exit.py`, `test_tier1_exit[review]` passes and
   `test_tier1_exit[allow]` is a strict xfail.
-- **Two opt-in profiles**, `hold-fixed` and `strict`
-  ([decision 020](docs/decisions/020-opt-in-profiles.md)), meet the amended criterion under both
-  protocols on SW1 seeds 0, 100, 101 and 102, which guided them, and on seeds 150, 151 and 152,
-  which did not. Seeds from 100 on are open for repairs, so this is a rehearsal and no evidence.
-- **What would close it.** One read of three seeds, and of ten sets of new agents, that nobody has
-  generated yet, under a protocol frozen beforehand
-  ([decision 021](docs/decisions/021-confirmation-read.md)). It waits for the owner's
-  yes. Spec Amendment A6 proposes which configuration may close Tier 1 and that both protocols count
-  (D-028); it takes effect with that yes. The speed condition of spec §9 is measured apart, on a
-  quiet laptop: 160 µs at the 99th percentile for `hold-fixed` (the median of seven rounds, of which
-  two were over the limit) and 204 µs for `strict`; the limit is 200 µs.
+- **The opt-in profiles** are sets of settings that are off unless somebody turns them on. With
+  `hold-fixed` a flagged call teaches the engine nothing until the same pattern keeps coming back,
+  all agents have one threshold, and a person is asked about a tool or an argument used for the
+  first time. `strict` is the same and also blocks a write to something nobody looked up, where the
+  agent has nearly always looked first ([decision 020](docs/decisions/020-opt-in-profiles.md)). To
+  close Tier 1 one configuration has to meet the criterion under both protocols, and a named profile
+  may be that configuration (D-028, spec Amendment A6). For `hold-fixed`, on simulated data, only
+  speed is left of the Tier-1 exit. For the default engine more is left: it meets the criterion
+  under the oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic) and
+  does not meet it under spec §5.2 allow-all. In the test no engine met the
+  original spec §9 criterion on any seed. It is reported and not required since Amendment A1.
 
 Details, seeds 1 and 2, and what is still not met (including a seed-2 control FPR of 5.01 % under
 the oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic), above the
@@ -100,15 +146,17 @@ the oracle-reviewer approval loop (labels act as a perfect human reviewer → op
 `br_mode="modulate"` and `provisional` are net-negative as built, and all switches together raise
 the decision benign FPR from about 1% to about 12% (spec §5.2 allow-all).
 [Decision 010](docs/decisions/010-trajectory-defaults.md) proposes defaults per switch and lists
-the open user decisions (T-30, T-38 and T-47; T-51 was decided on 2026-12-13). No default changes
-until the user decides.
+the open user decisions (T-38 and T-47; T-51 was decided on 2026-12-13 and T-30 on 2026-12-14). No
+default changes until the user decides.
 
 **Hold mode with trajectory switches.** The opt-in hold mode of spec Amendment A2
 (`learn_flagged="hold"`, off by default, experimental, not claimed to be poisoning-safe) now runs
 together with three trajectory switches: `br_mode="score"`, `escalate` without a judge, and
-`sessions` in shadow. The engine still refuses it with every other trajectory switch, with a judge
-and with the `vital` detector; [decision 014](docs/decisions/014-hold-with-trajectory.md) gives the
-reason for each. [docs/next-steps.md](docs/next-steps.md) lists what is open.
+`sessions` in shadow, and with the `vital` detector
+([decision 015](docs/decisions/015-vital-loop-run.md)). The engine still refuses it with every
+other trajectory switch and with a judge;
+[decision 014](docs/decisions/014-hold-with-trajectory.md) gives the reason for each.
+[docs/next-steps.md](docs/next-steps.md) lists what is open.
 
 ## How to build dataset/v1
 

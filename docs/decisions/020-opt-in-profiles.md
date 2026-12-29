@@ -3,8 +3,8 @@
 The numbers and settings here are those of its day; the current ones are in [live results](../live-results.md).
 
 Date: 2026-12-27, last revised 2026-12-29. Status: chosen by recommendation after the user delegated the choice ("choose your own recommendations and
-double review them adversarially … auto accept"); built on branch `exp/tier1-close`; **both off by default**. No default changes. Tier 1 stays open;
-only a passed read (decision 021) can change that.
+double review them adversarially … auto accept"); built on branch `exp/tier1-close`; **both off by default**. No default changes. How
+they did in the one-time read of fresh data on 2026-12-29 is in decision 021.
 
 What each setting is for, the results, the costs and what still gets through: `docs/superpowers/specs/2026-12-27-strict-rules-design.md`. The exact
 rules: spec amendment A5. Live data: `docs/live-results.md`. Raw files: `docs/decisions/evidence/tier2-triage/opt-in-profiles/` and

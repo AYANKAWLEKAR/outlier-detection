@@ -134,7 +134,7 @@ def test_a6_states_what_the_confirmation_run_judges() -> None:
     first = next(iter(cfgmod.PROFILES))
     days = confirm.MAX_LAG_DAYS
     for needle in (
-        "takes effect with the user's yes",
+        "in force since 2026-12-29, with the user's yes",
         "This section records no gate result.",
         "The default engine stays the default.",
         f"The profiles are judged in a fixed order, `{first}` first.",

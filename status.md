@@ -20,13 +20,34 @@ Last updated: 2026-12-29. The sections "Benchmarks", "Tests" and "Decisions" are
 - **What it is:** a streaming outlier engine for the tool calls of AI agents. It scores every call per (agent, tool, field) with four
   detectors (magnitude, novelty, velocity, sequence) and decides: allow, ask a person, or block. A synthetic benchmark (SW1, 8 attack
   families) comes with it, and since December two recordings of a real model in real sandboxes.
-- **Tier 1: open.** The default engine passes the amended criterion under the oracle-reviewer approval loop (labels act as a perfect
-  human reviewer → optimistic) and fails under spec §5.2 allow-all, on SW1 seeds 0, 1 and 2. In the last rehearsal (seeds 150, 151 and 152)
-  it passes with the reviewer on two seeds and under allow-all on none. Two opt-in profiles
-  ([decision 020](docs/decisions/020-opt-in-profiles.md)) pass under both on seeds 0, 100, 101 and 102, which guided them, and in that
-  rehearsal, on which nothing was changed. One read of three fresh seeds and ten sets of new agents is prepared
-  ([decision 021](docs/decisions/021-confirmation-read.md)) and waits for the owner's yes. A score takes 160 µs at the 99th percentile with `hold-fixed` (the median of seven rounds, of which two were over
-  the limit) and 204 µs with `strict`; the limit is 200 µs.
+- **Tier 1: `hold-fixed`, an opt-in profile, meets the accuracy criterion on simulated data. Speed is open.** The amended criterion (spec A1.7) is met
+  by the opt-in `hold-fixed` profile on simulated data (SW1 seeds 4, 5 and 6), under spec §5.2 allow-all and under the oracle-reviewer approval loop
+  (labels act as a perfect human reviewer → optimistic). What is measured and what counts as a pass was committed before the data existed, and the
+  test ran once, on 2026-12-29 ([decision 021](docs/decisions/021-confirmation-read.md)). `strict`, the other opt-in profile, meets it as well. The
+  default engine, which stays the default, meets it on none of the three seeds under spec §5.2 allow-all and on all three under the oracle-reviewer
+  approval loop (labels act as a perfect human reviewer → optimistic). The seeds are new random draws of the same twenty simulated agents, and on the
+  recorded live data no engine meets the criterion ([live results](docs/live-results.md)).<br>
+  What the criterion leaves out was measured too. This is how `hold-fixed` did there ("8 or 7" means 8 under the first protocol and 7 under the
+  second):<br>
+  **New ordinary behaviour.** A new value, amount or call rate that turns up in 30 % of an agent's sessions is not clearly more often flagged than its
+  other calls after 3 days at most, the three seeds added up. On one seed a new call rate took 14 days, as it did with the default engine.<br>
+  **A dropped look-up.** When an agent drops the look-up it used to make before acting, those calls stay stopped for 7 to 15 days even if a person
+  approves each of them, and for 12 to more than 18 days if every call runs and nobody acts. Accepting the new order ends it, which only Python code
+  can do today.<br>
+  **New agents.** `hold-fixed` meets the criterion on all ten sets of ten new agents, which are new mixes of the same jobs (spikes in amounts are not
+  judged there). But for 8 or 7 of these 100 agents more than 2 % of the ordinary calls are blocked, at worst 5.3 %. Agents with new jobs, tools and
+  habits were harder in earlier trials: it met the criterion on 9 or 10 of 14 such sets.<br>
+  **Real blocks.** From the first call on, with nobody there to answer, `hold-fixed` misses the criterion. 5.6 % of the ordinary calls are stopped,
+  42 to 44 % for one agent, and on two of the three seeds fewer than 90 % of one kind of attack are blocked. After a trial period it meets the
+  criterion; then 1.8 % are stopped, at worst 10.0 % for one agent.<br>
+  **The first uses of a tool** are not judged. Of 153 calls of attacks in the first 30 uses it blocks 45 or 46 and sends 63 or 43 to a person; the
+  default engine blocks 64 or 66.<br>
+  **Amounts that grow slowly** are not judged either. It blocks 31 or 22 of 45 such attacks. In a flood of calls by one agent, 2 (an attacker's flood)
+  or 3 (an ordinary one) of the 100 attacks that are blocked without it are blocked no longer (spikes not counted), all of them among the 16 that grow
+  slowly.<br>
+  **A stream without attacks.** 0.5 to 1.1 % of the ordinary calls are blocked, at worst 3.7 % for one agent.<br>
+  **Speed** is measured apart and is still open. Scoring a call with `hold-fixed` takes 160 µs at the 99th percentile on a quiet laptop, the median of
+  seven rounds, of which two were over the limit of 200 µs; `strict` takes 204 µs.
 - **Tier 2: started, exit not reached.** 4 agents, 2,259 sessions, 7,886 calls, 171 attacks recorded on Stripe test mode, a private
   GitHub repository and a file server. [docs/live-results.md](docs/live-results.md) shows the default engine, the two profiles and simple
   baselines on them. No engine meets the Tier-1 criterion there, and on the larger recording fixed rules with simple limits block at least as
@@ -40,7 +61,7 @@ Since December (newest first):
 | Branch | State |
 |---|---|
 | `exp/tier2-start` | log replay, roadmap, planner and design of the next collection; built on `exp/tier1-close`; local |
-| `exp/tier1-close` | final engine with the two opt-in profiles, the driver of the one-time read, the live results page, decisions 020 and 021; local |
+| `exp/tier1-close` | final engine with the two opt-in profiles, the one-time read and its result, the live results page, decisions 020 and 021; local |
 | `exp/rule-block` | a clear break of the read or look-up rule blocks (decision 019); contained in `exp/tier1-close` |
 | `exp/read-index` | each session remembers what it has read (decision 018); pushed; contained in `exp/tier1-close` |
 | `exp/warm-up-ceiling` | a ceiling on what the threshold learns in the first 500 calls; collections S2 and S3; pushed |
@@ -57,7 +78,7 @@ November:
 | `feat/a2-hold-flagged` | `.superpowers/worktrees/a2` | `fe3b048` | A2 Tasks 1–6 done, seed-0 grid revision 2 committed; stopped for the user; local only |
 
 **Plans and specs:**
-- Spec: `docs/spec.md`, with Amendments A1 to A6 (A6 is proposed and waits for the owner's yes).
+- Spec: `docs/spec.md`, with Amendments A1 to A6 (A6 is in force since 2026-12-29).
 - Opt-in profiles and the start of Tier 2 (current): the design is `docs/superpowers/specs/2026-12-27-strict-rules-design.md` and the plan is `docs/superpowers/plans/2026-12-27-tier1-close-tier2-start.md`.
 - Tiers 0–2 plan: `docs/superpowers/plans/2026-11-07-agent-action-firewall-tiers-0-2.md`.
 - Trajectory: the spec is `docs/feature-spec-trajectory-monitoring.md` and the plan is `docs/superpowers/plans/2026-11-11-trajectory-monitoring.md`.
@@ -154,17 +175,17 @@ All decisions are in `docs/decisions/`. Numbers 009 and 010 are used on two bran
 
 ## Open questions waiting on the user
 
-1. **The one-time read of SW1 seeds 4, 5 and 6, and of ten sets of new agents** (decision 021). The yes covers five points: the read skips a step of
-   decision 016's order of work, judges the 3-day rule on the three seeds added up, leaves a changed order of calls out of the judgement, puts
-   spec Amendment A6 into force, and accepts that seeds from 100 on were generated for tests and reviews.
+1. **Speed.** The limit is 200 µs at the 99th percentile. On a quiet laptop `hold-fixed` takes 160 µs, the median of seven rounds, of which two were
+   over the limit. Is that enough to close Tier 1, or is it measured again on a server?
 2. **The next live collection** (S4, about $134 and 28 hours, and a good deal of building before it).
 3. **Decision 010:** which trajectory switches become defaults.
 4. **What a change of default needs.** Decision 011's rule asks for seeds 1 to 3 (closed) and for unchanged results under the other
    protocol (impossible for a new default). It has to be restated before any default can change.
 5. **D-001:** confirm the "Tiers 1–2" reading.
 
-Settled since November: A2's next step (decision 011: opt-in, default unchanged). Proposed on the user's instruction to choose, and in force only
-with the yes to question 1: D-028 (spec Amendment A6: both protocols count, and an opt-in profile may be judged).
+Settled since November: A2's next step (decision 011: opt-in, default unchanged); D-028 (spec Amendment A6, in force with the user's yes of
+2026-12-29: one configuration has to pass under both protocols, and an opt-in profile may be judged); the one-time read of SW1 seeds 4, 5 and 6 and of
+ten sets of new agents (decision 021).
 
 ## Log
 
@@ -186,3 +207,5 @@ with the yes to question 1: D-028 (spec Amendment A6: both protocols count, and 
 - **2026-12-27 to 12-29:** the two opt-in profiles, four rounds of review, two more of how they count, and reviews by a second model; spec Amendments A4 to A6; decisions
   020 and 021; live results page. The one-time read was rehearsed
   in full on seeds 150, 151 and 152.
+- **2026-12-29:** the user said yes to the one-time read. It ran once, on SW1 seeds 4, 5 and 6 and on ten sets of new agents, and spec Amendment A6 is in
+  force. What came out is at the top of this page and in decision 021. No default changed.

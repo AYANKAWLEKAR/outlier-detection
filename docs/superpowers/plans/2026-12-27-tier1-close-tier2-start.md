@@ -56,10 +56,10 @@ which every call ran:
 
 So a profile watches first, and blocks later.
 
-- On the seven SW1 seeds tried so far both profiles, as they are now, pass the Tier-1 criterion under both protocols; of 14 sets of unknown simulated
+- On the ten SW1 seeds tried so far both profiles, as they are now, pass the Tier-1 criterion under both protocols; of 14 sets of unknown simulated
   agents they pass 9 and 10. On live data nothing passes it, whichever engine.
-- How the profiles do on a seed they were not built on: the only sign is a rehearsal. On seeds 150 to 152, which nobody had generated before, both
-  pass under both protocols. That is no evidence; the read of seeds 4 to 6 is still open. More than 150 settings have been compared on seed 0.
+- Nobody had seen three of the ten, seeds 4 to 6, before they were read once on 29 December (decision 021). Of the others, four guided the engine,
+  seed 0 above all, on which more than 150 settings were compared; and seeds 150 to 152 were the rehearsal.
 
 ## Recommendations
 
@@ -67,7 +67,7 @@ So a profile watches first, and blocks later.
 |---|---|---|---|
 | R1 | **Two opt-in profiles, judged in a fixed order:** `hold-fixed` first; `strict` (the same plus read index, rule block, strict rules) second | the one with fewer parts must stand alone | `strict` blocks 21 more S3 attacks, and none more if the attacker looks first (R6) |
 | R2 | **One fixed threshold, 0.95, for every agent** (`cal_fixed`), instead of freeing each agent's own | nothing an agent does can move it; 16 of 20 freed thresholds ended there anyway; and it is no lucky number: from .90 to .97 seed 0 always passes. On S3 a lower line blocks more (`hold-fixed`, allow-all: 74 of 90 at .90, 65 at .95, 61 at .97) | attacks scoring .85 to .95 go to a person; new ordinary behaviour can still stay stopped |
-| R3 | **Tier 1 closes only if `hold-fixed` meets A1.7 under both protocols on every fresh seed** (D-028, as spec Amendment A6 proposes). `strict` counts only if `hold-fixed` met it and kept the limit for new ordinary behaviour | the strictest reading, and no choice left after the read | by luck alone an engine that blocks 98 % in every family fails three seeds under one protocol 22 % of the time, one that blocks 99 % fails 6 %; 39 and 26 % if the right detector is named in 98 % of the cases |
+| R3 | **Tier 1 closes only if `hold-fixed` meets A1.7 under both protocols on every fresh seed** (D-028; spec Amendment A6, in force since 29 December). `strict` counts only if `hold-fixed` met it and kept the limit for new ordinary behaviour | the strictest reading, and no choice left after the read | by luck alone an engine that blocks 98 % in every family fails three seeds under one protocol 22 % of the time, one that blocks 99 % fails 6 %; 39 and 26 % if the right detector is named in 98 % of the cases |
 | R4 | **The default engine stays**, recorded as failing allow-all | the default-change rule in decision 011 needs seeds 1 to 3, which may not be read; the user must restate it | "met" is true of a profile only and must always be said that way |
 | R5 | **Seeds 4, 5, 6, read once** after a full rehearsal on seed 0 and a freeze, two flags, **and the user's yes** | the only simulated data nobody has seen | it skips step 2 of decision 016 (a combined benchmark that is not built); they are new draws of the same 20 simulated agents, so ten draws of new agents are read beside them |
 | R6 | **The ugly numbers stand beside the gate:** the user's 3-day adaptation rule, real blocking with and without a shadow period, attackers who look first, approvals, no-attack stream, floods | the gate hides every one of them | longer report |
@@ -84,7 +84,7 @@ So a profile watches first, and blocks later.
         └─ exp/tier2-start      T6 planner, packager   T8 S4 design   T9 replay   T10 roadmap, licence
 ```
 
-T4 waits for the user. Everything else on this page does not.
+T4 waited for the user's yes, which came on 29 December. Nothing else on this page had to.
 
 **Merging.** This line of branches is more than 50 commits ahead of `main` (last merge 14 December). When the user says push: one pull request per
 branch, each against the one before it, merged from the bottom up.
@@ -203,8 +203,9 @@ The rows are in the protocol file. View "live" is what a proxy sees: declared re
 
 ### T4: read seeds 4, 5, 6 once (after the user's yes, on mains power)
 
-- [ ] Run the driver. No code, configuration or protocol change afterwards.
-- [ ] Commit `read-started.json` at once, while the driver is at work: until then no other checkout knows of the start. Commit it once more with the
+- [x] Run the driver. No code, configuration or protocol change afterwards. *One start, 35 minutes, no failed piece of work; the first row of the table
+  below is what happened.*
+- [x] Commit `read-started.json` at once, while the driver is at work: until then no other checkout knows of the start. Commit it once more with the
   result. Nobody opens the data folder before the end.
 
 | result | what it means | what happens |
@@ -216,13 +217,13 @@ The rows are in the protocol file. View "live" is what a proxy sees: declared re
 
 ### T5: verdict and documents
 
-- [ ] Pass: "The amended criterion (spec A1.7) is met by the opt-in `hold-fixed` profile on simulated data (SW1 seeds 4, 5 and 6)", with both protocol
+- [x] Pass: "The amended criterion (spec A1.7) is met by the opt-in `hold-fixed` profile on simulated data (SW1 seeds 4, 5 and 6)", with both protocol
   labels, and in the same paragraph: these are new random draws of the same 20 simulated agents; what the default engine does under both protocols; on
   recorded live data no engine meets it; what new behaviour, a dropped look-up, the new agents and the worst of them, real blocks, floods and the
   stream without attacks did; p99 if it is still open.
-- [ ] Correct the sentences that call D-028 open or say no engine passes: `docs/spec.md`, `status.md` (with a dated log entry), `README.md`,
+- [x] Correct the sentences that call D-028 open or say no engine passes: `docs/spec.md`, `status.md` (with a dated log entry), `README.md`,
   `docs/writeup.md`, decisions 000, 008, 009, 018, 019. `docs/leaderboard.md` through its generator, which also proves the default unchanged.
-  `tests/bench/test_docs_numbers.py` also reads the new result file.
+  `tests/bench/test_read_021.py` compares README, `status.md` and decision 021 with the result file.
 
 ## Phase C: Tier 2 start (`exp/tier2-start`)
 
@@ -450,7 +451,7 @@ recommended option:
 | a screen or command that calls `accept_order` | without it a changed workflow stays blocked | touches the control that guards approvals | `Engine.accept_order`, `sandbox/proxy_py/proxy.py` | the first live agent |
 | response size as a feature | 0 of 1,229 file and issue reads carry an item count, so a bulk read is invisible | new engine mechanism, own seeds | `response_meta` holds the bytes already | the user's approval, before S4 |
 | settle p99 (done 29 December: `strict` is 4 µs over the limit) | the machine was never idle | an idle hour | `tests/perf/test_latency.py` | - |
-| newsletter-a under real blocking (43 % blocked) | one agent the profiles still fail | unknown | the rows `unattended` of the rehearsal | the verdict |
+| newsletter-a under real blocking (43 % blocked; 42 to 44 % in the read) | one agent the profiles still fail | unknown | the rows on real blocks in `results.md` | the user's approval of an engine change |
 
 ### Implementation tasks
 
@@ -488,6 +489,6 @@ Synthesized from this review's findings. All five were done by 29 December.
 | Design Review | `/plan-design-review` | UI/UX gaps | 0 | — | — |
 | DX Review | `/plan-devex-review` | Developer experience gaps | 0 | — | — |
 
-- **VERDICT:** ENG CLEARED — ready to implement. The steps that the plan marks as needing the user's yes still wait for it.
+- **VERDICT:** ENG CLEARED — ready to implement. The one step that needed the user's yes (T4) got it on 29 December.
 
 NO UNRESOLVED DECISIONS
