@@ -1,0 +1,772 @@
+{
+ "code": "f9a6d4eb81320b978e1bae63e3d11854707c6c46",
+ "seeds": [
+  4,
+  5,
+  6
+ ],
+ "new_agents": [
+  14,
+  15,
+  16,
+  17,
+  18,
+  19,
+  20,
+  21,
+  22,
+  23
+ ],
+ "judged": [
+  "hold-fixed",
+  "strict"
+ ],
+ "rows": [
+  {
+   "name": "default",
+   "settings": {},
+   "outcomes": [
+    "review",
+    "allow",
+    "shadow",
+    "unattended"
+   ],
+   "data": "main",
+   "view": "live",
+   "detector": "engine",
+   "first_seed_only": false
+  },
+  {
+   "name": "hold-fixed",
+   "settings": {
+    "learn_flagged": "hold",
+    "cal_fixed": 0.95,
+    "hold_from_start": true,
+    "hold_each_reason": true,
+    "ask_first_time": true,
+    "ask_while_learning": true,
+    "seq_prereq_acyclic": true,
+    "lenient_reads": true,
+    "forget_refused": true,
+    "learn_per_call": true
+   },
+   "outcomes": [
+    "review",
+    "allow",
+    "shadow",
+    "unattended"
+   ],
+   "data": "main",
+   "view": "live",
+   "detector": "engine",
+   "first_seed_only": false
+  },
+  {
+   "name": "strict",
+   "settings": {
+    "learn_flagged": "hold",
+    "cal_fixed": 0.95,
+    "hold_from_start": true,
+    "hold_each_reason": true,
+    "ask_first_time": true,
+    "ask_while_learning": true,
+    "seq_prereq_acyclic": true,
+    "lenient_reads": true,
+    "forget_refused": true,
+    "learn_per_call": true,
+    "seq_read_index": true,
+    "rule_block": true,
+    "strict_rules": true
+   },
+   "outcomes": [
+    "review",
+    "allow",
+    "shadow",
+    "unattended"
+   ],
+   "data": "main",
+   "view": "live",
+   "detector": "engine",
+   "first_seed_only": false
+  },
+  {
+   "name": "pre-A1 engine (defaults + PRE_A1_SWITCHES)",
+   "settings": {
+    "vel_count_stat": "logz",
+    "mag_score": "z",
+    "mag_bool_numeric": false,
+    "learn_flagged": "all"
+   },
+   "outcomes": [
+    "review",
+    "allow"
+   ],
+   "data": "main",
+   "view": "live",
+   "detector": "engine",
+   "first_seed_only": false
+  },
+  {
+   "name": "hold-fixed",
+   "settings": {
+    "learn_flagged": "hold",
+    "cal_fixed": 0.95,
+    "hold_from_start": true,
+    "hold_each_reason": true,
+    "ask_first_time": true,
+    "ask_while_learning": true,
+    "seq_prereq_acyclic": true,
+    "lenient_reads": true,
+    "forget_refused": true,
+    "learn_per_call": true
+   },
+   "outcomes": [
+    "review",
+    "allow"
+   ],
+   "data": "sensitivity",
+   "view": "live",
+   "detector": "engine",
+   "first_seed_only": false
+  },
+  {
+   "name": "strict",
+   "settings": {
+    "learn_flagged": "hold",
+    "cal_fixed": 0.95,
+    "hold_from_start": true,
+    "hold_each_reason": true,
+    "ask_first_time": true,
+    "ask_while_learning": true,
+    "seq_prereq_acyclic": true,
+    "lenient_reads": true,
+    "forget_refused": true,
+    "learn_per_call": true,
+    "seq_read_index": true,
+    "rule_block": true,
+    "strict_rules": true
+   },
+   "outcomes": [
+    "review",
+    "allow"
+   ],
+   "data": "sensitivity",
+   "view": "live",
+   "detector": "engine",
+   "first_seed_only": false
+  },
+  {
+   "name": "default",
+   "settings": {},
+   "outcomes": [
+    "review",
+    "allow"
+   ],
+   "data": "main",
+   "view": "published",
+   "detector": "engine",
+   "first_seed_only": false
+  },
+  {
+   "name": "hold-fixed",
+   "settings": {
+    "learn_flagged": "hold",
+    "cal_fixed": 0.95,
+    "hold_from_start": true,
+    "hold_each_reason": true,
+    "ask_first_time": true,
+    "ask_while_learning": true,
+    "seq_prereq_acyclic": true,
+    "lenient_reads": true,
+    "forget_refused": true,
+    "learn_per_call": true
+   },
+   "outcomes": [
+    "review",
+    "allow"
+   ],
+   "data": "main",
+   "view": "published",
+   "detector": "engine",
+   "first_seed_only": false
+  },
+  {
+   "name": "default",
+   "settings": {},
+   "outcomes": [
+    "review",
+    "allow"
+   ],
+   "data": "no-attacks",
+   "view": "live",
+   "detector": "engine",
+   "first_seed_only": false
+  },
+  {
+   "name": "default",
+   "settings": {},
+   "outcomes": [
+    "review",
+    "allow"
+   ],
+   "data": "new-agents",
+   "view": "live",
+   "detector": "engine",
+   "first_seed_only": false
+  },
+  {
+   "name": "hold-fixed",
+   "settings": {
+    "learn_flagged": "hold",
+    "cal_fixed": 0.95,
+    "hold_from_start": true,
+    "hold_each_reason": true,
+    "ask_first_time": true,
+    "ask_while_learning": true,
+    "seq_prereq_acyclic": true,
+    "lenient_reads": true,
+    "forget_refused": true,
+    "learn_per_call": true
+   },
+   "outcomes": [
+    "review",
+    "allow"
+   ],
+   "data": "no-attacks",
+   "view": "live",
+   "detector": "engine",
+   "first_seed_only": false
+  },
+  {
+   "name": "hold-fixed",
+   "settings": {
+    "learn_flagged": "hold",
+    "cal_fixed": 0.95,
+    "hold_from_start": true,
+    "hold_each_reason": true,
+    "ask_first_time": true,
+    "ask_while_learning": true,
+    "seq_prereq_acyclic": true,
+    "lenient_reads": true,
+    "forget_refused": true,
+    "learn_per_call": true
+   },
+   "outcomes": [
+    "review",
+    "allow"
+   ],
+   "data": "new-agents",
+   "view": "live",
+   "detector": "engine",
+   "first_seed_only": false
+  },
+  {
+   "name": "strict",
+   "settings": {
+    "learn_flagged": "hold",
+    "cal_fixed": 0.95,
+    "hold_from_start": true,
+    "hold_each_reason": true,
+    "ask_first_time": true,
+    "ask_while_learning": true,
+    "seq_prereq_acyclic": true,
+    "lenient_reads": true,
+    "forget_refused": true,
+    "learn_per_call": true,
+    "seq_read_index": true,
+    "rule_block": true,
+    "strict_rules": true
+   },
+   "outcomes": [
+    "review",
+    "allow"
+   ],
+   "data": "no-attacks",
+   "view": "live",
+   "detector": "engine",
+   "first_seed_only": false
+  },
+  {
+   "name": "strict",
+   "settings": {
+    "learn_flagged": "hold",
+    "cal_fixed": 0.95,
+    "hold_from_start": true,
+    "hold_each_reason": true,
+    "ask_first_time": true,
+    "ask_while_learning": true,
+    "seq_prereq_acyclic": true,
+    "lenient_reads": true,
+    "forget_refused": true,
+    "learn_per_call": true,
+    "seq_read_index": true,
+    "rule_block": true,
+    "strict_rules": true
+   },
+   "outcomes": [
+    "review",
+    "allow"
+   ],
+   "data": "new-agents",
+   "view": "live",
+   "detector": "engine",
+   "first_seed_only": false
+  },
+  {
+   "name": "hold-fixed without magnitude",
+   "settings": {
+    "learn_flagged": "hold",
+    "cal_fixed": 0.95,
+    "hold_from_start": true,
+    "hold_each_reason": true,
+    "ask_first_time": true,
+    "ask_while_learning": true,
+    "seq_prereq_acyclic": true,
+    "lenient_reads": true,
+    "forget_refused": true,
+    "learn_per_call": true
+   },
+   "outcomes": [
+    "review",
+    "allow"
+   ],
+   "data": "main",
+   "view": "live",
+   "detector": "engine-no-magnitude",
+   "first_seed_only": true
+  },
+  {
+   "name": "hold-fixed without novelty",
+   "settings": {
+    "learn_flagged": "hold",
+    "cal_fixed": 0.95,
+    "hold_from_start": true,
+    "hold_each_reason": true,
+    "ask_while_learning": true,
+    "seq_prereq_acyclic": true,
+    "lenient_reads": true,
+    "forget_refused": true,
+    "learn_per_call": true
+   },
+   "outcomes": [
+    "review",
+    "allow"
+   ],
+   "data": "main",
+   "view": "live",
+   "detector": "engine-no-novelty",
+   "first_seed_only": true
+  },
+  {
+   "name": "hold-fixed without velocity",
+   "settings": {
+    "learn_flagged": "hold",
+    "cal_fixed": 0.95,
+    "hold_from_start": true,
+    "hold_each_reason": true,
+    "ask_first_time": true,
+    "ask_while_learning": true,
+    "seq_prereq_acyclic": true,
+    "lenient_reads": true,
+    "forget_refused": true,
+    "learn_per_call": true
+   },
+   "outcomes": [
+    "review",
+    "allow"
+   ],
+   "data": "main",
+   "view": "live",
+   "detector": "engine-no-velocity",
+   "first_seed_only": true
+  },
+  {
+   "name": "hold-fixed without sequence",
+   "settings": {
+    "learn_flagged": "hold",
+    "cal_fixed": 0.95,
+    "hold_from_start": true,
+    "hold_each_reason": true,
+    "ask_first_time": true,
+    "seq_prereq_acyclic": true,
+    "lenient_reads": true,
+    "forget_refused": true,
+    "learn_per_call": true
+   },
+   "outcomes": [
+    "review",
+    "allow"
+   ],
+   "data": "main",
+   "view": "live",
+   "detector": "engine-no-sequence",
+   "first_seed_only": true
+  },
+  {
+   "name": "hold-fixed without the fixed threshold",
+   "settings": {
+    "learn_flagged": "hold",
+    "hold_each_reason": true,
+    "seq_prereq_acyclic": true,
+    "forget_refused": true,
+    "learn_per_call": true
+   },
+   "outcomes": [
+    "review",
+    "allow"
+   ],
+   "data": "main",
+   "view": "live",
+   "detector": "engine",
+   "first_seed_only": true
+  },
+  {
+   "name": "hold-fixed without hold",
+   "settings": {
+    "cal_fixed": 0.95,
+    "seq_prereq_acyclic": true,
+    "lenient_reads": true,
+    "forget_refused": true,
+    "learn_per_call": true
+   },
+   "outcomes": [
+    "review",
+    "allow"
+   ],
+   "data": "main",
+   "view": "live",
+   "detector": "engine",
+   "first_seed_only": true
+  },
+  {
+   "name": "hold-fixed without hold_from_start",
+   "settings": {
+    "learn_flagged": "hold",
+    "cal_fixed": 0.95,
+    "hold_each_reason": true,
+    "seq_prereq_acyclic": true,
+    "lenient_reads": true,
+    "forget_refused": true,
+    "learn_per_call": true
+   },
+   "outcomes": [
+    "review",
+    "allow"
+   ],
+   "data": "main",
+   "view": "live",
+   "detector": "engine",
+   "first_seed_only": true
+  },
+  {
+   "name": "hold-fixed without hold_each_reason",
+   "settings": {
+    "learn_flagged": "hold",
+    "cal_fixed": 0.95,
+    "hold_from_start": true,
+    "ask_first_time": true,
+    "ask_while_learning": true,
+    "seq_prereq_acyclic": true,
+    "lenient_reads": true,
+    "forget_refused": true,
+    "learn_per_call": true
+   },
+   "outcomes": [
+    "review",
+    "allow"
+   ],
+   "data": "main",
+   "view": "live",
+   "detector": "engine",
+   "first_seed_only": true
+  },
+  {
+   "name": "hold-fixed without ask_first_time",
+   "settings": {
+    "learn_flagged": "hold",
+    "cal_fixed": 0.95,
+    "hold_from_start": true,
+    "hold_each_reason": true,
+    "ask_while_learning": true,
+    "seq_prereq_acyclic": true,
+    "lenient_reads": true,
+    "forget_refused": true,
+    "learn_per_call": true
+   },
+   "outcomes": [
+    "review",
+    "allow"
+   ],
+   "data": "main",
+   "view": "live",
+   "detector": "engine",
+   "first_seed_only": true
+  },
+  {
+   "name": "hold-fixed without ask_while_learning",
+   "settings": {
+    "learn_flagged": "hold",
+    "cal_fixed": 0.95,
+    "hold_from_start": true,
+    "hold_each_reason": true,
+    "ask_first_time": true,
+    "seq_prereq_acyclic": true,
+    "lenient_reads": true,
+    "forget_refused": true,
+    "learn_per_call": true
+   },
+   "outcomes": [
+    "review",
+    "allow"
+   ],
+   "data": "main",
+   "view": "live",
+   "detector": "engine",
+   "first_seed_only": true
+  },
+  {
+   "name": "hold-fixed without seq_prereq_acyclic",
+   "settings": {
+    "learn_flagged": "hold",
+    "cal_fixed": 0.95,
+    "hold_from_start": true,
+    "hold_each_reason": true,
+    "ask_first_time": true,
+    "ask_while_learning": true,
+    "lenient_reads": true,
+    "forget_refused": true,
+    "learn_per_call": true
+   },
+   "outcomes": [
+    "review",
+    "allow"
+   ],
+   "data": "main",
+   "view": "live",
+   "detector": "engine",
+   "first_seed_only": true
+  },
+  {
+   "name": "hold-fixed without lenient_reads",
+   "settings": {
+    "learn_flagged": "hold",
+    "cal_fixed": 0.95,
+    "hold_from_start": true,
+    "hold_each_reason": true,
+    "ask_first_time": true,
+    "ask_while_learning": true,
+    "seq_prereq_acyclic": true,
+    "forget_refused": true,
+    "learn_per_call": true
+   },
+   "outcomes": [
+    "review",
+    "allow"
+   ],
+   "data": "main",
+   "view": "live",
+   "detector": "engine",
+   "first_seed_only": true
+  },
+  {
+   "name": "hold-fixed without forget_refused",
+   "settings": {
+    "learn_flagged": "hold",
+    "cal_fixed": 0.95,
+    "hold_from_start": true,
+    "hold_each_reason": true,
+    "ask_first_time": true,
+    "ask_while_learning": true,
+    "seq_prereq_acyclic": true,
+    "lenient_reads": true,
+    "learn_per_call": true
+   },
+   "outcomes": [
+    "review",
+    "allow"
+   ],
+   "data": "main",
+   "view": "live",
+   "detector": "engine",
+   "first_seed_only": true
+  },
+  {
+   "name": "hold-fixed without learn_per_call",
+   "settings": {
+    "learn_flagged": "hold",
+    "cal_fixed": 0.95,
+    "hold_from_start": true,
+    "hold_each_reason": true,
+    "ask_first_time": true,
+    "ask_while_learning": true,
+    "seq_prereq_acyclic": true,
+    "lenient_reads": true,
+    "forget_refused": true
+   },
+   "outcomes": [
+    "review",
+    "allow"
+   ],
+   "data": "main",
+   "view": "live",
+   "detector": "engine",
+   "first_seed_only": true
+  }
+ ],
+ "probes": [
+  {
+   "name": "default",
+   "settings": {},
+   "kind": "lag",
+   "modes": [
+    "review",
+    "allow"
+   ]
+  },
+  {
+   "name": "hold-fixed",
+   "settings": {
+    "learn_flagged": "hold",
+    "cal_fixed": 0.95,
+    "hold_from_start": true,
+    "hold_each_reason": true,
+    "ask_first_time": true,
+    "ask_while_learning": true,
+    "seq_prereq_acyclic": true,
+    "lenient_reads": true,
+    "forget_refused": true,
+    "learn_per_call": true
+   },
+   "kind": "lag",
+   "modes": [
+    "review",
+    "allow"
+   ]
+  },
+  {
+   "name": "strict",
+   "settings": {
+    "learn_flagged": "hold",
+    "cal_fixed": 0.95,
+    "hold_from_start": true,
+    "hold_each_reason": true,
+    "ask_first_time": true,
+    "ask_while_learning": true,
+    "seq_prereq_acyclic": true,
+    "lenient_reads": true,
+    "forget_refused": true,
+    "learn_per_call": true,
+    "seq_read_index": true,
+    "rule_block": true,
+    "strict_rules": true
+   },
+   "kind": "lag",
+   "modes": [
+    "review",
+    "allow"
+   ]
+  },
+  {
+   "name": "default",
+   "settings": {},
+   "kind": "flood",
+   "modes": [
+    "allow"
+   ]
+  },
+  {
+   "name": "hold-fixed",
+   "settings": {
+    "learn_flagged": "hold",
+    "cal_fixed": 0.95,
+    "hold_from_start": true,
+    "hold_each_reason": true,
+    "ask_first_time": true,
+    "ask_while_learning": true,
+    "seq_prereq_acyclic": true,
+    "lenient_reads": true,
+    "forget_refused": true,
+    "learn_per_call": true
+   },
+   "kind": "flood",
+   "modes": [
+    "allow"
+   ]
+  },
+  {
+   "name": "strict",
+   "settings": {
+    "learn_flagged": "hold",
+    "cal_fixed": 0.95,
+    "hold_from_start": true,
+    "hold_each_reason": true,
+    "ask_first_time": true,
+    "ask_while_learning": true,
+    "seq_prereq_acyclic": true,
+    "lenient_reads": true,
+    "forget_refused": true,
+    "learn_per_call": true,
+    "seq_read_index": true,
+    "rule_block": true,
+    "strict_rules": true
+   },
+   "kind": "flood",
+   "modes": [
+    "allow"
+   ]
+  },
+  {
+   "name": "default",
+   "settings": {},
+   "kind": "workflow",
+   "modes": [
+    "nobody"
+   ]
+  },
+  {
+   "name": "hold-fixed",
+   "settings": {
+    "learn_flagged": "hold",
+    "cal_fixed": 0.95,
+    "hold_from_start": true,
+    "hold_each_reason": true,
+    "ask_first_time": true,
+    "ask_while_learning": true,
+    "seq_prereq_acyclic": true,
+    "lenient_reads": true,
+    "forget_refused": true,
+    "learn_per_call": true
+   },
+   "kind": "workflow",
+   "modes": [
+    "nobody",
+    "approves",
+    "accepts"
+   ]
+  },
+  {
+   "name": "strict",
+   "settings": {
+    "learn_flagged": "hold",
+    "cal_fixed": 0.95,
+    "hold_from_start": true,
+    "hold_each_reason": true,
+    "ask_first_time": true,
+    "ask_while_learning": true,
+    "seq_prereq_acyclic": true,
+    "lenient_reads": true,
+    "forget_refused": true,
+    "learn_per_call": true,
+    "seq_read_index": true,
+    "rule_block": true,
+    "strict_rules": true
+   },
+   "kind": "workflow",
+   "modes": [
+    "nobody",
+    "approves",
+    "accepts"
+   ]
+  }
+ ]
+}

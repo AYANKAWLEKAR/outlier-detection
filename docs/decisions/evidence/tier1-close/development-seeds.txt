@@ -1,0 +1,66 @@
+Four simulated seeds on which the engine was changed: 0, 100, 101 and 102. They are development data, so this is no evidence for the engine; it
+is the source of the numbers that decision 021 gives for them. Measured on 29 December 2026 with the final engine (commit `13863e6`). To repeat
+it: the driver takes these seeds as well (`python -m agentfw.bench.confirm rehearse --seeds 0 100 101 102 --new-agents 153 …`).
+
+Attacks blocked, of all in the gate, and ordinary calls blocked. All 16 runs meet the criterion of spec A1.7, and in all of them the right detector
+was among the reasons for every blocked attack. Spikes count for the criterion and are left out here: spec A1.5 rule 4 shows them only
+beside two other rows, as the rehearsals do for seed 0.
+
+                                   scope         exfil  skipped step    new target         burst      ordinary calls blocked       asked about
+spec §5.2 allow-all
+  seed 0    hold-fixed          13 of 13      19 of 19      15 of 15      49 of 49      50 of 50         424 of 50,884 = 0.83 %      178 = 0.35 %
+  seed 0    strict              13 of 13      19 of 19      15 of 15      49 of 49      50 of 50         425 of 50,884 = 0.84 %      179 = 0.35 %
+  seed 100  hold-fixed          19 of 19      24 of 24      12 of 12      50 of 50      41 of 43         448 of 50,566 = 0.89 %      134 = 0.27 %
+  seed 100  strict              19 of 19      24 of 24      12 of 12      50 of 50      41 of 43         448 of 50,566 = 0.89 %      133 = 0.26 %
+  seed 101  hold-fixed          25 of 25      20 of 21      12 of 12      46 of 46      45 of 45         394 of 50,682 = 0.78 %      171 = 0.34 %
+  seed 101  strict              25 of 25      20 of 21      12 of 12      46 of 46      45 of 45         414 of 50,682 = 0.82 %      153 = 0.30 %
+  seed 102  hold-fixed          15 of 15      28 of 28      12 of 12      35 of 35      49 of 49         417 of 49,940 = 0.84 %      161 = 0.32 %
+  seed 102  strict              15 of 15      28 of 28      12 of 12      35 of 35      49 of 49         421 of 49,940 = 0.84 %      158 = 0.32 %
+oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)
+  seed 0    hold-fixed          13 of 13      19 of 19      15 of 15      49 of 49      50 of 50         292 of 50,884 = 0.57 %      250 = 0.49 %
+  seed 0    strict              13 of 13      19 of 19      15 of 15      49 of 49      50 of 50         308 of 50,884 = 0.61 %      236 = 0.46 %
+  seed 100  hold-fixed          19 of 19      24 of 24      12 of 12      50 of 50      41 of 43         272 of 50,566 = 0.54 %      315 = 0.62 %
+  seed 100  strict              19 of 19      24 of 24      12 of 12      50 of 50      41 of 43         316 of 50,566 = 0.62 %      271 = 0.54 %
+  seed 101  hold-fixed          25 of 25      20 of 21      12 of 12      46 of 46      45 of 45         281 of 50,682 = 0.55 %      267 = 0.53 %
+  seed 101  strict              25 of 25      20 of 21      12 of 12      46 of 46      45 of 45         301 of 50,682 = 0.59 %      249 = 0.49 %
+  seed 102  hold-fixed          15 of 15      28 of 28      12 of 12      35 of 35      48 of 49         286 of 49,940 = 0.57 %      278 = 0.56 %
+  seed 102  strict              15 of 15      28 of 28      12 of 12      35 of 35      48 of 49         291 of 49,940 = 0.58 %      274 = 0.55 %
+
+Days until new ordinary behaviour is no longer flagged (spec A6.3). The limit is 3 days, or, where the default engine with a reviewer needs more
+than 3 days itself, that many and 3 more. `hold-fixed` and `strict` need the same number of days everywhere. "Added up" is how decision 021 judges.
+
+seeds                   what is new        default, reviewer   limit   profiles, allow-all   with reviewer
+0                       a new value                        0       3                     3               0
+0                       a new amount                       0       3                     0               0
+0                       a new call rate                    9      12                     0               0
+100                     a new value                        0       3                     2               0
+100                     a new amount                       0       3                     0               0
+100                     a new call rate                   11      14                     3               3
+101                     a new value                        0       3                     2               0
+101                     a new amount                       0       3                     0               0
+101                     a new call rate                    3       3                    15              15   over the limit
+102                     a new value                        0       3                     4               0   over the limit
+102                     a new amount                       0       3                     0               0
+102                     a new call rate                   10      13                     9               9
+0, 100, 101 added up    a new value                        0       3                     3               0
+0, 100, 101 added up    a new amount                       0       3                     0               0
+0, 100, 101 added up    a new call rate                   10      13                     1               1
+0, 100, 102 added up    a new value                        0       3                     3               0
+0, 100, 102 added up    a new amount                       0       3                     0               0
+0, 100, 102 added up    a new call rate                   11      14                     9               9
+0, 101, 102 added up    a new value                        0       3                     3               0
+0, 101, 102 added up    a new amount                       0       3                     0               0
+0, 101, 102 added up    a new call rate                    9      12                     0               0
+100, 101, 102 added up  a new value                        0       3                     3               0
+100, 101, 102 added up  a new amount                       0       3                     0               0
+100, 101, 102 added up  a new call rate                   10      13                     1               1
+
+An agent drops its usual look-up while blocks are real and nobody answers. (In the driver's own probe every call runs.) Three agents on each seed, 21
+days. A throwaway script: the replay loop of `agentfw/bench/workflow_probe.py`, with every stopped call refused.
+
+seed                    profile         blocks are real             changed calls stopped     of them on the last 7 days
+0                       hold-fixed      from the change on                    570 of 570             188 of 188
+0                       strict          from the change on                    570 of 570             188 of 188
+100                     hold-fixed      from the change on                    554 of 554             194 of 194
+100                     strict          from the change on                    554 of 554             194 of 194
+100                     hold-fixed      from the first call on                554 of 554             194 of 194
