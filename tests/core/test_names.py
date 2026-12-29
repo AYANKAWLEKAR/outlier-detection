@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import random
+import string
+
 import pytest
 
 from agentfw.core.names import MAX_SHOWN, record_name, shown
@@ -25,6 +28,12 @@ PLAIN = (
     "line2_text",
     "range.start_timestamp",
     "stripe.create_customer",
+    "automaticPaymentMethodsEnabled",  # words in one piece
+    "HTTP2MaxConcurrentStreams",
+    "oauth2ClientIdForIOSApp",
+    "DefaultCurrencyIsoCode[].NumberOfEmployees",
+    "X-Amz-Server-Side-Encryption",
+    "internationalization",
 )
 
 
@@ -58,10 +67,43 @@ def test_a_name_that_reads_like_one_stays(name: str) -> None:
         ("", "*"),
         ("a.b c.d e.f", "a.*.f"),  # one mark for what lies side by side
         ("a.\ud800", "a.*"),  # half a character, as a broken client sends it
+        ("headers.AKIA" + "IOSFODNNQEXAMPLE", "headers.*"),  # a key, known by how it begins
+        ("headers.glpat-" + "abCdefGhijklmnop_qrs", "headers.*"),
+        ("sk_live_zebra4242424242", "*"),  # also one that is made of words
+        ("env.eyJ" + "hbGciOiJub25lIn.eyJ" + "zdWIiOiJib2IifQ", "env.*"),
+        ("tokens.qWxTyUiOpAsDfGhJkLzX", "tokens.*"),  # pieces too short for words
+        ("tokens.kqwzjxmvbt7rhgfdsplcn", "tokens.*"),  # a digit in the middle of a long one
+        ("tokens.KQWZJXMVBTRHGFDS", "tokens.*"),
     ],
 )
 def test_what_may_be_data_is_masked(name: str, text: str) -> None:
     assert shown(name) == text
+
+
+KEYS = {  # how it begins, what the rest is made of, how long that is
+    "AKIA": (string.ascii_uppercase + "234567", 16),
+    "glpat-": (string.ascii_letters + string.digits + "_-", 20),
+    "sk_live_": (string.ascii_letters + string.digits, 24),
+    "AIza": (string.ascii_letters + string.digits + "_-", 35),
+    "ghp_": (string.ascii_letters + string.digits, 36),
+}
+
+
+@pytest.mark.parametrize("start", KEYS)
+def test_a_key_used_as_a_name_is_never_shown(start: str) -> None:
+    letters, size = KEYS[start]
+    rng = random.Random(5)
+    for _ in range(500):
+        key = start + "".join(rng.choices(letters, k=size))
+        assert shown(f"headers.{key}.on") == "headers.*.on"
+
+
+def test_a_long_random_name_is_nearly_never_shown() -> None:
+    rng = random.Random(5)
+    letters = string.ascii_letters + string.digits
+    for size in (16, 20, 24, 32):
+        names = ["".join(rng.choices(letters, k=size)) for _ in range(500)]
+        assert sum(shown(name) != "*" for name in names) <= 25  # one in twenty
 
 
 def test_a_long_path_is_cut() -> None:
