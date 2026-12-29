@@ -1,9 +1,9 @@
 """The markdown of one confirmation run, made from its JSON alone (:mod:`agentfw.bench.confirm`).
 
 Both protocols stand together under their fixed labels everywhere (spec A1.5 rule 1), except where
-only one was asked for (a flood). The ``magnitude_spike`` cell is in the gate tables, beside its two
-companion rows (rule 4); the other tables count the attacks without spikes and give the spikes
-apart, or withhold them where no sensitivity dataset exists.
+only one was asked for (a flood, a dropped look-up). ``magnitude_spike`` has a number only where its
+two companion rows stand as well (rule 4): in the gate tables and in the table of every row. The
+others leave it out and say so.
 """
 
 from __future__ import annotations
@@ -20,13 +20,23 @@ from agentfw.bench.gate import (
     render_gate_matrix,
 )
 from agentfw.bench.intervals import exact_interval
-from agentfw.bench.lag_probe import WINDOW_DAYS
+from agentfw.bench.lag_probe import (
+    ALPHA_SETTLE,
+    FLAG_SHARE_MAX,
+    SESSION_SHARE,
+    WINDOW_DAYS,
+    pooled_lag,
+)
 from agentfw.bench.metrics import GATE_BENIGN_FPR, GATE_FAMILIES, GatePreview
 from agentfw.bench.replay import PROTOCOL_LABELS, OutcomeMode
 
-__all__ = ["render"]
+__all__ = ["NEW", "REFERENCE", "SPIKES", "in_days", "render"]
 
-_SPIKES = "magnitude_spike"
+#: The name a protocol gives the default engine.
+REFERENCE = "default"
+SPIKES = "magnitude_spike"
+#: The new ordinary behaviours of the lag probe, in the words of the report.
+NEW = {"novelty": "a new value", "magnitude": "a new amount", "velocity": "a new call rate"}
 _BOTH: tuple[OutcomeMode, OutcomeMode] = ("review", "allow")
 _OVER = f"agents over {100 * GATE_BENIGN_FPR:g} %"
 _OPERATORS = {
@@ -43,8 +53,20 @@ def _table(head: Sequence[str], rows: Iterable[Sequence[object]]) -> list[str]:
     return ["| " + " | ".join(str(c) for c in line) + " |" for line in lines] + [""]
 
 
+def in_days(lag: int | None) -> str:
+    """The probes look at ``WINDOW_DAYS`` days: that many means not within them."""
+    if lag is None:
+        return "not measured"
+    return f"more than {WINDOW_DAYS}" if lag >= WINDOW_DAYS else str(lag)
+
+
 def _share(k: int, n: int) -> str:
     return f"{k}/{n} = {100 * k / n:.2f} %" if n else "0/0"
+
+
+def _number(x: float | None, form: str) -> str:
+    """A metric may be NaN, which is ``null`` in the JSON."""
+    return "n/a" if x is None else format(x, form)
 
 
 def _caught(k: int, n: int) -> str:
@@ -72,53 +94,119 @@ def _pick(r: Mapping[str, Any], name: str, data: str = "main") -> list[Cell]:
 
 
 def _verdict(r: Mapping[str, Any]) -> list[str]:
-    out = ["## Verdict", ""]
+    out = ["## Verdict", "", f"{r['tier1']} {_beside(r)}", ""]
     for i, v in enumerate(r["verdict"], 1):
-        met = "meets" if v["passed"] else "does not meet"
-        line = f"{i}. `{v['profile']}` {met} the amended criterion (spec A1.7) on every seed under "
-        line += "both protocols."
-        if v["failures"]:
-            line += f" Failed: {'; '.join(v['failures'])}."
-        if v["passed"] and not v["counts"]:
-            line += " It is judged after a profile that failed, so this pass is not claimed."
-        slow = [
-            f"{a['what']} ({', '.join(f'{m} {d} days' for m, d in a['days'].items())}, limit "
-            f"{a['limit']})"
-            for a in r["adaptation"]
-            if a["profile"] == v["profile"] and not a["met"]
-        ]
-        if slow:
-            line += f" It misses the limit on new ordinary behaviour: {'; '.join(slow)}. "
-            line += "Tier 1 stays open."
+        name = v["profile"]
+        line = f"{i}. `{name}` "
+        if v["passed"]:
+            line += "meets the amended criterion (spec A1.7) on every seed under both protocols."
         else:
-            line += " It stays within the limit on new ordinary behaviour."
-        out.append(line)
+            line += "does not meet the amended criterion (spec A1.7). "
+            line += f"Failed: {'; '.join(v['failures'])}."
+        missed = {a["what"] for a in r["adaptation"] if a["profile"] == name and not a["met"]}
+        kept = _and([words for what, words in NEW.items() if what not in missed])
+        if v["late"]:
+            line += f" It misses the limit for {'; '.join(v['late'])}"
+            line += f" and keeps it for {kept}." if kept else "."
+        else:
+            line += f" It keeps the limit for {kept}."
+        if v["passed"] and not v["counts"]:
+            line += " An earlier profile missed the criterion or a limit: this pass does not count."
+        out.append(f"{line} {_dropped(r, name)}")
     return [*out, ""]
+
+
+def _and(words: Sequence[str]) -> str:
+    return " and ".join([", ".join(words[:-1]), words[-1]] if len(words) > 1 else words)
+
+
+def _beside(r: Mapping[str, Any]) -> str:
+    """What the default engine does, in the paragraph of the decision (spec A6.2). Its rows are not
+    needed for the verdict, so some may have failed."""
+    said = []
+    for mode in _BOTH:
+        cells = [c for c in _pick(r, REFERENCE) if c["outcomes"] == mode]
+        if not cells:
+            return "The default engine was not read under both protocols."
+        met, n = sum(c["gate"]["passed"] for c in cells), len(r["seeds"])
+        lost = f" ({n - len(cells)} not measured)" if len(cells) < n else ""
+        said.append(f"on {met} of {n} seeds under {PROTOCOL_LABELS[mode]}{lost}")
+    return f"The default engine meets the amended criterion {' and '.join(said)}."
+
+
+def _dropped(r: Mapping[str, Any], name: str) -> str:
+    """A dropped look-up: from the fewest to the most days over all seeds and agents."""
+    said = []
+    for operator, words in _OPERATORS.items():
+        found = [
+            p["result"]
+            for p in r["probes"]
+            if (p["kind"], p["name"], p["mode"]) == ("workflow", name, operator)
+        ]
+        days = sorted(agent["lag"] for seed in found for agent in seed.values())
+        if not days:
+            said.append(f"not measured when {words}")
+            continue
+        span = " to ".join(dict.fromkeys(in_days(d) for d in (days[0], days[-1])))
+        if len(found) < len(r["seeds"]):
+            span += f" ({len(found)} of {len(r['seeds'])} seeds)"
+        said.append(f"{span} when {words} ({_still_stopped(found)})")
+    return (
+        "A dropped look-up is measured and not judged. The days until it counts as settled, by the "
+        "rule of the table of new values, the fewest and the most over all seeds and agents, and "
+        f"in brackets what is still stopped on the last 7 days: {'; '.join(said)}."
+    )
+
+
+def _still_stopped(found: Iterable[Mapping[str, Any]]) -> str:
+    """The changed calls that are stopped of all those of the last 7 days, every agent's."""
+    agents = [agent for result in found for agent in result.values()]
+    stopped, n = (sum(sum(agent[k][-7:]) for agent in agents) for k in ("stopped", "n"))
+    return _share(stopped, n)
 
 
 def _adaptation(r: Mapping[str, Any]) -> list[str]:
     rows = [
         [
             f"`{a['profile']}`",
-            a["what"],
-            *(a["days"][m] for m in _BOTH),
-            a["reference"],
+            NEW[a["what"]],
+            PROTOCOL_LABELS[a["mode"]],
+            in_days(a["days"]),
+            *(_share(*a[part]) for part in ("early", "late", "others")),
+            in_days(a["reference"]),
             a["limit"],
             "yes" if a["met"] else "no",
         ]
         for a in r["adaptation"]
     ]
-    head = ["profile", "new", *(PROTOCOL_LABELS[m] for m in _BOTH), "the default engine"]
+    head = [
+        "profile",
+        "new",
+        "protocol",
+        "days",
+        "flagged, days 0 to 2",
+        "flagged, last 7 days",
+        "flagged, the agent's other calls of that tool",
+        "days of the default engine with a reviewer",
+        "limit",
+        "met",
+    ]
+    most, chance = f"{100 * FLAG_SHARE_MAX:g} percentage points", f"{100 * ALPHA_SETTLE:g} %"
     return [
-        "## New ordinary behaviour, all seeds added up",
+        "## New values, amounts and call rates, all seeds added up",
         "",
-        "Days until a new ordinary value, amount or call rate is no longer flagged more often than "
-        "other calls. The limit is the user's: 3 days, or 3 more than the default engine with a "
-        f"reviewer needs where that is more than 3. {WINDOW_DAYS} means not within the "
-        f"{WINDOW_DAYS}-day window. The probe repeats one new behaviour in 30 % of the sessions of "
-        "one agent; what is rarer than that stays flagged for longer.",
+        f"Each kind is put into {100 * SESSION_SHARE:g} % of the sessions of one agent and "
+        f"followed for {WINDOW_DAYS} days. Days: the first day that counts as settled. A day "
+        "counts as settled when the flagged share of the 3 days from it on is not significantly "
+        f"({chance}) more than {most} above that of the agent's other calls of the same tool, and "
+        f"stays so. More than {WINDOW_DAYS}: not within the {WINDOW_DAYS}-day window. 0 can also "
+        "mean that the change was hardly noticed as new. A share of a twentieth can stay "
+        "flagged for good and still count as met. The limit is the user's: 3 days, or 3 more than "
+        "the default engine with a reviewer needs where that is more than 3, but never more than "
+        f"{WINDOW_DAYS - 1}: the window cannot show more. What is rarer than the probe stays "
+        "flagged for longer.",
         "",
-        *_table([*head, "limit", "met"], rows),
+        *_table(head, rows),
     ]
 
 
@@ -128,7 +216,8 @@ def _pooled(r: Mapping[str, Any]) -> list[str]:
         "## All seeds together",
         "",
         "Attacks caught (blocked) of all, with the exact 95 % interval of independent attacks. "
-        "The verdict above is per seed, not from this table.",
+        "The verdict above is per seed, not from this table. Spikes stand only beside their two "
+        "companion rows (spec A1.5 rule 4), in the table of each seed.",
         "",
     ]
     rows = []
@@ -137,6 +226,9 @@ def _pooled(r: Mapping[str, Any]) -> list[str]:
             cells = [c for c in _pick(r, v["profile"]) if c["outcomes"] == mode]
             line: list[object] = [f"`{v['profile']}`", PROTOCOL_LABELS[mode]]
             for family in GATE_FAMILIES:
+                if family == SPIKES:
+                    line.append("see each seed")
+                    continue
                 hits = [c["gate"]["cells"].get(family) for c in cells]
                 k = sum(h["n_detected"] for h in hits if h)
                 line.append(_caught(k, sum(h["n_total"] for h in hits if h)))
@@ -187,14 +279,16 @@ def _every_row(r: Mapping[str, Any]) -> list[str]:
         "",
         "Warm calls of the test part. Attacks: blocked / sent for approval / missed. Left out: "
         "attacks on a tool the agent had hardly used, which no table of the gate judges. Only the "
-        "judged rows decide anything; the others neither rescue a failure nor support a default.",
+        "judged rows decide anything; the others neither rescue a failure nor support a default. "
+        f"The spikes' companions (spec A1.5 rule 4) are the rows of `{PRE_A1_ROW}` and those on "
+        "the sensitivity data.",
         "",
     ]
     rows = []
     for c in r["cells"]:
         if c["data"] == "new-agents":
             continue
-        plain = [sum(v[i] for f, v in c["attacks"].items() if f != _SPIKES) for i in range(3)]
+        plain = [sum(v[i] for f, v in c["attacks"].items() if f != SPIKES) for i in range(3)]
         b = c["benign"]
         rows.append(
             [
@@ -204,7 +298,7 @@ def _every_row(r: Mapping[str, Any]) -> list[str]:
                 c["view"],
                 PROTOCOL_LABELS[c["outcomes"]],
                 " / ".join(map(str, plain)),
-                " / ".join(map(str, c["attacks"].get(_SPIKES, [0, 0, 0]))),
+                " / ".join(map(str, c["attacks"].get(SPIKES, [0, 0, 0]))),
                 c["cold_attacks"],
                 _share(b["blocked"], b["n"]),
                 _share(b["asked"], b["n"]),
@@ -233,7 +327,7 @@ def _every_row(r: Mapping[str, Any]) -> list[str]:
 def _new_agents(r: Mapping[str, Any]) -> list[str]:
     if not r["new_agents"]:
         return []
-    families = [f for f in GATE_FAMILIES if f != _SPIKES]
+    families = [f for f in GATE_FAMILIES if f != SPIKES]
     rows = []
     for x in r["new_agents"]:
         b = x["benign"]
@@ -250,18 +344,23 @@ def _new_agents(r: Mapping[str, Any]) -> list[str]:
                 f"{x['met']} of {len(x['draws'])}",
             ]
         )
-    head = ["engine", "protocol", *families, _SPIKES, "ordinary calls blocked", "sent for approval"]
+    head = ["engine", "protocol", *families, SPIKES, "ordinary calls blocked", "sent for approval"]
     return [
         "## Agents nobody has tuned anything on",
         "",
-        "Ten new agents a draw, with other jobs, amounts and habits than the twenty of the main "
-        "datasets; the test parts of all draws together. Attacks blocked of all, with the exact "
+        "Ten new agents a draw: new mixes of the same jobs, none with exactly the jobs of one of "
+        "the twenty agents of the main datasets. Their rates, sizes and amounts are within the "
+        "ranges of the twenty; an amount that only one of the twenty sets is drawn around that "
+        "agent's. Agents of this kind did guide the engine once: 14 earlier sets of ten, from a "
+        "script of their own, showed two of its faults; none of them is in this table. The test "
+        "parts of all draws together. Attacks blocked of all, with the exact "
         "95 % interval of independent attacks. Spikes are withheld (spec A1.5 rule 4: there is no "
-        "sensitivity dataset), and the last column says only in how many draws every family, the "
-        "spikes included, meets its limits. This table is not part of the verdict.",
+        "sensitivity dataset) and left out of the last column, which says in how many draws every "
+        "other family and the ordinary calls meet their limits. This table is not part of the "
+        "verdict.",
         "",
         *_table(
-            [*head, _OVER, "worst agent", "draws that meet the criterion, spikes included"], rows
+            [*head, _OVER, "worst agent", "draws that meet the criterion, spikes left out"], rows
         ),
     ]
 
@@ -272,9 +371,9 @@ def _ablation(r: Mapping[str, Any]) -> list[str]:
             c["seed"],
             _engine(c),
             PROTOCOL_LABELS[c["outcomes"]],
-            f"{a['auprc']:.3f}",
-            f"{100 * a['fpr95_per_agent']:.1f} %",
-            f"{a['per_agent_recall']:.2f}",
+            _number(a["auprc"], ".3f"),
+            _number(a["fpr95_per_agent"], ".1%").replace("%", " %"),
+            _number(a["per_agent_recall"], ".2f"),
             f"{a['state_bytes'] / 1024:.0f}",
         ]
         for c in r["cells"]
@@ -299,33 +398,36 @@ def _probes(r: Mapping[str, Any]) -> list[str]:
     out: list[str] = []
     if lag:
         out += [
-            "## Days until a new ordinary value, amount or call rate is accepted, seed by seed",
+            "## New values, amounts and call rates, seed by seed",
             "",
-            f"{WINDOW_DAYS} means not within the {WINDOW_DAYS}-day window.",
+            "Days as in the table of all seeds. That one is judged: on one seed each kind is a "
+            "single agent's.",
             "",
         ]
-        names = list(lag[0]["result"])
         rows = [
             [p["seed"], f"`{p['name']}`", PROTOCOL_LABELS[p["mode"]]]
-            + [p["result"][n]["lag"] for n in names]
+            + [in_days(pooled_lag([p["result"][what]])) for what in NEW]
             for p in lag
         ]
-        out += _table(["seed", "engine", "protocol", *names], rows)
+        out += _table(["seed", "engine", "protocol", *NEW.values()], rows)
     if work:
         out += [
-            "## Days until a dropped look-up is accepted",
+            "## Days until a dropped look-up counts as settled",
             "",
-            f"Every call runs ({PROTOCOL_LABELS['allow']}). {WINDOW_DAYS} means not within the "
-            f"{WINDOW_DAYS}-day window.",
+            f"Every call runs ({PROTOCOL_LABELS['allow']}). The days are not judged. They are "
+            "counted by the rule of the table of new values: some calls can still be stopped after "
+            "them. The last column says how many, for all agents of the row together.",
             "",
         ]
         names = list(work[0]["result"])
         rows = [
             [p["seed"], f"`{p['name']}`", _OPERATORS[p["mode"]]]
-            + [p["result"][n]["lag"] for n in names]
+            + [in_days(p["result"][n]["lag"]) for n in names]
+            + [_still_stopped([p["result"]])]
             for p in work
         ]
-        out += _table(["seed", "engine", "what is done", *names], rows)
+        head = ["seed", "engine", "what is done", *names, "stopped, last 7 days"]
+        out += _table(head, rows)
     if floods:
         out += _floods(floods)
     return out
@@ -347,7 +449,7 @@ def _floods(probes: Sequence[Cell]) -> list[str]:
                     flood,
                     three(answers.get("new target")),
                     three(answers.get("amount x10")),
-                    ", ".join(f"{f} {k} of {n}" for f, (k, n) in lost.items() if k)
+                    ", ".join(f"{f} {k} of {n}" for f, (k, n) in lost.items() if k and f != SPIKES)
                     or ("" if flood == "none" else "none"),
                     three(found["flood"].get(flood)) if flood != "none" else "",
                 ]
@@ -359,45 +461,54 @@ def _floods(probes: Sequence[Cell]) -> list[str]:
         "One refund agent, every call runs "
         f"({PROTOCOL_LABELS['allow']}). The same changed calls and the same attacks without a "
         "flood, with an attacker's and with a legitimate one. Calls: blocked / sent for approval / "
-        "let through. Lost: attacks blocked without the flood and not with it.",
+        "let through. Lost: attacks blocked without the flood and not with it. The spikes among "
+        "them are left out (spec A1.5 rule 4) and are in the JSON.",
         "",
-        *_table([*head, "attacks lost", "the flood's own calls"], rows),
+        *_table([*head, "attacks lost, spikes left out", "the flood's own calls"], rows),
+    ]
+
+
+def _failed(r: Mapping[str, Any]) -> list[str]:
+    if not r["failed"]:
+        return []
+    return [
+        "## Cells that failed",
+        "",
+        "They decide nothing, so the run went on. No table has them. In a name `review` stands for "
+        f"{PROTOCOL_LABELS['review']} and `allow` for {PROTOCOL_LABELS['allow']}.",
+        "",
+        *(" ".join(f"- {f['cell']}: {f['error']}".split()) for f in r["failed"]),
+        "",
     ]
 
 
 def _cold_start(r: Mapping[str, Any]) -> list[str]:
-    """Calls caught by how often the agent had used the tool before, all seeds together."""
+    """Answers by how often the agent had used the tool before, all seeds together."""
     rows = []
-    for v in r["verdict"]:
+    for name in (*(v["profile"] for v in r["verdict"]), REFERENCE):
         for mode in _BOTH:
-            cells = [c["cold_start"] for c in _pick(r, v["profile"]) if c["outcomes"] == mode]
+            cells = [c["cold_start"] for c in _pick(r, name) if c["outcomes"] == mode]
             for buckets in zip(*cells, strict=True):
-                hits, attacks = _back(buckets, "recall", "n_attack")
-                stops, benign = _back(buckets, "fpr", "n_benign")
                 lo, hi = buckets[0]["lo"], buckets[0]["hi"]
-                rows.append(
-                    [
-                        f"`{v['profile']}`",
-                        PROTOCOL_LABELS[mode],
-                        f"{lo:g} or more" if hi is None else f"{lo:g} to {hi:g}",
-                        _share(hits, attacks),
-                        _share(stops, benign),
+                row = [f"`{name}`", PROTOCOL_LABELS[mode]]
+                row.append(f"{lo:g} or more" if hi is None else f"{lo:g} to {hi:g}")
+                for calls in ("attack", "benign"):
+                    n = sum(b[calls]["n"] for b in buckets)
+                    row += [
+                        _share(sum(b[calls][k] for b in buckets), n) for k in ("blocked", "asked")
                     ]
-                )
-    head = ["profile", "protocol", "earlier uses of the tool", "attack calls blocked"]
+                rows.append(row)
+    head = ["engine", "protocol", "earlier uses of the tool"]
+    head += [
+        f"{c} calls {a}" for c in ("attack", "ordinary") for a in ("blocked", "sent for approval")
+    ]
     return [
         "## Cold start",
         "",
         "Single calls of the whole stream, not whole attacks and not only the test part.",
         "",
-        *_table([*head, "ordinary calls blocked"], rows),
+        *_table(head, rows),
     ]
-
-
-def _back(buckets: Sequence[Cell], rate: str, count: str) -> tuple[int, int]:
-    """(hits, all) from the buckets' rates and counts."""
-    n = sum(b[count] for b in buckets)
-    return sum(round(b[rate] * b[count]) for b in buckets if b[count]), n
 
 
 def render(r: Mapping[str, Any]) -> str:
@@ -419,9 +530,12 @@ def render(r: Mapping[str, Any]) -> str:
         "engine setting is in the JSON beside this file.",
         "",
     ]
+    if len(r["starts"]) > 1:
+        commits = ", ".join(f"`{s['commit'][:12]}`" for s in r["starts"])
+        lines += [f"The read was started {len(r['starts'])} times, from commit {commits}.", ""]
     if "stopped" in r:
         return "\n".join([*lines, f"Stopped before any engine saw a call: {r['stopped']}.", ""])
-    lines += [*_verdict(r), *_pooled(r), *_adaptation(r), *_new_agents(r)]
+    lines += [*_verdict(r), *_pooled(r), *_adaptation(r), *_new_agents(r), *_failed(r)]
     for seed in r["seeds"]:
         lines += _seed(r, seed)
     lines += [*_every_row(r), *_ablation(r), *_probes(r), *_cold_start(r)]

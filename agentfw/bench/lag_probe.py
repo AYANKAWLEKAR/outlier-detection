@@ -50,6 +50,7 @@ __all__ = [
     "lag_from_counts",
     "measure",
     "measure_detailed",
+    "pooled_counts",
     "pooled_lag",
     "probe_sessions",
     "renumber",
@@ -269,14 +270,26 @@ def lag_from_counts(
     return lag
 
 
-def pooled_lag(details: Sequence[Mapping[str, Any]]) -> int:
-    """The R10 lag of one probe that was measured on several datasets (:func:`lag_detail`), their
-    counts added up day by day. One dataset is one agent, where a few bursts decide a window."""
+def pooled_counts(
+    details: Sequence[Mapping[str, Any]],
+) -> tuple[list[int], list[int], tuple[int, int]]:
+    """One probe that was measured on several datasets (:func:`lag_detail`): its calls and the
+    flagged ones added up day by day, and of the control the flagged calls and all of them. One
+    dataset is one agent, where a few bursts decide a window."""
     n, flagged = (
         [sum(day) for day in zip(*(d[k] for d in details), strict=True)]
         for k in ("probe_n", "probe_flagged")
     )
-    all_n, hits = (sum(d["control"][k] for d in details) for k in ("n", "flagged"))
+    hits, all_n = (sum(d["control"][k] for d in details) for k in ("flagged", "n"))
+    return n, flagged, (hits, all_n)
+
+
+def pooled_lag(details: Sequence[Mapping[str, Any]]) -> int | None:
+    """The R10 lag of :func:`pooled_counts`; ``None`` where one of the datasets has no call of the
+    probe: it showed nothing, and an empty window counts as settled."""
+    if not all(any(d["probe_n"]) for d in details):
+        return None
+    n, flagged, (hits, all_n) = pooled_counts(details)
     return lag_from_counts(n, flagged, hits / all_n if all_n else 0.0)
 
 

@@ -301,6 +301,8 @@ def test_pooled_lag_adds_up_the_days_and_the_controls() -> None:
     assert (pooled_lag([burst]), pooled_lag([burst, calm])) == (11, 0)
     used_to_it = detail([0], (300, 60))  # controls: 60 of 400, more than the mean of the shares
     assert pooled_lag([detail([6] * 21, (100, 0)), used_to_it]) == 0
+    absent = calm | {"probe_n": [0] * WINDOW_DAYS}  # an empty window counts as settled
+    assert pooled_lag([absent]) is None and pooled_lag([calm, absent]) is None
 
 
 def test_attack_sessions_are_excluded_from_probes_and_control() -> None:

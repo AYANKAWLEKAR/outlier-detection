@@ -120,6 +120,19 @@ def test_an_agent_that_never_did_the_step_is_refused() -> None:
         drop_lookup(raws, labels, Change("nobody", REFUND.write, REFUND.lookup))
 
 
+def test_an_agent_that_does_the_step_only_after_the_window_is_refused() -> None:
+    """No changed call would be counted, and an empty window is a settled one: 0 days."""
+    raws, labels = stream()
+    late = [
+        r.model_copy(update={"ts_unix_ms": r.ts_unix_ms + (WINDOW_DAYS + 1) * DAY_MS})
+        if r.ts_unix_ms >= START_DAY * DAY_MS
+        else r
+        for r in raws
+    ]
+    with pytest.raises(ValueError, match=f"no session of {AGENT}"):
+        drop_lookup(late, labels, REFUND)
+
+
 def run(cfg: EngineConfig, operator: Operator) -> dict[str, Any]:
     raws, labels = stream()
     return follow(raws, labels, REFUND, cfg, operator, hints=HINTS)

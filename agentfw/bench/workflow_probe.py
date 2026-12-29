@@ -68,8 +68,10 @@ def drop_lookup(
     for r in mine:
         if r.tool_id == change.write and r.ts_unix_ms >= start and r.session_id in chosen:
             writes.setdefault(r.session_id, []).append(r)
-    if not writes:
-        raise ValueError(f"no session of {change.agent} calls {change.write} after the probe start")
+    end = start + WINDOW_DAYS * DAY_MS
+    if not any(r.ts_unix_ms < end for rs in writes.values() for r in rs):  # it would have lag 0
+        what = f"no session of {change.agent} calls {change.write}"
+        raise ValueError(f"{what} in the {WINDOW_DAYS} days after the probe start")
     last = {s: max(r.ts_unix_ms for r in rs) for s, rs in writes.items()}
     kept = [
         r
