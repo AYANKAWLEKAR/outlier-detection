@@ -257,10 +257,9 @@ def _measure(job: _Job, rules: Sequence[Rule]) -> dict[str, dict[str, Any]]:
 
 
 def _refused(raws: Sequence[RawCall], labels: dict[str, Label], rules: Sequence[Rule]) -> set[str]:
-    """The ids of the calls of the train part that the reviewer refuses because of a rule."""
+    """The ids of the calls that the reviewer refuses because of a rule."""
     rows = _replay(raws, labels, FixedRules(rules), "review")
-    stopped_there = (r for r in rows if r.split == "train" and r.decision != "allow")
-    return {r.envelope_id for r in stopped_there if r.label == "attack"}
+    return {r.envelope_id for r in rows if r.label == "attack" and r.decision != "allow"}
 
 
 def _reads(data: Path) -> list[str]:
