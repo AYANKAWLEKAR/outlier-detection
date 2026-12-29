@@ -35,7 +35,10 @@ max over missing values is ``s_flow``. Evidence: ``missing_id_path``, ``r_flow``
 history's ``total``; the deepest over ID paths when nothing is missing), ``ref_source`` (never
 raw ids).
 With ``learn_per_call`` a call is one count, and only an id's first use by the tool in a session
-counts: a session that was given an id and names it ten times has not looked it up nine times.
+counts: a session that was given an id and names it ten times has not looked it up nine times. The
+rate is then that of the sessions (``core.by_session``): one counts once for the rule if a call of
+it kept it, and once against it if one did not, so no long session makes the rule or ends it. While
+one session alone has counted it is the rate of its calls. ``flow_min_obs`` goes by calls.
 With ``flow_ledger`` (Task 1.4) "present" means the value has a ``LedgerRef`` on this envelope
 (an id produced earlier in the session, or seeded from the task input) or is in
 ``session_ids_seen`` (ids known only through the Bloom overflow); the history counts presence
@@ -50,9 +53,9 @@ changes nothing. Where the session's index has lost values it is not known who n
 ``index_truncated``, and only approved calls are learned.
 Nothing looked up (``strict_rules`` with ``ask_first_time``): (c) knows a target by its argument,
 so one named in another argument has no history. When at least ``gate_flow_rate`` of a write tool's
-learned calls (at least ``flow_min_obs``) named something looked up, in whatever argument, one that
-names nothing is asked about: a second ``DetectorScore`` with evidence ``asks: "lookup"``, at most
-``fusion.ask_line``.
+learned calls (at least ``flow_min_obs``), or of its sessions as in (c), named something looked up,
+in whatever argument, one that names nothing is asked about: a second ``DetectorScore`` with
+evidence ``asks: "lookup"``, at most ``fusion.ask_line``.
 Age discount (F6, Task 2.3, ``seq_age_discount``): ``s_trans`` is multiplied by
 ``omega = 1`` if the tool is in the agent's ``ValidatedRecord`` (an irreversible call named it as
 a ledger producer), else ``min(1, c0[tool] / age_h)``; evidence gains ``age_weight``. Prereq,
@@ -63,7 +66,8 @@ session by a tool declared a read (``ActionEnvelope.named_by``). An unread path 
 ``prereq_min_n`` learned calls and a read rate of at least ``prereq_rate`` scores that rate; the
 highest wins, ties by path name. A call whose value was read and equals the last one learned is
 not counted, with ``learn_per_call`` neither is one that names only what the tool was given earlier
-in the session; in a session whose index is truncated only an approved call is. Evidence:
+in the session, and the rate is that of the sessions, as in (c); in a session whose index is
+truncated only an approved call is. Evidence:
 ``unread_path``, ``r_read``, ``n_read`` (the deepest history over the call's paths when nothing
 fires); never a value or its hash. Off: no part, no record, no evidence.
 For id flow a tool is a write if its hint says so, else if it has been seen with an ID-typed
@@ -97,6 +101,7 @@ from typing import Any, ClassVar, Self
 
 import xxhash
 
+from agentfw.core.by_session import Kept
 from agentfw.core.config import EngineConfig
 from agentfw.core.envelope import ActionEnvelope, DetectorScore, FieldType, LedgerRef, Scalar
 from agentfw.core.fusion import ask_line, support_line
@@ -262,17 +267,25 @@ class FlowRecord:
     present: int = 0
     total: int = 0
     producers: dict[str, int] = field(default_factory=dict)  # producer tool -> count (flow_ledger)
+    by_session: Kept | None = None  # ``learn_per_call``
+
+    @property
+    def rate(self) -> float:
+        """How often it was present, of a record that is not empty."""
+        return _rate(self)
 
     def to_dict(self) -> dict[str, object]:
         out: dict[str, object] = {"present": self.present, "total": self.total}
         if self.producers:  # omitted while empty: dumped state bytes match pre-ledger snapshots
             out["producers"] = dict(sorted(self.producers.items()))
+        if self.by_session is not None:
+            out["by_session"] = self.by_session.to_list()
         return out
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Self:
         prod = {str(t): int(n) for t, n in d.get("producers", {}).items()}
-        return cls(int(d["present"]), int(d["total"]), prod)
+        return cls(int(d["present"]), int(d["total"]), prod, _by_session(d))
 
 
 @register_record
@@ -301,14 +314,45 @@ class ReadRecord:
     last: int | None = None
     present: int = 0
     total: int = 0
+    by_session: Kept | None = None  # ``learn_per_call``
+
+    @property
+    def rate(self) -> float:
+        return _rate(self)
 
     def to_dict(self) -> dict[str, object]:
-        return {"last": self.last, "present": self.present, "total": self.total}
+        out: dict[str, object] = {"last": self.last, "present": self.present, "total": self.total}
+        if self.by_session is not None:
+            out["by_session"] = self.by_session.to_list()
+        return out
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Self:
         last = d["last"]
-        return cls(None if last is None else int(last), int(d["present"]), int(d["total"]))
+        return cls(
+            None if last is None else int(last), int(d["present"]), int(d["total"]), _by_session(d)
+        )
+
+
+def _by_session(d: dict[str, Any]) -> Kept | None:
+    return Kept.from_list(d["by_session"]) if "by_session" in d else None
+
+
+def _rate(rec: FlowRecord | ReadRecord) -> float:
+    """How often the learned calls kept to it; with ``learn_per_call`` how many of the sessions
+    did, once there are two."""
+    share = None if rec.by_session is None else rec.by_session.share()
+    return rec.present / rec.total if share is None else share
+
+
+def _count(rec: FlowRecord | ReadRecord, kept: bool, session: str | None) -> None:
+    """One more call that did or did not; ``session``: whose, with ``learn_per_call``."""
+    rec.total += 1
+    rec.present += kept
+    if session is not None:
+        if rec.by_session is None:
+            rec.by_session = Kept()
+        rec.by_session.add(session, kept)
 
 
 @dataclass(frozen=True, slots=True)
@@ -328,8 +372,9 @@ class OrderCheck:
 
 @dataclass(frozen=True, slots=True)
 class LearnedRule(OrderCheck):
-    """An order check as ``rules`` lists it. ``score`` is how often the learned calls kept it, which
-    is what a call that breaks it scores (a question, ``sought``, at most ``ask_line``). ``first``
+    """An order check as ``rules`` lists it. ``score`` is how often the learned calls kept it, with
+    ``learn_per_call`` for a look-up, a read and the question ``sought`` how many of the sessions
+    did, which is what a call that breaks it scores (the question at most ``ask_line``). ``first``
     is that of a session's first call of the tool, where a required step holds it to less than the
     later ones (0: to nothing)."""
 
@@ -637,7 +682,7 @@ class SequenceDetector:
             if isinstance(rec, FlowRecord):
                 n = rec.total
                 if rec.total >= self._cfg.flow_min_obs:
-                    r = rec.present / rec.total
+                    r = rec.rate
             if r > best:
                 best = r
                 ev["missing_id_path"], ev["r_flow"], ev["n"] = path, r, n
@@ -676,7 +721,7 @@ class SequenceDetector:
         if cfg.strict_rules and cfg.ask_first_time and self.is_write(agent, tool):
             rec = self._store.get(key_sought(agent, tool))
             if isinstance(rec, FlowRecord) and rec.total >= cfg.flow_min_obs:
-                share = rec.present / rec.total
+                share = rec.rate
                 if share >= cfg.gate_flow_rate:
                     return share, rec.total
         return 0.0, 0
@@ -700,8 +745,11 @@ class SequenceDetector:
         if not isinstance(rec, FlowRecord):
             rec = FlowRecord()
             self._store.put(key, rec)
-        rec.total += 1
-        rec.present += self._names_sought(e, types)
+        _count(rec, self._names_sought(e, types), self._whose(e))
+
+    def _whose(self, e: ActionEnvelope) -> str | None:
+        """The session to count a call for."""
+        return e.session_id if self._cfg.learn_per_call else None
 
     # --- read index --------------------------------------------------------------------
 
@@ -746,7 +794,7 @@ class SequenceDetector:
             deepest = max(deepest, rec.total)
             if rec.total < self._cfg.prereq_min_n or (e.tool_id, "read", path) in off:
                 continue
-            r = rec.present / rec.total
+            r = rec.rate
             # last, because it looks at every value
             if r >= self._cfg.prereq_rate and r > best and not self._is_read(named, known):
                 best, best_n, unread = r, rec.total, path
@@ -776,8 +824,7 @@ class SequenceDetector:
             if read and sig == rec.last:
                 continue  # a value that hardly varies earns no rule; an unread repeat counts
             rec.last = sig
-            rec.total += 1
-            rec.present += read
+            _count(rec, read, self._whose(e))
 
     # --- protocol ----------------------------------------------------------------------
 
@@ -909,8 +956,7 @@ class SequenceDetector:
                 least, rate = cfg.prereq_min_n, cfg.prereq_rate
             else:
                 continue
-            if held and rec.total >= least and rec.present / rec.total >= rate:
-                share = rec.present / rec.total
+            if held and rec.total >= least and (share := rec.rate) >= rate:
                 found.append(LearnedRule(agent, tool, check, name, share, rec.total))
         on = (c for c in found if (c.tool_id, c.check, c.name) not in self._off(c.agent_id))
         return tuple(sorted(on, key=lambda c: (c.agent_id, c.tool_id, c.check, c.name)))
@@ -1037,11 +1083,11 @@ class SequenceDetector:
                 by_id = {r.artifact_id: r for r in refs.get(path, [])}
                 ids = frozenset(by_id)
             known = self._known_ids(e, path, ids)
-            found = [known(v) for v in strs]
             if self._cfg.learn_per_call:  # one unknown id is what a call is stopped for
-                found = [all(found)]
-            frec.total += len(found)
-            frec.present += sum(found)
+                _count(frec, all(map(known, strs)), e.session_id)
+            else:
+                frec.total += len(strs)
+                frec.present += sum(map(known, strs))
             for v in strs:
                 ref = by_id.get(v)
                 if ref is not None and ref.producer_tool is not None:

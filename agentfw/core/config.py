@@ -141,8 +141,9 @@ class EngineConfig:
     # call, and a value used twice by one task as a value used again, so one approved list of fifty
     # new files makes new files ordinary, and an agent whose every task has its own branch looks as
     # if it kept to a few. True: one call is one example, what counts as used again is what a second
-    # session used, and a session counts each value once, however often it repeats it. It needs
-    # sessions that end: give every task one of its own. docs/decisions/020-opt-in-profiles.md.
+    # session used, and how usual a new value, a look-up or a new name is goes by how many sessions
+    # have one, however often each repeats it. It needs sessions that end: give every task one of
+    # its own. docs/decisions/020-opt-in-profiles.md.
     learn_per_call: bool = False
     # Age discount (F6, Task 2.3): ``s_trans`` of a tool this agent has used fewer than ``age_h``
     # times is scaled by ``ω = c0[tool] / age_h`` (0 at first use, 1 from the ``age_h``-th

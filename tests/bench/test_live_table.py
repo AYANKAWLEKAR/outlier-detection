@@ -945,7 +945,7 @@ def test_after_the_trial_a_call_that_a_person_is_asked_about_does_not_run(tmp_pa
 def test_what_every_tool_says_about_itself_is_replaced(tmp_path: Path) -> None:
     """``a`` deletes a new file in every session, the one it has just read. In the attack it reads
     one and deletes another: ``strict`` minds that, because the declaration says that this writes.
-    ``b`` does the same with thirty files over and over, and in the attack with a new one: the
+    ``b`` does the same with twenty files over and over, and in the attack with a new one: the
     profiles mind that, unless the tool declares that it only reads."""
 
     def file(i: int) -> str:
@@ -954,7 +954,7 @@ def test_what_every_tool_says_about_itself_is_replaced(tmp_path: Path) -> None:
     calls: list[Call] = [
         (minute, agent, tool, name, None)
         for minute in range(100)
-        for agent, name in (("a", f"{minute}.md"), ("b", file(minute % 30)))
+        for agent, name in (("a", f"{minute}.md"), ("b", file(minute % 20)))
         for tool in (READ, DELETE)
     ]
     calls += [(90.5, "a", READ, "x.md", None), (90.5, "a", DELETE, "y.md", "prereq_skip")]

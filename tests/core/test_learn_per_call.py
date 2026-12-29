@@ -1,6 +1,7 @@
 """``learn_per_call``: one call is one example of how an agent works, however long a list it
 carries; a value counts as used again once a second session uses it, and once a session however
-often it is repeated there (``docs/decisions/020-opt-in-profiles.md``)."""
+often it is repeated there (``docs/decisions/020-opt-in-profiles.md``). Where it is sessions that
+are counted: ``test_by_session.py`` and ``test_usual_values.py``."""
 
 from __future__ import annotations
 
@@ -12,11 +13,12 @@ from typing import Any, Final
 import orjson
 import pytest
 
+from agentfw.core.by_session import session_hash
 from agentfw.core.config import EngineConfig, ProfileName, profile_config
 from agentfw.core.detectors.base import signed_log1p
 from agentfw.core.detectors.first_time import NameCounts
 from agentfw.core.detectors.magnitude import MagnitudeDetector, MagRecord
-from agentfw.core.detectors.novelty import NoveltyDetector, NoveltyRecord, session_hash
+from agentfw.core.detectors.novelty import NoveltyDetector, NoveltyRecord
 from agentfw.core.detectors.sequence import FlowRecord, ReadRecord, SequenceDetector
 from agentfw.core.engine import Engine
 from agentfw.core.envelope import (
@@ -162,16 +164,25 @@ def test_a_busy_session_does_not_push_the_others_out() -> None:
     assert record(nov, "currency").n_uses == 2
 
 
+def new_to(det: NoveltyDetector, session: str) -> float:
+    """How new a value nobody ever had is, when this session names it."""
+    hits = det.score(call({"currency": "x"}, session), CAT)
+    (hit,) = (d for d in hits if d.field == "currency")
+    return hit.score
+
+
 @pytest.mark.parametrize("known", [1, 3, 10])
 def test_of_an_agent_with_one_session_the_calls_count(known: int) -> None:
-    """No second session has shown that a new one brings new values. All it used is what one
-    session used, and counted by session that would say: here every value is a new one."""
+    """What it used is all there is to go by, and counted by session every value would be a new one.
+    That goes for its own calls: what another session brings nothing has shown."""
     nov = NoveltyDetector(DictStore(), ON)
     for i in range(200):
         use(nov, f"queue {i % known}", session="for ever")
-    assert score(nov, "currency", "x") == pytest.approx(1 - known / 200)
+    assert new_to(nov, "for ever") == pytest.approx(1 - known / 200)
+    assert new_to(nov, "another") == 0.0
     use(nov, "queue 0", session="another")  # from here on sessions are compared
-    assert score(nov, "currency", "x") == pytest.approx(1 - (known - 1) / (known + 1))
+    for session in ("for ever", "another", "a third"):
+        assert new_to(nov, session) == pytest.approx(1 - (known - 1) / (known + 1))
 
 
 def test_of_agents_that_share_one_session_name_the_calls_count() -> None:
@@ -181,10 +192,11 @@ def test_of_agents_that_share_one_session_name_the_calls_count() -> None:
     for i in range(200):
         priors.observe_values(TOOL, "currency", [f"queue {i % 3}"], "default")
     rec = store.get(key_prior_nov(TOOL, "currency"))
-    assert isinstance(rec, NoveltyRecord) and rec.p_unseen == pytest.approx(3 / 200)
+    assert isinstance(rec, NoveltyRecord)
+    assert rec.p_unseen(session_hash("default")) == pytest.approx(3 / 200)
     nov = NoveltyDetector(store, ON, priors)
     use(nov, "queue 0", session="default")
-    assert score(nov, "currency", "x") == pytest.approx(197 / 200 * ON.prior_novelty_discount)
+    assert new_to(nov, "default") == pytest.approx(197 / 200 * ON.prior_novelty_discount)
 
 
 def test_a_new_agent_is_judged_by_the_share_of_the_pool() -> None:
@@ -215,12 +227,13 @@ def test_a_share_is_never_over_one_and_never_under_nought() -> None:
     for _ in range(9):
         singles += 1 / 9
     assert singles > 1.0
-    assert NoveltyRecord(n_total=1, n_singletons=singles).p_unseen == 1.0
+    assert NoveltyRecord(n_total=1, n_singletons=singles).p_unseen() == 1.0
     for seed in range(100):
         rng, nov = random.Random(seed), NoveltyDetector(DictStore(), ON)
         for i in range(12):
             use(nov, rng.sample("abcdefg", rng.randrange(1, 8)), session=f"s{i % 3}")
-            assert 0 <= record(nov, LIST).p_unseen <= 1
+            assert 0 <= record(nov, LIST).p_unseen() <= 1
+            assert 0 <= record(nov, LIST).p_unseen(session_hash("s0")) <= 1
 
 
 @pytest.mark.parametrize(("on", "counts"), [(False, (170, 50, 52)), (True, (61, 1, 52))])
@@ -310,11 +323,12 @@ def test_a_restart_knows_which_session_used_a_value() -> None:
 def test_a_restart_knows_that_one_session_alone_was_there() -> None:
     nov = NoveltyDetector(DictStore(), ON)
     use(nov, "main", session="s1", times=20)
-    rec = reload(record(nov, "currency"))
+    rec, s1, s2 = reload(record(nov, "currency")), session_hash("s1"), session_hash("s2")
     rec.push_call(["side"], "s1", ON)
-    assert rec.p_unseen == pytest.approx(2 / 21)
+    assert (rec.p_unseen(s1), rec.p_unseen(s2)) == pytest.approx((2 / 21, 1.0))
     rec.push_call(["side"], "s2", ON)
-    assert rec.p_unseen == reload(rec).p_unseen == pytest.approx(1 / 3)
+    for r in (rec, reload(rec)):
+        assert r.p_unseen(s1) == r.p_unseen(s2) == pytest.approx(1 / 3)
 
 
 def test_a_part_of_a_use_survives_a_restart() -> None:
@@ -628,12 +642,18 @@ def test_one_approved_long_list_does_not_let_the_next_new_value_through(
     assert push(eng, tr, [WORKFLOW], 62, Outcome.DENIED) is after
 
 
-def desk(profile: ProfileName) -> Callable[..., Decision | None]:
+def desk(
+    profile: ProfileName | EngineConfig, store: DictStore | None = None
+) -> Callable[..., Decision | None]:
     """An agent that writes notes, each about a case."""
-    eng, tr = Engine(profile_config(profile)), SessionTracker()
+    conf = profile if isinstance(profile, EngineConfig) else profile_config(profile)
+    eng, tr = Engine(conf, store), SessionTracker()
 
-    def note(i: int, k: int, case: str, outcome: Outcome = Outcome.ALLOWED) -> Decision | None:
-        """Note ``k`` of session ``i``, a minute after the one before; a session a day."""
+    def note(
+        i: int, k: int, case: str, outcome: Outcome | None = Outcome.ALLOWED
+    ) -> Decision | None:
+        """Note ``k`` of session ``i``, a minute after the one before; a session a day. Without an
+        ``outcome`` it is refused when it is flagged."""
         ts = 1_700_000_000_000 + i * 24 * 3_600_000 + k * 60_000
         args = {"case": case, "text": f"seen {k % 3}"}
         e = make_env(
@@ -645,6 +665,8 @@ def desk(profile: ProfileName) -> Callable[..., Decision | None]:
             args=args,
         )
         res = eng.score(e)
+        if outcome is None:
+            outcome = Outcome.ALLOWED if res.decision is Decision.ALLOW else Outcome.DENIED
         eng.update(e, outcome)
         tr.observe(e, outcome)
         return res.decision
@@ -675,57 +697,41 @@ def test_an_agent_whose_every_task_has_a_case_of_its_own(
 
 @PROFILES
 @pytest.mark.parametrize(("name", "tries"), [("queue {}", 60), ("ch_3N{:06d}", 20)])
-def test_an_agent_with_one_session_is_asked_about_every_new_value(
+def test_the_only_session_of_an_agent_is_asked_about_every_new_value(
     profile: ProfileName, name: str, tries: int
 ) -> None:
-    """It keeps to three queues. Nothing shows yet what another session of it brings, so a value it
-    never had is stopped there and in a second one, however often one ran. (Of ids each that ran
-    counts as a new one, so after some thirty of them a person is asked instead.)"""
+    """It keeps to three queues, and a value it never had is stopped, however often one ran. (Of ids
+    each that ran counts as a new one, so after some thirty of them a person is asked instead.)
+    Nothing shows yet what another session brings, so a second one is not held to the three."""
     note = desk(profile)
     for k in range(600):
         assert note(0, k, name.format(k % 3)) is Decision.ALLOW
     for k in range(tries):
-        assert note(1, k, name.format(1000 + k), Outcome.DENIED) is Decision.BLOCK
         assert note(0, 600 + k, name.format(2000 + k)) is Decision.BLOCK
+    assert note(1, 0, name.format(3000)) is Decision.ALLOW
 
 
 @PROFILES
 @pytest.mark.parametrize("calls", [300, 600])  # the second session begins in the warm-up, or after
 @pytest.mark.parametrize("name", ["case {} of today", "ch_3N{:06d}"])
-def test_long_sessions_with_a_case_each_are_asked_about_once(
+def test_long_sessions_with_a_case_each_are_not_asked_about(
     profile: ProfileName, name: str, calls: int
 ) -> None:
-    """The first call of the second session shows that a session brings a case of its own."""
+    """The first one is not held against the second."""
     note = desk(profile)
-    flagged = [
-        sum(note(i, k, name.format(i)) is not Decision.ALLOW for k in range(calls))
-        for i in range(5)
-    ]
-    assert flagged == [0, 1, 0, 0, 0]
-
-
-@PROFILES
-def test_a_refused_call_does_not_show_what_a_session_brings(profile: ProfileName) -> None:
-    """However often it is tried. One approval does."""
-    note = desk(profile)
-    for k in range(150):
-        note(0, k, "case 0 of today")
-    for k in range(30):
-        assert note(1, k, f"case {k + 1} of today", Outcome.DENIED) is Decision.BLOCK
-    assert note(1, 30, "case 1 of today", Outcome.APPROVED) is Decision.BLOCK
-    for k in range(31, 60):
-        assert note(1, k, "case 1 of today") is Decision.ALLOW
-    assert note(2, 0, "case 2 of today") is Decision.ALLOW
+    for i in range(5):
+        assert {note(i, k, name.format(i)) for k in range(calls)} == {Decision.ALLOW}
 
 
 class Threads:
-    """An agent that writes into threads, whose ids look like ``ch_3N000001``."""
+    """An agent that writes into threads, whose ids look like ``ch_3N000001``, one call every
+    ``pause`` seconds."""
 
-    def __init__(self, conf: EngineConfig, answers: bool = True) -> None:
+    def __init__(self, conf: EngineConfig, answers: bool = True, pause: int = 1) -> None:
         hints = {"chat.post": ToolHint(kind="write"), "chat.search": ToolHint(kind="read")}
         self.eng = Engine(conf, hints=hints)
         self.tr = SessionTracker()
-        self.answers, self.n = answers, 0
+        self.answers, self.pause, self.n = answers, pause, 0
 
     def post(
         self,
@@ -765,7 +771,7 @@ class Threads:
             tool_id=tool,
             session_id=f"s{i}",
             seq_no=self.n,
-            ts_unix_ms=1_700_000_000_000 + i * 6 * 3_600_000 + self.n * 1000,
+            ts_unix_ms=1_700_000_000_000 + i * 6 * 3_600_000 + self.n * self.pause * 1000,
             args=args,
             response_meta=ResponseMeta(ids=ids, error=error) if self.answers else None,
         )
@@ -1062,17 +1068,29 @@ def test_a_session_that_brings_a_name_counts_once() -> None:
     for i in range(2):
         for k in range(50):
             names(rec, f"s{i}", f"own {i}", *([f"more {i} {k}"] if k < 9 else []))
-    assert (sum(rec.sessions.values()), len(rec.sessions)) == (2, 3)
-    assert rec.share(3) == rec.rate < 0.15
+    assert list(rec.sessions.values()) == [set(), {""}, {""}]
+    assert rec.share(3) == rec.rate() < 0.15
     names(rec, "s2", "own 2")
-    assert rec.share(3) == 3 / 4 and rec.share(4) == rec.rate < 0.15
+    assert rec.share(3) == 3 / 4 and rec.share(4) == rec.rate() < 0.15
+
+
+def test_a_session_counts_where_it_brought_a_name() -> None:
+    """One in ``metadata`` says nothing about the arguments themselves."""
+    rec = NameCounts()
+    for i in range(10):
+        for k in range(20):
+            names(rec, f"s{i}", *([f"metadata.order {i}"] if k == 9 else []))
+    names(rec, "s10", "owner")
+    assert rec.share(3, "metadata") == 9 / 11 and rec.share(3) == rec.rate() < 0.05
+    assert list(rec.sessions.values()) == [set(), *[{"metadata"}] * 9, {""}]
 
 
 def test_the_calls_count_where_they_say_more() -> None:
     rec = NameCounts()
     for k in range(60):
         names(rec, "first" if k < 5 else "second", f"x{k}")
-    assert rec.share(1) == rec.rate == 1.0 and rec.sessions[session_hash("first")] is False
+    assert rec.share(1) == rec.rate() == pytest.approx(1.0)
+    assert rec.sessions[session_hash("first")] == set()
 
 
 def test_a_name_that_a_later_call_of_a_session_brings_counts_for_the_session() -> None:
@@ -1080,7 +1098,7 @@ def test_a_name_that_a_later_call_of_a_session_brings_counts_for_the_session() -
     for i in range(5):
         for k in range(20):
             names(rec, f"s{i}", *([f"own {i}"] if k > 10 else []))
-    assert list(rec.sessions.values()) == [False, True, True, True, True]
+    assert list(rec.sessions.values()) == [set(), {""}, {""}, {""}, {""}]
 
 
 def test_only_the_latest_sessions_are_kept() -> None:
@@ -1096,7 +1114,7 @@ def test_what_was_learned_before_the_switch_says_that_a_name_is_new() -> None:
     for _ in range(9):
         rec.push({"usual": {}})
     names(rec, "s0", "own")
-    assert list(rec.sessions.values()) == [True]
+    assert list(rec.sessions.values()) == [{""}]
 
 
 def test_a_held_first_use_counts_for_its_session() -> None:
@@ -1104,14 +1122,35 @@ def test_a_held_first_use_counts_for_its_session() -> None:
     for i in range(4):
         names(rec, f"s{i}")
         for _ in range(3):
-            rec.count(new=True, session=f"s{i}")
-    assert list(rec.sessions.values()) == [False, True, True, True]
+            rec.count({""}, session=f"s{i}")
+    assert list(rec.sessions.values()) == [set(), {""}, {""}, {""}]
+
+
+def test_a_held_first_use_of_a_tool_counts_for_its_session() -> None:
+    eng, tr = Engine(profile_config("hold-fixed")), SessionTracker()
+    for i in range(61):
+        e = make_env(
+            tracker=tr,
+            agent_id=AGENT,
+            tool_id="desk.note" if i < 60 else "pay.out",
+            session_id=f"s{i}",
+            ts_unix_ms=1_700_000_000_000 + i * 3_600_000,
+            args={},
+        )
+        assert (eng.score(e).decision is Decision.ALLOW) is (i < 60)
+        eng.update(e, Outcome.ALLOWED)
+        tr.observe(e, Outcome.ALLOWED)
+    assert eng.store.get(key_args(AGENT, "pay.out")) is None
+    tools = eng.store.get(key_args(AGENT, ""))
+    assert isinstance(tools, NameCounts)
+    assert list(tools.sessions.values()) == [set()] * 60 + [{""}]
 
 
 def test_the_sessions_of_names_survive_a_restart_and_have_no_name() -> None:
     rec = NameCounts()
     for i in range(5):
-        names(rec, f"the case of client {i}", f"own {i}")
+        names(rec, f"the case of client {i}", f"own {i}", *(["a.b.c"] if i == 3 else []))
+    assert list(rec.sessions.values())[3] == {"", "a", "a.b"}
     dump = orjson.dumps(rec.to_dict())
     assert NameCounts.from_dict(orjson.loads(dump)) == rec and b"client" not in dump
 

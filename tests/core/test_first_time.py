@@ -573,12 +573,37 @@ def test_so_do_names_that_are_each_used_a_few_times(times: int) -> None:
     assert asks[0] and not any(asks[12 * times :])
 
 
+@pytest.mark.parametrize("cfg", [ON, EACH.replace(learn_per_call=True)])
+@pytest.mark.parametrize("outcome", [Outcome.APPROVED, Outcome.ALLOWED])
+def test_names_that_are_data_say_nothing_about_another_place(
+    cfg: EngineConfig, outcome: Outcome
+) -> None:
+    """Every payment has an order of its own in ``metadata``. A payee beside that object, or in
+    another one, is as new as ever."""
+    eng = known(cfg)
+    usual: dict[str, Any] = {"labels": {"team": "a"}}
+    order: dict[str, Any]
+    for i in range(120):
+        order = {} if i < 60 else {"metadata": {f"order {i}": "x"}}
+        send(eng, payment(**usual, **order), Outcome.APPROVED if i < 60 else outcome)
+    order = {"metadata": {"order 1000": "x"}}
+    assert send(eng, payment(**usual, **order), Outcome.DENIED).decision is Decision.ALLOW
+    for more, name in (
+        ({**usual, "payee": STRANGER}, "payee"),
+        ({"labels": {"team": "a", "payee": STRANGER}}, "labels.payee"),
+        ({**usual, "pay_out": {"to": STRANGER}}, "pay_out.to"),
+    ):
+        res = send(eng, payment(**more, **order), Outcome.DENIED)
+        assert res.decision is ASK
+        assert [p.field for p in res.per_detector if p.score >= LINE] == [name]
+
+
 def test_what_was_new_long_ago_does_not_count() -> None:
     """A tool whose arguments were all new at first, and are all known by now."""
     eng = Engine(ON, hints=HINTS)
     for i in range(300):
         send(eng, payment(i, **{f"x{i % 60}": 1}), Outcome.APPROVED)
-    assert counts(eng).rate < 0.01
+    assert counts(eng).rate() < 0.01
     assert asked(send(eng, payment(payee=STRANGER))) == [("argument", "payee")]
 
 
@@ -605,19 +630,29 @@ def test_a_held_call_counts_once_for_the_names_it_brings() -> None:
     """However many they are, and beside an amount that is held for its size all the same. A text of
     a new kind brings no name."""
     eng, n = known(EACH), 60
-    assert (counts(eng).n, counts(eng).rate) == (n, 0.0)
+    assert (counts(eng).n, counts(eng).rate()) == (n, 0.0)
     for i, args in enumerate(
         (payment(payee=STRANGER), payment(memo="x", note="y"), payment(amount=900_000, bank="z")),
         start=1,
     ):
         send(eng, args)
-        assert (counts(eng).n, round(counts(eng).fresh)) == (n + i, i)
+        assert (counts(eng).n, round(counts(eng).fresh[""][0])) == (n + i, i)
     send(eng, payment(payee=STRANGER))  # the same again is not new
     for args in (payment(amount="90_000"), payment(to="my sister"), payment(to="x" * 50)):
         assert asked(send(eng, args)) != []
     assert counts(eng).n == n + 3
     assert counts(eng, "").n == 2 * n
     assert "payee" not in counts(eng).seen
+
+
+def test_a_held_call_counts_where_its_names_are_new() -> None:
+    """The first order brings the object they stand in. The next two are new in there only."""
+    eng = known(EACH)
+    send(eng, payment(metadata={"order 1": "x"}), Outcome.APPROVED)
+    assert counts(eng).fresh == {"": (1.0, 61), "metadata": (1.0, 61)}
+    assert asked(send(eng, payment(metadata={"order 2": "x", "order 3": "x"}))) != []
+    assert counts(eng).n == 62 and counts(eng).fresh[""] == (1.0, 61)
+    assert round(counts(eng).fresh["metadata"][0]) == 2
 
 
 def test_names_past_those_a_person_reads_count_as_well() -> None:
@@ -627,7 +662,7 @@ def test_names_past_those_a_person_reads_count_as_well() -> None:
         send(eng, dict.fromkeys(usual, i % 50 + 40), Outcome.APPROVED)
     res = send(eng, {**dict.fromkeys(usual, "90_000"), "payee": STRANGER})
     assert asked(res) == [*(("text", x) for x in usual), ("more", None)]
-    assert (counts(eng).n, round(counts(eng).fresh)) == (61, 1)
+    assert (counts(eng).n, round(counts(eng).fresh[""][0])) == (61, 1)
 
 
 # -- a tool ----------------------------------------------------------------------------------------
@@ -663,10 +698,10 @@ def test_a_tool_is_learned_once_and_for_all(monkeypatch: pytest.MonkeyPatch) -> 
 
 def test_a_held_first_use_of_a_tool_counts_among_the_agents_tools() -> None:
     eng = handyman()
-    n, rate = counts(eng, "").n, counts(eng, "").rate
+    n, rate = counts(eng, "").n, counts(eng, "").rate()
     send(eng, {"account": STRANGER}, tool="pay.payout")
     assert counts(eng, "").n == n + 1
-    assert counts(eng, "").rate > rate + 0.01
+    assert counts(eng, "").rate() > rate + 0.01
     assert eng.store.get(key_args(AGENT, "pay.payout")) is None
 
 
@@ -838,17 +873,17 @@ def push(rec: NameCounts, *names: str) -> None:
 def test_the_rate_is_that_of_the_latest_calls() -> None:
     """Of all calls while they are few. The first has only new names, which says nothing."""
     rec = NameCounts()
-    assert rec.rate == 0.0
+    assert rec.rate() == 0.0
     for i in range(9):
         push(rec, "often", *(["a", "b"] if i == 4 else []))
-        assert (rec.rate > 0.0) is (i >= 4)
-    assert rec.rate == pytest.approx(1 / 8, abs=0.01)
+        assert (rec.rate() > 0.0) is (i >= 4)
+    assert rec.rate() == pytest.approx(1 / 8, abs=0.01)
     for i in range(1000):
         push(rec, "often", *([f"n{i}"] if i % 4 == 0 else []))
-    assert rec.rate == pytest.approx(0.25, abs=0.02)
+    assert rec.rate() == pytest.approx(0.25, abs=0.02)
     for _ in range(500):
         push(rec, "often")
-    assert rec.rate < 1e-4 and rec.n == 1509
+    assert rec.rate() < 1e-4 and rec.n == 1509
 
 
 def test_a_name_is_new_until_it_holds_a_value() -> None:
@@ -856,11 +891,55 @@ def test_a_name_is_new_until_it_holds_a_value() -> None:
     rec = NameCounts()
     for _ in range(9):
         rec.push({"a": {}, "copies[]": None})
-    assert rec.rate == 0.0
+    assert rec.rate() == 0.0 and rec.is_new("copies[]", holds=True)
+    assert not rec.is_new("copies[]", holds=False) and rec.is_new("b", holds=False)
     rec.push({"a": {}, "copies[]": {}})
-    assert rec.fresh == 1.0
+    assert rec.fresh == {"": (1.0, 10)} and not rec.is_new("copies[]", holds=True)
     rec.push({"a": {}, "copies[]": {}})
-    assert rec.fresh < 1.0
+    assert rec.fresh == {"": (1.0, 10)}
+
+
+def test_a_name_is_new_in_the_part_of_it_that_is_known() -> None:
+    """The next order is new among the orders and not among the arguments. An object nobody had is
+    new where it stands, and so is all that is in it."""
+    rec = NameCounts()
+    push(rec, "to", "metadata.order 1", "lines[].amount", "lines[].tax.rate", "x.y.z")
+    new = ["cc", "metadata.order 2", "lines[].tax.sum", "lines[].fee.sum", "to.id", "a.b.c", "x.z"]
+    assert rec.places(new) == {
+        "cc": [""],
+        "metadata.order 2": ["metadata"],
+        "lines[].tax.sum": ["lines[].tax"],
+        "lines[].fee.sum": ["lines[]", "lines[].fee"],
+        "to.id": ["", "to"],
+        "a.b.c": ["", "a", "a.b"],
+        "x.z": ["x"],
+    }
+
+
+def test_each_place_has_its_own_rate() -> None:
+    rec = NameCounts()
+    for i in range(101):
+        push(rec, "to", *([f"orders.{i}"] if i % 4 == 0 else []), *(["cc"] if i == 60 else []))
+    assert rec.rate("orders") == pytest.approx(0.25, abs=0.03)
+    assert rec.rate() == pytest.approx(0.98**40 * (1 - 0.98) / (1 - 0.98**100), rel=0.01)
+    assert rec.rate("lines[]") == 0.0
+
+
+def test_a_new_object_counts_in_itself_as_well() -> None:
+    """Or its first name would be missing from the names it brings."""
+    rec = NameCounts()
+    push(rec, "to")
+    push(rec, "to", "orders.1")
+    assert rec.rate() == rec.rate("orders") == 1.0
+    push(rec, "to", "orders.2")
+    assert rec.rate() < 0.5 < rec.rate("orders") == pytest.approx(1.0)
+
+
+def test_the_dots_of_a_tools_id_are_no_place() -> None:
+    rec = NameCounts()
+    for i in range(20):
+        rec.push({"crm.find": {}, f"lab.test_{i}": {}}, nested=False)
+    assert list(rec.fresh) == [""] and rec.rate() == pytest.approx(1.0)
 
 
 def test_the_share_of_a_kind_is_that_of_the_latest_uses() -> None:
@@ -882,7 +961,21 @@ def test_the_names_kept_are_bounded() -> None:
         push(rec, f"n{i}")
     assert len(rec.seen) == NAMES_MAX
     assert "usual" in rec.seen and f"n{NAMES_MAX + 49}" in rec.seen and "n0" not in rec.seen
-    assert rec.n == NAMES_MAX + 53 and rec.rate > 0.99  # dropped ones were new too
+    assert rec.n == NAMES_MAX + 53 and rec.rate() > 0.99  # dropped ones were new too
+
+
+def test_the_places_kept_are_bounded() -> None:
+    """Also those of one session. What went longest without a new name goes first, so the arguments
+    themselves are always among them."""
+    rec = NameCounts()
+    rec.push({"usual": {}}, session="s0")
+    for i in range(NAMES_MAX + 20):
+        rec.push({f"object {i}.x": {}}, session="s1")
+    assert len(rec.fresh) == NAMES_MAX
+    assert {"", f"object {NAMES_MAX + 19}"} < set(rec.fresh) and "object 0" not in rec.fresh
+    assert rec.rate() == pytest.approx(1.0)
+    first, second = rec.sessions.values()
+    assert first == set() and len(second) == NAMES_MAX and "" in second
 
 
 def test_a_full_record_keeps_its_names_while_nothing_new_comes() -> None:
@@ -899,7 +992,9 @@ def test_the_record_round_trip() -> None:
         push(rec, "a")
     rec.push({"a": {"text": ["1,200"], "plain": ["1,200"]}, "c": {"true": []}}, 0.15)
     assert (rec.n, {k: u.n for k, u in rec.seen.items()}) == (11, {"a": 11, "b": 1, "c": 1})
-    assert rec.rate > 0.0 and list(rec.seen["a"].texts) == ["1,200"]
+    assert rec.rate() > 0.0 and list(rec.seen["a"].texts) == ["1,200"]
+    push(rec, "d.x.y")
+    assert set(rec.fresh) == {"", "d", "d.x"}
     assert NameCounts.from_dict(json.loads(json.dumps(rec.to_dict()))) == rec
     assert key_args("a1", "") != key_args("a1", PAY)
 

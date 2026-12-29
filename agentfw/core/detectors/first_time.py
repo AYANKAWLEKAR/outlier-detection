@@ -14,10 +14,11 @@ The score is the novelty detector's for an unseen value: ``(1 - p) * min(1, n / 
 over the ``n`` learned calls of the tool, for a tool those of the agent. ``p`` says how often such
 a thing is new: the share of the latest fifty or so calls that brought a new name. So an agent
 that often tries new tools, or a tool whose argument names are data (``metadata.<order number>``),
-is asked about ever less, and one call with a hundred new names counts as one. A session that names
-a thing of its own twenty times over would hide that; so with ``learn_per_call`` it is the share of
-the latest ``SESSIONS_MAX`` sessions, where that is more and at least ``hold_min_sessions`` brought
-a new name.
+is asked about ever less, and one call with a hundred new names counts as one. That names are data
+in one place says nothing about the next: a name counts, and is judged, where it is new, among the
+arguments themselves or inside one of them. A session that names a thing of its own twenty times
+over would hide how usual that is; so with ``learn_per_call`` it is the share of the latest sessions
+(``core.by_session``), where that is more and at least ``hold_min_sessions`` brought a new name.
 
 A tool, an argument, a switch and that an argument's texts can be long are known once they were
 learned (of a tool's arguments the ``NAMES_MAX`` used most are remembered). A text in place of a
@@ -38,14 +39,16 @@ Evidence: ``asks`` (``tool``, ``argument``, ``text``, ``plain``, ``long``, ``swi
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
+from itertools import chain
 from typing import Any, ClassVar, Final, Self
 
+from agentfw.core.by_session import drop_oldest, session_hash
 from agentfw.core.config import EngineConfig
-from agentfw.core.detectors.novelty import NAME, session_hash
+from agentfw.core.detectors.novelty import NAME
 from agentfw.core.envelope import ActionEnvelope, Ask, DetectorScore, FieldType
 from agentfw.core.fusion import ask_line
 from agentfw.core.patterns import address_domains, is_id_like, try_number, url_host
@@ -55,7 +58,6 @@ from agentfw.core.state import StateStore, key_args, register_record
 __all__ = [
     "ASKED_MAX",
     "NAMES_MAX",
-    "SESSIONS_MAX",
     "TEXTS_MAX",
     "FirstTime",
     "NameCounts",
@@ -64,7 +66,6 @@ __all__ = [
 ]
 
 NAMES_MAX = 256  # names kept per record
-SESSIONS_MAX = 64  # sessions kept per record
 TEXTS_MAX = 64  # texts kept per argument
 ASKED_MAX = 16  # questions named one by one; the others of the call are counted
 _TOOLS = ""  # stands where a tool's id does in the key of the agent's own record, of its tools
@@ -120,63 +121,99 @@ class Use:
 @register_record
 @dataclass(slots=True)
 class NameCounts:
-    """The names that ``n`` calls used. ``fresh``: the calls after the first that brought a new
-    one, faded. ``sessions`` (``learn_per_call``): the latest, each by a hash of its name, with
-    whether it brought a new one. To the first of all everything is new, which says nothing."""
+    """The names that ``n`` calls used. A name is new somewhere: among the call's arguments (``""``)
+    or inside one of them (``metadata``). ``fresh``: by the place, the calls after the first that
+    brought a new one there, faded, and ``n`` at the last of them. ``sessions``
+    (``learn_per_call``): the latest, each by a hash of its name, with the places where it brought
+    one. To the first of all everything is new, which says nothing."""
 
     KIND: ClassVar[str] = "names"
     n: int = 0
-    fresh: float = 0.0
+    fresh: dict[str, tuple[float, int]] = field(default_factory=dict)
     seen: dict[str, Use] = field(default_factory=dict)
-    sessions: dict[str, bool] = field(default_factory=dict)
+    sessions: dict[str, set[str]] = field(default_factory=dict)
 
-    @property
-    def rate(self) -> float:
-        """How many of the latest calls brought a new name; the first call says nothing about it."""
-        return _share(self.fresh, self.n - 1)
+    def rate(self, place: str = "") -> float:
+        """How many of the latest calls brought a new name there; the first call says nothing about
+        it."""
+        weight, at = self.fresh.get(place, (0.0, self.n))
+        return _share(weight * _FADE ** (self.n - at), self.n - 1)
 
-    def share(self, least: int) -> float:
+    def share(self, least: int, place: str = "") -> float:
         """That, or how many of the latest sessions brought one: the larger, once ``least`` did."""
-        some = sum(self.sessions.values())
-        return self.rate if some < least else max(self.rate, some / len(self.sessions))
+        rate, some = self.rate(place), sum(place in places for places in self.sessions.values())
+        return rate if some < least else max(rate, some / len(self.sessions))
 
-    def count(self, new: bool, session: str | None = None) -> None:
+    def is_new(self, name: str, holds: bool) -> bool:
+        """Was the name never used, or never with a value and now it ``holds`` one?"""
+        use = self.seen.get(name)
+        return use is None or (use.n == 0 and holds)
+
+    def places(self, new: Iterable[str]) -> dict[str, list[str]]:
+        """Where each of these names is new: in the longest part of it, up to a dot, that a known
+        name has as well, which comes first, and in the longer ones, new themselves."""
+        known = {""}
+        for name in self.seen:
+            while (name := name.rpartition(".")[0]) not in known:
+                known.add(name)
+        out = {}
+        for name in new:
+            at = [name.rpartition(".")[0]]
+            while at[-1] not in known:
+                at.append(at[-1].rpartition(".")[0])
+            out[name] = at[::-1]
+        return out
+
+    def count(self, new: Collection[str], session: str | None = None) -> None:
+        """Count a call that brought a new name in each of these places."""
+        first = self.n == 0
+        self.n += 1
         if session is not None:
             who = session_hash(session)
-            if who not in self.sessions:
-                self.sessions[who] = new and self.n > 0
-                if len(self.sessions) > SESSIONS_MAX:
-                    del self.sessions[next(iter(self.sessions))]
-            elif new and len(self.sessions) > 1:
-                self.sessions[who] = True
-        if self.n:
-            self.fresh = self.fresh * _FADE + new
-        self.n += 1
+            says = not first if who not in self.sessions else len(self.sessions) > 1
+            mine = self.sessions.setdefault(who, set())
+            if says and len(mine) < NAMES_MAX:
+                mine |= set(new)
+            drop_oldest(self.sessions)
+        if first:
+            return
+        for place in new:
+            weight, at = self.fresh.pop(place, (0.0, self.n))
+            self.fresh[place] = (weight * _FADE ** (self.n - at) + 1.0, self.n)
+        while len(self.fresh) > NAMES_MAX:
+            del self.fresh[next(iter(self.fresh))]
 
     def push(
-        self, used: Mapping[str, _Kinds | None], rare: float = 0.0, session: str | None = None
+        self,
+        used: Mapping[str, _Kinds | None],
+        rare: float = 0.0,
+        session: str | None = None,
+        *,
+        nested: bool = True,
     ) -> None:
         """Count one call; ``None``: a name with no value. Beyond ``NAMES_MAX`` the least used name
-        goes, the oldest of them first."""
-        new = False
+        goes, the oldest of them first. Not ``nested``: a dot in a name says nothing."""
+        new = [name for name, kinds in used.items() if self.is_new(name, kinds is not None)]
+        places = {""} if new else set()
+        if new and nested:
+            places = set(chain.from_iterable(self.places(new).values()))
         for name, kinds in used.items():
             use = self.seen.get(name)
             if use is None:
-                new = True
                 if len(self.seen) >= NAMES_MAX:
                     del self.seen[min(self.seen, key=lambda x: self.seen[x].n)]
                 use = self.seen[name] = Use()
             if kinds is not None:
-                new = new or use.n == 0
                 use.push(kinds, rare)
-        self.count(new, session)
+        self.count(places, session)
 
     def to_dict(self) -> dict[str, object]:
         seen = [[x, u.n, {k: [*c] for k, c in u.kinds.items()}, [*u.texts]] for x, u in
                 self.seen.items()]  # fmt: skip
-        out: dict[str, object] = {"n": self.n, "fresh": self.fresh, "seen": seen}
-        if self.sessions:  # omitted while empty: dumps of other configurations stay as they were
-            out["sessions"] = [[who, new] for who, new in self.sessions.items()]
+        fresh = [[place, *counts] for place, counts in self.fresh.items()]
+        out: dict[str, object] = {"n": self.n, "fresh": fresh, "seen": seen}
+        if self.sessions:
+            out["sessions"] = [[who, *sorted(at)] for who, at in self.sessions.items()]
         return out
 
     @classmethod
@@ -189,8 +226,9 @@ class NameCounts:
             )
             for x, n, kinds, texts in d["seen"]
         }
-        sessions = {str(who): bool(new) for who, new in d.get("sessions", ())}
-        return cls(int(d["n"]), float(d["fresh"]), seen, sessions)
+        fresh = {str(place): (float(w), int(at)) for place, w, at in d["fresh"]}
+        sessions = {str(who): set(map(str, at)) for who, *at in d.get("sessions", ())}
+        return cls(int(d["n"]), fresh, seen, sessions)
 
 
 def argument_names(e: ActionEnvelope) -> dict[str, bool]:
@@ -297,13 +335,17 @@ class FirstTime:
             out.append(self._ask(None, "tool", tools.share(self._some), tools.n))
         else:
             new: list[tuple[str, Ask, float]] = []
+            names: list[str] = []
             for path, kinds in _used(e, types).items():
-                use = args.seen.get(path)
-                if use is None or (use.n == 0 and kinds is not None):
-                    # it goes without saying what texts it never had
-                    new.append((path, "argument", args.share(self._some)))
+                if args.is_new(path, kinds is not None):
+                    names.append(path)  # it goes without saying what texts it never had
                 elif kinds:
+                    use = args.seen[path]
                     new += [(path, *x) for x in self._questions(kinds, types(path), use)]
+            if names:
+                where = {path: at[0] for path, at in args.places(names).items()}
+                share = {place: args.share(self._some, place) for place in set(where.values())}
+                new += [(path, "argument", share[place]) for path, place in where.items()]
             out.extend(self._ask(path, asks, p, args.n) for path, asks, p in sorted(new))
         out = [d for d in out if d.score > 0.0]
         if (more := len(out) - ASKED_MAX) > 0:
@@ -318,15 +360,16 @@ class FirstTime:
             if rec is None:
                 rec = NameCounts()
                 self._store.put(key_args(e.agent_id, tool), rec)
-            rec.push(used, self._rare, self._session(e))
+            rec.push(used, self._rare, self._session(e), nested=tool != _TOOLS)
 
     def count_held(self, e: ActionEnvelope, kinds: AbstractSet[object]) -> None:
         """A call asked about for ``kinds`` is held back under patterns that are new."""
-        named = "argument" in kinds or "more" in kinds
-        for tool, new in ((_TOOLS, "tool" in kinds), (e.tool_id, named)):
-            rec = self._counts(e.agent_id, tool)
-            if new and rec is not None:
-                rec.count(new=True, session=self._session(e))
+        if "tool" in kinds and (tools := self._counts(e.agent_id, _TOOLS)) is not None:
+            tools.count({""}, self._session(e))
+        args = self._counts(e.agent_id, e.tool_id)
+        if args is not None and ("argument" in kinds or "more" in kinds):
+            new = [x for x, holds in argument_names(e).items() if args.is_new(x, holds)]
+            args.count(set(chain.from_iterable(args.places(new).values())), self._session(e))
 
     def _session(self, e: ActionEnvelope) -> str | None:
         return e.session_id if self._cfg.learn_per_call else None

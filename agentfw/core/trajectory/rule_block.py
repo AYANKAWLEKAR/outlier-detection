@@ -14,8 +14,9 @@ values than it holds, or a restart from an older dump), a value that was read ca
 a break is no clear one. The same goes for the lookup rule under ``strict_rules``, which asks which
 calls named the id. There the threshold does not block on a guess either (``without_guess``): a
 person is asked. With ``rule_block`` alone a score over the threshold blocks as without it.
-``backed_up`` belongs to ``lenient_reads``: a declared read's place in the order, and a record it
-never read before, count only next to another reason.
+``backed_up`` belongs to ``lenient_reads`` and ``learn_per_call``: a declared read's place in the
+order, a record it never read before, and a new value where new ones are usual count only next to
+another reason.
 
 Pure. No new number: the read part applies ``prereq_min_n`` and ``prereq_rate`` before it names a
 path; an id's rate is 0 below ``flow_min_obs`` and is compared with ``gate_flow_rate``, as in the
@@ -93,11 +94,11 @@ def without_guess(
 
 
 def backed_up(per: Sequence[DetectorScore], cfg: EngineConfig) -> tuple[DetectorScore, ...]:
-    """``lenient_reads``: the scores, where one that only backs up another (evidence ``supports``)
-    is 0 unless there is another. A declared read's place in the order needs a burst of calls: what
-    is stopped for a missing look-up must be able to look up, but many reads out of order are how
-    data is carried off. A record it never read before needs any other reason (``"any"``). A score
-    that only asks is none: it stands by itself."""
+    """The scores, where one that only backs up another (evidence ``supports``) is 0 unless there is
+    another. A declared read's place in the order needs a burst of calls: what is stopped for a
+    missing look-up must be able to look up, but many reads out of order are how data is carried
+    off. A record it never read before, and a new value where many sessions bring one, need any
+    other reason (``"any"``). A score that only asks is none: it stands by itself."""
     if not any(d.score > 0.0 and "supports" in d.evidence for d in per):
         return tuple(per)
     reasons = {

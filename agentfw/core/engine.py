@@ -85,9 +85,10 @@ default. The first five need ``"hold"``:
   before it began (``SequenceDetector._required``).
 - ``lenient_reads``: a tool declared a read is stopped neither for its place in the order nor for a
   record it never read before, up to a number a day (``core.detectors.novelty``).
-- ``learn_per_call``: one call is one example, however long a list it carries; a value counts as
-  used again once a second session uses it, and a session counts each value once. It concerns every
-  count of values.
+- ``learn_per_call``: one call is one example, however long a list it carries, and what a session
+  does again says nothing new. It concerns every count of values, and how usual a new value, a
+  look-up, a read before a write and a new name are goes by how many sessions have one
+  (``core.by_session``).
 - ``strict`` alone: ``seq_read_index`` and ``rule_block`` (A4), without which the read rule and the
   block for a clear break do not exist.
 
@@ -366,7 +367,8 @@ class _Pattern(NamedTuple):
 
     key: str  # in the hold table
     asks: object  # what the reason asks about, when it does no more than ask
-    count_path: str | None  # the path whose new values it counts among (revision 2)
+    count_path: str | None  # the path to which it is a new value (revision 2)
+    counts: bool  # whether the value counts as one there, or only its session as one that has some
 
 
 _Scored = tuple[
@@ -1074,7 +1076,7 @@ class Engine:
             _Pattern(
                 pattern_key(e, per, self.cfg, d),
                 None if d is None else d.evidence.get("asks"),
-                self._nov_count_path(e, d, view),
+                *self._nov_count(d, view),
             )
             for d in hits
         )
@@ -1085,17 +1087,20 @@ class Engine:
         if self._first is not None:
             self._first.count_held(e, {p.asks for p in new})
         for p in new:
-            if p.count_path is not None and self._novelty is not None:
-                path = p.count_path
-                values = e.flat_args.get(path) or e.derived.get(path, ())
-                self._novelty.count_unseen(e.agent_id, e.tool_id, path, values, e.session_id)
-                self._hold_stats["nov_counted"] += 1
+            if p.count_path is None or self._novelty is None:
+                continue
+            path = p.count_path
+            if not p.counts:
+                self._novelty.note_new(e.agent_id, e.tool_id, path, e.session_id)
+                continue
+            values = e.flat_args.get(path) or e.derived.get(path, ())
+            self._novelty.count_unseen(e.agent_id, e.tool_id, path, values, e.session_id)
+            self._hold_stats["nov_counted"] += 1
 
-    def _nov_count_path(
-        self, e: ActionEnvelope, hit: DetectorScore | None, view: _CallTypes
-    ) -> str | None:
-        """The path revision 2 counts if the call is held for ``hit`` under a new key, else
-        ``None``: one of the chosen types, or any where a second session has not been seen yet."""
+    def _nov_count(self, hit: DetectorScore | None, view: _CallTypes) -> tuple[str | None, bool]:
+        """The path of which a call held for ``hit`` under a new key names a new value, and whether
+        the value counts as one (revision 2: on paths of the chosen types). With
+        ``learn_per_call`` its session counts on a path of any type."""
         if (
             hit is None
             or not self._nov_count_types
@@ -1104,11 +1109,9 @@ class Engine:
             or "type_violation" in hit.evidence
             or "asks" in hit.evidence
         ):
-            return None
-        if view.types.get(hit.field) in self._nov_count_types:
-            return hit.field
-        second = self._novelty is not None and self._novelty.is_second(e, hit.field)
-        return hit.field if second else None
+            return None, False
+        counts = view.types.get(hit.field) in self._nov_count_types
+        return hit.field if counts or self.cfg.learn_per_call else None, counts
 
     def _view(self, e: ActionEnvelope) -> _CallTypes:
         base = TypeView(self.inference, e.agent_id, e.tool_id)
@@ -1123,7 +1126,7 @@ class Engine:
         per: list[DetectorScore] = []
         for d in self._detectors:
             per.extend(d.score(e, view))
-        if self.cfg.lenient_reads:
+        if self.cfg.lenient_reads or self.cfg.learn_per_call:
             per = list(backed_up(per, self.cfg))
         if self._first is not None:
             per.extend(self._first.score(e, view))
