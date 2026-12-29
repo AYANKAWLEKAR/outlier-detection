@@ -24,6 +24,7 @@ from tests.replay_log.logs import (
     pay_back,
     refunds,
     report,
+    word,
 )
 
 LISTED: Final = {"result_ids": [charge(1)]}
@@ -47,6 +48,26 @@ def test_a_case_that_only_its_own_session_names(times: int, tmp_path: Path) -> N
     ]
     text = late(report(tmp_path, lines))
     assert text.endswith("0 of 200 calls blocked, 0 sent to a person.")
+
+
+def test_one_case_after_the_other_in_a_session_that_never_ends(tmp_path: Path) -> None:
+    lines = [
+        call(ts=T0 + i * 360 * MINUTE + n * MINUTE, args={"case": f"case-{i}"})
+        for i in range(140)
+        for n in range(10)
+    ]
+    text = late(report(tmp_path, lines))
+    assert "the value of `case` is not one of the usual ones. 0 blocked, 900 sent to a pers" in text
+
+
+def test_an_argument_that_each_session_names_in_its_own_way(tmp_path: Path) -> None:
+    """The name of a file or a flag, say. Once three sessions brought one, nobody is asked."""
+    lines = [
+        call(ts=T0 + i * 360 * MINUTE + n * MINUTE, session=i, args={f"set_{word(i)}": n % 3})
+        for i in range(140)
+        for n in range(5)
+    ]
+    assert late(report(tmp_path, lines)).endswith("0 of 200 calls blocked, 0 sent to a person.")
 
 
 def test_the_day_after_a_busy_one(tmp_path: Path) -> None:
@@ -185,6 +206,38 @@ def test_how_often_something_was_looked_up_decides_what_happens(
         assert f"`charge` of `{REFUND}` was looked up earlier in the session in {share} %" in text
         words = "the value of `charge` was not looked up earlier in the session; it usually is"
         assert f"{words}. {said} sent to a person, in 1 session, first at line 502" in late(text)
+
+
+def in_parts(looked_up: bool) -> list[dict[str, Any]]:
+    """Two hundred sessions that each refund a charge of their own in ten parts."""
+    first = {"result_ids": [charge(1)]}
+    return [
+        call(ts=T0 + i * 72 * MINUTE + n * MINUTE, session=i)
+        | (refund(charge=charge(i), amount=40 + (i + n) % 9) if n else first)
+        | ({"result_ids": [charge(i)]} if looked_up and not n else {})
+        for i in range(200)
+        for n in range(11)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("profile", "looked_up", "given"),
+    [
+        ("default", "in 100 % of 1,990 cases", "in 90 % of 1,990 cases"),
+        ("hold-fixed", "in 100 % of 199 cases", None),
+        ("strict", "in 100 % of 199 cases", None),
+    ],
+)
+def test_a_session_that_names_an_id_ten_times_is_one_case(
+    profile: str, looked_up: str, given: str | None, tmp_path: Path
+) -> None:
+    """One that was given its charge did not look it up nine times."""
+    for way, words in ((True, looked_up), (False, given)):
+        text = report(tmp_path, in_parts(way), "--profile", profile)
+        rule = re.search(f"`charge` of `{REFUND}` was looked up earlier in the session (.*).", text)
+        assert (rule and rule[1]) == words
+        if profile != "default":
+            assert late(text).endswith("0 of 1,700 calls blocked, 0 sent to a person.")
 
 
 # -- what is learned ------------------------------------------------------------------------------

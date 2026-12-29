@@ -65,6 +65,12 @@ def odd(*calls: dict[str, Any], gap: int = MINUTE) -> list[dict[str, Any]]:
     return [call(ts=ts + n * gap, session="odd") | x for n, x in enumerate(calls)]
 
 
+def word(i: int) -> str:
+    """A name of its own for each number up to a thousand, without a digit in it."""
+    parts = ("am", "ber", "cor", "del", "fin", "gar", "hol", "jun", "kel", "lum")
+    return "".join(parts[i // 10**k % 10] for k in range(3))
+
+
 def write(path: Path, lines: Iterable[object], end: bytes = b"\n") -> Path:
     """Text and bytes stand as they are, everything else as JSON."""
     raw = (x.encode() if isinstance(x, str) else x for x in lines)

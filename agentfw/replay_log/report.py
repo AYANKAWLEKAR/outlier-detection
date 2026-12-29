@@ -308,12 +308,12 @@ def _learned(s: Summary, names: _Names, cfg: EngineConfig) -> list[str]:
     ]
     with_rules, checks = [(name, a.rules) for name, a in ranked if a.rules], list(_KEEPS)
     text.append(
-        "The rules below are those at the end of the log. Their numbers count the calls that were "
-        "learned."
+        "The rules below are those at the end of the log. Their numbers count what was learned as "
+        "normal."
         if with_rules
         else "No rule holds at the end of the log. That takes at least "
         f"{cfg.prereq_min_n} calls of a tool that nearly always come after the same other tool, or "
-        f"at least {cfg.flow_min_obs} whose ids were mostly looked up before."
+        f"at least {cfg.flow_min_obs} cases of an id that was mostly looked up before."
     )
     for name, rules in with_rules[:_RULES]:
         best = sorted(rules, key=lambda r: (checks.index(r.check), -r.n))

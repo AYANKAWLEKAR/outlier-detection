@@ -78,7 +78,7 @@ a day counts only once the same came up in at least 1 in 10 of the agent's sessi
 day, or of the day before if it had more. Some are learned at once, while the agent or the tool is \
 new.
 
-The rules below are those at the end of the log. Their numbers count the calls that were learned.
+The rules below are those at the end of the log. Their numbers count what was learned as normal.
 
 Rules of `support-bot`:
 
@@ -550,8 +550,8 @@ def test_how_many_calls_a_rule_takes(tmp_path: Path) -> None:
     none, look_up, both = (section(report(tmp_path, refunds(n)), LEARNED) for n in (29, 30, 50))
     assert none.endswith(
         "No rule holds at the end of the log. That takes at least 50 calls of a tool that nearly "
-        "always come after the same other tool, or at least 20 whose ids were mostly looked up "
-        "before."
+        "always come after the same other tool, or at least 20 cases of an id that was mostly "
+        "looked up before."
     )
     assert "in 100 % of 20 cases." in look_up and "comes after" not in look_up
     assert "in 100 % of 50 calls." in both
