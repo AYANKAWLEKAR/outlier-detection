@@ -283,10 +283,15 @@ def test_score_matches_post_advance_state() -> None:
         ("refund.amount", True),
         ("items[].amount", True),
         ("total", True),
+        ("Amount", True),
+        ("order.TOTAL_due", True),
         ("account", False),
         ("discount", False),
         ("count", False),
         ("fee", False),
+        ("subtotal", False),
+        ("paramount", False),
+        ("total.pages", False),
     ],
 )
 def test_money_keys(path: str, money: bool) -> None:
@@ -300,6 +305,12 @@ def test_money_hint_adds_sum_key() -> None:
     det = new_det(hints={TOOL: ToolHint(field_hints={"fee": "money"})})
     det.update(env(T0, {"fee": 12.5}), TYPES)
     assert det._store.get(key_vel(AGENT, TOOL, "fee")) is not None
+
+
+def test_a_hint_goes_before_the_name() -> None:
+    det = new_det(hints={TOOL: ToolHint(field_hints={"amount": "count"})})
+    det.update(env(T0, {"amount": 12.5}), TYPES)
+    assert det._store.get(key_vel(AGENT, TOOL, "amount")) is None
 
 
 def test_sums_use_numeric_strings_and_skip_non_finite() -> None:

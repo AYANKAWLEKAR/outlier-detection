@@ -4,6 +4,7 @@ the first time, and never more than asked (``docs/decisions/020-opt-in-profiles.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Final
 
@@ -192,6 +193,7 @@ def test_argument_names() -> None:
     assert argument_names(e) == {"a": True, "b[]": False, "c[]": False, "c[].d": True, "g": True}
     e = Session().env(PAY, {"i": [None, 7], "j": [None, "x" * 50], "k": [{}, "x"]})
     assert argument_names(e) == {"i[]": True, "j[]": True, "k[]": True}
+    assert argument_names(replace(e, flat_args={"m": ()}, derived={})) == {}
 
 
 def test_an_argument_that_was_always_null_was_never_used() -> None:

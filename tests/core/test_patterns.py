@@ -72,6 +72,7 @@ def test_email_domain_and_url_host() -> None:
         "https://acme.example@evil.test/in/3",
         "ht\ntps:\t//ev\ril.test/in/3",
         "\x00\x1f https://evil.test/in/3",
+        "https://evil.test ",
     ],
 )
 def test_a_link_leads_where_a_browser_takes_it(link: str) -> None:

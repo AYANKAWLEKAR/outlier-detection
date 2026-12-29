@@ -210,6 +210,15 @@ def test_an_id_that_opens_more_than_a_record_is_judged_in_full(
     assert eng.score(Session().env(READ, NEW)).decision is Decision(decision)
 
 
+def test_an_argument_that_no_longer_names_records_is_judged_in_full() -> None:
+    """It held an id at first, and one of three words ever since."""
+    eng = reader(FREE)
+    for i in range(300):
+        read(eng, 1, i, {"charge": ("open", "paid", "late")[i % 3], "view": "full"}, YES)
+    for word, decision in (("paid", Decision.ALLOW), ("all", Decision.BLOCK)):
+        assert read(eng, 1, 300, {"charge": word, "view": "full"}, NO).decision is decision
+
+
 def test_one_long_list_is_no_habit_of_reading_records() -> None:
     """A person once lets an agent with one mailbox look into twelve others. That is one call."""
     eng = Engine(FREE, hints=KINDS)

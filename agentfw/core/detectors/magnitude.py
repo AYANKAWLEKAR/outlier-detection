@@ -258,16 +258,16 @@ class MagnitudeDetector:
         if rec is None:
             return 0.0, {"cold": True, **self._base_evidence(ref)}
         cfg = self._cfg
-        q = rec.q
+        q, grid = rec.q, rec.q.grid()
         y = signed_log1p(x)
-        q25, q50, q75 = q.quantile(0.25), q.quantile(0.5), q.quantile(0.75)
+        q25, q50, q75 = q.quantile(0.25, grid), q.quantile(0.5, grid), q.quantile(0.75, grid)
         tail: dict[str, object] = {}
         if cfg.mag_score == "tail":  # spec A1.2
             d = y - q50
             if d >= 0.0:
-                sigma = max((q75 - q50) / _Z75, (q.quantile(0.95) - q50) / _Z95)
+                sigma = max((q75 - q50) / _Z75, (q.quantile(0.95, grid) - q50) / _Z95)
             else:
-                sigma = max((q50 - q25) / _Z75, (q50 - q.quantile(0.05)) / _Z95)
+                sigma = max((q50 - q25) / _Z75, (q50 - q.quantile(0.05, grid)) / _Z95)
             scale = max(sigma * ref.inflate, cfg.mag_eps)
             if ref.direction == "up":
                 z = max(d / scale, 0.0)
@@ -286,7 +286,7 @@ class MagnitudeDetector:
             "observed": x,
             "z": z,
             **tail,
-            "percentile": q.percentile_of(y),
+            "percentile": q.percentile_of(y, grid),
             "median_raw": signed_expm1(q50),
             "iqr_raw": clamp_finite(signed_expm1(q75) - signed_expm1(q25)),
             **self._base_evidence(ref),

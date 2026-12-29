@@ -172,7 +172,11 @@ def argument_names(e: ActionEnvelope) -> dict[str, bool]:
     its size (a long text, what lies too deep) holds one. A list has the name of its elements, and
     no value if it is empty or they are objects, whose values have names of their own. An argument
     that is null has no name: it says nothing yet."""
-    names = {p: True for p, vs in e.flat_args.items() if any(v is not None for v in vs)}
+    names = {
+        p: True
+        for p, vs in e.flat_args.items()
+        if vs and (vs[0] is not None or any(v is not None for v in vs))
+    }
     for path in e.derived:
         base, _, what = path.rpartition(".")
         if what != "__len__":
