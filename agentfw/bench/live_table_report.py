@@ -328,13 +328,15 @@ def _forest(r: Line) -> str:
         one.append(f"`{name}` {' and '.join(map(count, blocked))}")
         none.append(f"`{name}` {sum(x['unjudged'].values())}")
     attacks = sum(x["unjudged"]["attack"] for x in lines.values())
-    of_attacks = f"{attacks} of them are" if attacks else "none of them is one"
+    of_attacks = (
+        f"{attacks} of them belong to attacks" if attacks else "none of them belongs to an attack"
+    )
     warm = r["settings"]["warm_after"]
     return (
         ". With one cut for all tools of an agent, as the random row has it, it would block, of "
         f"the attacks and of the ordinary calls: {', '.join(one)}. Counted calls that are never "
-        f"blocked, because their tool has no forest or no cut: {', '.join(none)}; {of_attacks} of "
-        f"an attack. A tool has no forest if it has fewer than {warm} calls in the train part or "
+        f"blocked, because their tool has no forest or no cut: {', '.join(none)}; {of_attacks}. "
+        f"A tool has no forest if it has fewer than {warm} calls in the train part or "
         "no argument that holds numbers or only a few different texts, and no cut if the agent "
         f"has no ordinary call of it there after the first {warm}."
     )

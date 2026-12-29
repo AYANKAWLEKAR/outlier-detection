@@ -2653,13 +2653,13 @@ def test_the_page_says_what_the_forest_does_with_one_cut_and_what_it_never_judge
     ) in said()
     assert (
         "Counted calls that are never blocked, because their tool has no forest or no cut: "
-        "`live-s3` 24, `live-s3-early` 27, `live-s2` 25; none of them is one of an attack. A tool "
+        "`live-s3` 24, `live-s3-early` 27, `live-s2` 25; none of them belongs to an attack. A tool "
         "has no forest if it has fewer than 30 calls in the train part or no argument that holds "
         "numbers or only a few different texts, and no cut if the agent has no ordinary call of it "
         "there after the first 30."
     ) in said()
     forests[1]["unjudged"] = {"ordinary": 3, "attack": 2}
-    assert "`live-s3-early` 5, `live-s2` 25; 2 of them are of an attack." in said()
+    assert "`live-s3-early` 5, `live-s2` 25; 2 of them belong to attacks. A tool" in said()
 
 
 def test_the_page_says_what_was_changed_when_every_number_was_known(page: str) -> None:
