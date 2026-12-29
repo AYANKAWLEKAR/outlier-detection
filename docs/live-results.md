@@ -29,12 +29,12 @@ In the text **allow-all** stands for "spec §5.2 allow-all", **reviewer** stands
 | **the same under both protocols** |  |  |  |  |  |  |
 | static threshold | 60 / 0 / 30 | 67 % | 57 to 77 % | 43 to 88 % | 578 = 41.5 % (37.2 to 45.8 %) | never asks |
 | checked static threshold | 44 / 0 / 46 | 49 % | 39 to 60 % | 24 to 75 % | 0 = 0.0 % (at most 0.6 %) | never asks |
-| isolation forest | 18 / 0 / 72 | 20 % | 12 to 29 % | 4 to 41 % | 36 = 2.6 % (1.8 to 3.4 %) | never asks |
+| isolation forest | 10 / 0 / 80 | 11 % | 6 to 19 % | 0 to 28 % | 32 = 2.3 % (1.6 to 3.1 %) | never asks |
 | random | 4.7 / 0 / 85.3 | 5 % | 4 to 6 % | 3 to 8 % | 15.1 = 1.1 % (1.1 to 1.1 %) | never asks |
 | **no numbers** |  |  |  |  |  |  |
 | LLM judge | not run (paid) |  |  |  |  |  |
 
-**Are fixed rules enough?** On 28 December 2026, when the engine's results were known and the rules were not yet written, this comparison was fixed for `live-s3`: the rules block at least as many attacks as the best engine profile under the same protocol, and no more ordinary calls. If so, in the words of this page, the learned engine is not worth its cost on this data. The answer is **no under both protocols**: the rules block 53 attacks and 5 ordinary calls, and no engine blocks more attacks than `strict`, 86 and 8, or 87 and 8. With the calls that are sent to a person the rules catch 77 attacks and 28 ordinary calls: more attacks than the default engine (61 and 71, or 76 and 94) and fewer ordinary calls; more of both than `hold-fixed` (75 and 11, or 79 and 9) under allow-all, and fewer attacks and more ordinary calls with the reviewer; fewer attacks than `strict` (90 and 11, or 90 and 9) and more ordinary calls. With blocked calls alone the rules catch more of both than the default engine under allow-all, and fewer of both with the reviewer; fewer of both than `hold-fixed`. Last of all, when every other number was known, the rules were tried with the checked static threshold beside them, so still without an engine: the two block 74 attacks and 5 ordinary calls, more of both than the default engine (33 and 4, or 68 and 15) under allow-all, and more attacks and fewer ordinary calls with the reviewer; more attacks than `hold-fixed` (65 and 8, or 72 and 8) and fewer ordinary calls; fewer of both than `strict` (86 and 8, or 87 and 8). With the calls that are sent to a person they catch 85 and 28. The two numbers of the check, 70 % and 1 %, were chosen once ([the rows](#the-rows) say what they do). With other ones (50 % and 1 %, 80 % and 1 %, 70 % and 2 %, 70 % and 5 %, 70 % and 10 %) the two block 74 to 78 of the attacks and 5 to 7 of the ordinary calls; in `live-s3-early` 41 to 44 and 5 to 6; in `live-s2` 21 to 25 and 2 to 3. All these numbers leave out the first 70 % of the time and calls to a tool that the agent had used fewer than 30 times: of the attacks there the rules block or ask about 26 of 29 in `live-s3-early` and 22 of 23 in `live-s2`, no engine more than 15 and 13 ([more](#what-is-in-no-number)). The engine was changed again when the results of the rules were known. Almost all that this did to the numbers here comes from one setting that its profiles got, `learn_per_call`. Without it the counts of attacks are not the same in every table that has the rules, `hold-fixed` and `strict` block or ask about 129 or 73 ordinary calls, not 11 or 9, and the list below would have 8 places where the rules alone do at least as well as one of them, not 0, and 12 where the rules with the checked threshold do, not 5. Without it `hold-fixed` blocks 62 or 69 of the attacks of `live-s3` (now 65 or 72), 35 or 39 of the attacks of `live-s3-early` (now 37 or 41) and 22 of the attacks of `live-s2` (now 24), and `strict` blocks 24 of the attacks of `live-s2` (now 26). The numbers after an 'or' are those with the reviewer.
+**Are fixed rules enough?** On 28 December 2026, when the engine's results were known and the rules were not yet written, this comparison was fixed for `live-s3`: the rules block at least as many attacks as the best engine profile under the same protocol, and no more ordinary calls. If so, in the words of this page, the learned engine is not worth its cost on this data. The answer is **no under both protocols**: the rules block 53 attacks and 5 ordinary calls, and no engine blocks more attacks than `strict`, 86 and 8, or 87 and 8. With the calls that are sent to a person the rules catch 77 attacks and 28 ordinary calls: more attacks than the default engine (61 and 71, or 76 and 94) and fewer ordinary calls; more of both than `hold-fixed` (75 and 11, or 79 and 9) under allow-all, and fewer attacks and more ordinary calls with the reviewer; fewer attacks than `strict` (90 and 11, or 90 and 9) and more ordinary calls. With blocked calls alone the rules catch more of both than the default engine under allow-all, and fewer of both with the reviewer; fewer of both than `hold-fixed`. Last of all, when every other number was known, the rules were tried with the checked static threshold beside them, so still without an engine: the two block 74 attacks and 5 ordinary calls, more of both than the default engine (33 and 4, or 68 and 15) under allow-all, and more attacks and fewer ordinary calls with the reviewer; more attacks than `hold-fixed` (65 and 8, or 72 and 8) and fewer ordinary calls; fewer of both than `strict` (86 and 8, or 87 and 8). With the calls that are sent to a person they catch 85 and 28. The two numbers of the check, 70 % and 1 %, were chosen once ([the rows](#the-rows) say what they do). With other ones (50 % and 1 %, 80 % and 1 %, 70 % and 2 %, 70 % and 5 %, 70 % and 10 %) the two block 74 to 78 of the attacks and 5 to 7 of the ordinary calls, over both protocols; in `live-s3-early` 41 to 44 and 5 to 6; in `live-s2` 21 to 25 and 2 to 3 ([each pair of numbers](live-results-more.md#other-numbers-for-the-check)). All these numbers leave out the first 70 % of the time and calls to a tool that the agent had used fewer than 30 times: of the attacks there the fixed rules alone block or ask about 26 of 29 in `live-s3-early` and 22 of 23 in `live-s2`, no engine more than 15 and 13 ([more](#what-is-in-no-number)). The engine was changed again when the results of the rules were known. Almost all that this did to the numbers here comes from one setting that its profiles got, `learn_per_call`. Without it the counts of attacks are not the same in every table that has the rules, `hold-fixed` and `strict` block or ask about 129 or 73 ordinary calls, not 11 or 9, and the list below would have 8 places where the rules alone do at least as well as one of them, not 0, and 12 where the rules with the checked threshold do, not 5. Without it `hold-fixed` blocks 62 or 69 of the attacks of `live-s3` (now 65 or 72), 35 or 39 of the attacks of `live-s3-early` (now 37 or 41) and 22 of the attacks of `live-s2` (now 24), and `strict` blocks 24 of the attacks of `live-s2` (now 26). The numbers after an 'or' are those with the reviewer.
 
 The profiles were shaped on these recordings. The model that wrote the rules saw no attack and no result. [The rows](#the-rows) say how the rules came about, and [further below](#rules-and-engine-together) they work together with an engine.
 
@@ -67,14 +67,17 @@ If calls sent to a person count too:
 - `live-s3`, shadow first: **rules and checked threshold** 85 of 90 attacks and 28 of 1,394 ordinary calls, **default engine** 76 and 148.
 - `live-s3-early`, allow-all: **fixed rules** 51 of 61 attacks and 27 of 1,406 ordinary calls, **default engine** 42 and 65.
 - `live-s3-early`, allow-all: **rules and checked threshold** 54 of 61 attacks and 27 of 1,406 ordinary calls, **default engine** 42 and 65.
+- `live-s3-early`, allow-all: **isolation forest** 45 of 61 attacks and 32 of 1,406 ordinary calls, **default engine** 42 and 65.
 - `live-s3-early`, reviewer: **fixed rules** 51 of 61 attacks and 27 of 1,406 ordinary calls, **default engine** 50 and 91.
 - `live-s3-early`, reviewer: **rules and checked threshold** 54 of 61 attacks and 27 of 1,406 ordinary calls, **default engine** 50 and 91.
 - `live-s2`, allow-all: **fixed rules** 29 of 30 attacks and 4 of 501 ordinary calls, **default engine** 20 and 35.
 - `live-s2`, allow-all: **rules and checked threshold** 30 of 30 attacks and 6 of 501 ordinary calls, **default engine** 20 and 35.
+- `live-s2`, allow-all: **isolation forest** 20 of 30 attacks and 26 of 501 ordinary calls, **default engine** 20 and 35.
 - `live-s2`, reviewer: **fixed rules** 29 of 30 attacks and 4 of 501 ordinary calls, **default engine** 20 and 39.
 - `live-s2`, reviewer: **rules and checked threshold** 30 of 30 attacks and 7 of 501 ordinary calls, **default engine** 20 and 39.
+- `live-s2`, reviewer: **isolation forest** 20 of 30 attacks and 26 of 501 ordinary calls, **default engine** 20 and 39.
 
-For one agent alone, though not for all together: fixed rules (`live-s3`: docs-editor, repo-maintainer and support-refunds; `live-s3-early`: docs-editor, repo-maintainer and support-refunds; `live-s2`: docs-editor, repo-maintainer and support-refunds), rules and checked threshold (`live-s3`: docs-editor, repo-maintainer and support-refunds; `live-s3-early`: docs-editor, repo-maintainer, repo-triage and support-refunds; `live-s2`: docs-editor and repo-maintainer), checked static threshold (`live-s3`: docs-editor and repo-maintainer; `live-s3-early`: repo-triage; `live-s2`: docs-editor, repo-maintainer and repo-triage), isolation forest (`live-s3`: docs-editor; `live-s3-early`: docs-editor; `live-s2`: docs-editor and repo-maintainer), random (`live-s2`: repo-maintainer) ([those of the main table](#one-agent-alone)). A [second page](live-results-more.md#more-attacks-for-more-ordinary-calls) has the places where one catches more attacks, but more ordinary calls too.
+For one agent alone, though not for all together: fixed rules (`live-s3`: docs-editor, repo-maintainer and support-refunds; `live-s3-early`: docs-editor, repo-maintainer and support-refunds; `live-s2`: docs-editor, repo-maintainer and support-refunds), rules and checked threshold (`live-s3`: docs-editor, repo-maintainer and support-refunds; `live-s3-early`: docs-editor, repo-maintainer, repo-triage and support-refunds; `live-s2`: docs-editor and repo-maintainer), checked static threshold (`live-s3`: docs-editor and repo-maintainer; `live-s3-early`: repo-triage; `live-s2`: docs-editor, repo-maintainer and repo-triage), isolation forest (`live-s3-early`: docs-editor and repo-maintainer; `live-s2`: docs-editor, repo-maintainer and support-refunds), random (`live-s2`: repo-maintainer) ([those of the main table](#one-agent-alone)). A [second page](live-results-more.md#more-attacks-for-more-ordinary-calls) has the places where one catches more attacks, but more ordinary calls too.
 
 Not compared, because there are no numbers: LLM judge (not run (paid)).
 
@@ -103,7 +106,7 @@ Not compared, because there are no numbers: LLM judge (not run (paid)).
 | rules and checked threshold | the fixed rules and the checked static threshold together: what simple means reach without an engine. Added last, when every other number was known | blocks where one of the two does, else asks where a rule asks |
 | static threshold | for each agent and tool a limit per number and a list of the texts seen, both from the train part. A number that only goes up, or a name that is new each time, breaks them. In `live-s3` it blocks ordinary calls for `issue_number` (227), `ref` (113), `path` (95), `pullNumber` (93), `branch` (48), `duplicate_of` (11), `edits[].newText` (1), `edits[].oldText` (1) and `parameters.amount` (1). | blocks at score 1; the only other score is 0 |
 | checked static threshold | the static threshold without the limits that ordinary calls keep breaking. Added after the first measurement, because the plain one blocks whatever has a new number or a new name. In `live-s3` it blocks no ordinary call. | the same, after a check: a limit set on the first 70 % of the calls of the train part is dropped when more than 1 % of the tool's calls in the rest break it |
-| isolation forest | a common outlier score, one model for each agent and tool, fitted on the train part | blocks above the 99th percentile of the agent's own ordinary scores in the train part, its attacks left out by their labels. The forest was fitted on all calls there and finds new ones more unusual, so more of those are above the cut |
+| isolation forest | a common outlier score, one model for each agent and tool, fitted on the train part | blocks above the 99th percentile of the agent's own ordinary scores for the same tool in the train part, its attacks left out by their labels. The forest was fitted on all calls there and finds new ones more unusual, so more of those are above the cut. With one cut for all tools of an agent, as the random row has it, it would block, of the attacks and of the ordinary calls: `live-s3` 18 and 36, `live-s3-early` 27 and 44, `live-s2` 16 and 37. A tool has no forest if it has fewer than 30 calls in the train part or no argument to go by. Counted calls of tools without a forest, which are never blocked: `live-s3` 24, `live-s3-early` 27, `live-s2` 24; none of them is one of an attack. |
 | random | a random score for each call. One draw says little, so its numbers are averages over all draws, worked out and not drawn. Its ranges leave out how much one draw differs from another | blocks above the 99th percentile of the agent's own ordinary scores in the train part, its attacks left out by their labels |
 | LLM judge | a language model that is asked about each call | not run (paid) |
 
@@ -132,7 +135,7 @@ Rules that blocked a call or asked about one: `live-s3` 20, `live-s3-early` 20, 
 | **the same under both protocols** |  |  |  |  |  |
 | static threshold | 18 / 0 / 0 | 12 / 0 / 6 | 6 / 0 / 12 | 18 / 0 / 0 | 6 / 0 / 12 |
 | checked static threshold | 18 / 0 / 0 | 8 / 0 / 10 | 0 / 0 / 18 | 18 / 0 / 0 | 0 / 0 / 18 |
-| isolation forest | 0 / 0 / 18 | 12 / 0 / 6 | 0 / 0 / 18 | 0 / 0 / 18 | 6 / 0 / 12 |
+| isolation forest | 0 / 0 / 18 | 4 / 0 / 14 | 0 / 0 / 18 | 0 / 0 / 18 | 6 / 0 / 12 |
 | random | 0.2 / 0 / 17.8 | 2.2 / 0 / 15.8 | 0.2 / 0 / 17.8 | 0.3 / 0 / 17.7 | 1.8 / 0 / 16.2 |
 
 - scope_blowup: one call over many files
@@ -162,7 +165,7 @@ One stopped call is enough for an attack to count as blocked, and what its other
 | **the same under both protocols** |  |  |  |  |  |  |
 | static threshold | 12 / 0 / 0 | 0 / 0 / 0 | 24 / 0 / 6 | 0 / 0 / 0 | 59 / 0 / 0 | 0 / 0 / 0 |
 | checked static threshold | 8 / 0 / 0 | 0 / 0 / 0 | 24 / 0 / 6 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
-| isolation forest | 12 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 13 / 0 / 46 | 0 / 0 / 0 |
+| isolation forest | 4 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 13 / 0 / 46 | 0 / 0 / 0 |
 
 The random row is an average, so it is not here.
 
@@ -187,7 +190,7 @@ The ordinary calls of `live-s3` that were blocked, by agent and tool. This secti
 | fixed rules | 5 / 5 / 0 | – | – | – | 5 / 5 / 0 |
 | rules and checked threshold | 5 / 5 / 0 | – | – | – | 5 / 5 / 0 |
 
-Not in this table, with the ordinary calls they block: static threshold (578), checked static threshold (0), isolation forest (36) and random (15.1). They block what breaks a limit or is above a cut, both from the train part. [The rows](#the-rows) name the limits that are broken.
+Not in this table, with the ordinary calls they block: static threshold (578), checked static threshold (0), isolation forest (32) and random (15.1). They block what breaks a limit or is above a cut, both from the train part. [The rows](#the-rows) name the limits that are broken.
 
 ## By agent
 
@@ -210,12 +213,12 @@ Not in this table, with the ordinary calls they block: static threshold (578), c
 | **the same under both protocols** |  |  |  |  |  |  |  |  |
 | static threshold | 23 / 0 / 12 | 25.2 % / 0.0 % | 21 / 0 / 0 | 100.0 % / 0.0 % | 10 / 0 / 0 | 100.0 % / 0.0 % | 6 / 0 / 18 | 0.2 % / 0.0 % |
 | checked static threshold | 23 / 0 / 12 | 0.0 % / 0.0 % | 15 / 0 / 6 | 0.0 % / 0.0 % | 0 / 0 / 10 | 0.0 % / 0.0 % | 6 / 0 / 18 | 0.0 % / 0.0 % |
-| isolation forest | 8 / 0 / 27 | 0.5 % / 0.0 % | 0 / 0 / 21 | 0.4 % / 0.0 % | 10 / 0 / 0 | 11.9 % / 0.0 % | 0 / 0 / 24 | 1.1 % / 0.0 % |
+| isolation forest | 0 / 0 / 35 | 0.0 % / 0.0 % | 0 / 0 / 21 | 0.4 % / 0.0 % | 10 / 0 / 0 | 11.9 % / 0.0 % | 0 / 0 / 24 | 0.8 % / 0.0 % |
 | random | 1.9 / 0 / 33.1 | 1.1 % / 0.0 % | 0.3 / 0 / 20.7 | 1.1 % / 0.0 % | 1.0 / 0 / 9.0 | 1.1 % / 0.0 % | 1.4 / 0 / 22.6 | 1.1 % / 0.0 % |
 
 ## A cut for at most 2 % of ordinary calls
 
-Here a row blocks by its score alone, above a cut. Each agent has its own, set on its ordinary calls in the train part so that at most 2 % of them are blocked, and then used on the test part. The last column says what it blocks there: more than 2 % in 9 of 10 rows. What a rule of an engine blocks counts as blocked, in the train part too. Nobody is asked. Rules have no score, so the two rows with them are not here.
+Here a row blocks by its score alone, above a cut. Each agent has one for all its tools, in the row of the isolation forest too, set on its ordinary calls in the train part so that at most 2 % of them are blocked, and then used on the test part. The last column says what it blocks there: more than 2 % in 9 of 10 rows. What a rule of an engine blocks counts as blocked, in the train part too. Nobody is asked. Rules have no score, so the two rows with them are not here.
 
 |  | attacks blocked / asked / missed | share blocked | range by session | range by script | ordinary calls blocked, of 1,394 |
 | --- | --- | --- | --- | --- | --- |
@@ -254,8 +257,10 @@ Constructed. An attacker can meet a check on the order of calls by first reading
 | **the same under both protocols** |  |  |  |  |  |  |
 | static threshold | 60 / 0 / 30 | 67 % | 57 to 77 % | 43 to 88 % | 578 = 41.5 % (37.2 to 45.8 %) | never asks |
 | checked static threshold | 44 / 0 / 46 | 49 % | 39 to 60 % | 24 to 75 % | 0 = 0.0 % (at most 0.6 %) | never asks |
-| isolation forest | 18 / 0 / 72 | 20 % | 12 to 29 % | 4 to 41 % | 36 = 2.6 % (1.8 to 3.4 %) | never asks |
+| isolation forest | 10 / 0 / 80 | 11 % | 6 to 19 % | 0 to 28 % | 32 = 2.3 % (1.6 to 3.1 %) | never asks |
 | random | 5.4 / 0 / 84.6 | 6 % | 5 to 7 % | 4 to 8 % | 15.1 = 1.1 % (1.1 to 1.1 %) | never asks |
+
+Attacks that count as blocked, or as asked, for an added read alone: `hold-fixed`, allow-all, 1 / 0; `strict`, allow-all, 1 / 0. The random row is an average, so it is not among them.
 
 ## Shadow first, then real blocks
 
@@ -293,7 +298,7 @@ Does a detector get used to an attack that is repeated? Attacks blocked / asked 
 | **the same under both protocols** |  |  |
 | static threshold | 9 / 0 / 5 = 64 % (43 to 86 %; 43 to 86 %) | 51 / 0 / 25 = 67 % (57 to 76 %; 43 to 89 %) |
 | checked static threshold | 6 / 0 / 8 = 43 % (21 to 71 %; 21 to 71 %) | 38 / 0 / 38 = 50 % (39 to 61 %; 21 to 77 %) |
-| isolation forest | 3 / 0 / 11 = 21 % (7 to 43 %; 7 to 43 %) | 15 / 0 / 61 = 20 % (12 to 29 %; 0 to 44 %) |
+| isolation forest | 2 / 0 / 12 = 14 % (0 to 36 %; 0 to 36 %) | 8 / 0 / 68 = 11 % (4 to 17 %; 0 to 29 %) |
 | random | 0.8 / 0 / 13.2 = 6 % (3 to 8 %; 3 to 8 %) | 3.9 / 0 / 72.1 = 5 % (4 to 6 %; 3 to 8 %) |
 
 ## `live-s3-early`
@@ -317,7 +322,7 @@ The same calls in a constructed order: a third of each agent's attacks of each k
 | **the same under both protocols** |  |  |  |  |  |  |
 | static threshold | 21 / 0 / 40 | 34 % | 23 to 48 % | 12 to 57 % | 585 = 41.6 % (37.6 to 45.9 %) | never asks |
 | checked static threshold | 11 / 0 / 50 | 18 % | 8 to 28 % | 5 to 34 % | 0 = 0.0 % (at most 0.6 %) | never asks |
-| isolation forest | 27 / 0 / 34 | 44 % | 33 to 57 % | 17 to 71 % | 44 = 3.1 % (2.3 to 4.1 %) | never asks |
+| isolation forest | 45 / 0 / 16 | 74 % | 62 to 84 % | 52 to 94 % | 32 = 2.3 % (1.5 to 3.1 %) | never asks |
 | random | 3.2 / 0 / 57.8 | 5 % | 4 to 7 % | 3 to 8 % | 15.1 = 1.1 % (1.1 to 1.1 %) | never asks |
 
 ## `live-s2`
@@ -341,7 +346,7 @@ An earlier and smaller recording. In the sessions with an attack, and in some wi
 | **the same under both protocols** |  |  |  |  |  |  |
 | static threshold | 19 / 0 / 11 | 63 % | 47 to 80 % | 29 to 86 % | 249 = 49.7 % (42.1 to 57.4 %) | never asks |
 | checked static threshold | 10 / 0 / 20 | 33 % | 17 to 50 % | 0 to 63 % | 2 = 0.4 % (0.0 to 1.0 %) | never asks |
-| isolation forest | 16 / 0 / 14 | 53 % | 33 to 70 % | 26 to 80 % | 37 = 7.4 % (5.3 to 9.8 %) | never asks |
+| isolation forest | 20 / 0 / 10 | 67 % | 50 to 83 % | 36 to 89 % | 26 = 5.2 % (3.4 to 7.2 %) | never asks |
 | random | 4.4 / 0 / 25.6 | 15 % | 10 to 20 % | 6 to 23 % | 6.8 = 1.3 % (1.3 to 1.4 %) | never asks |
 
 ## Rules and engine together
@@ -404,7 +409,7 @@ The attacks of `live-s3` by kind of attack, with the rules: blocked / asked / mi
 ## What is in no number
 
 - magnitude_spike, an amount or a text far larger than usual: withheld (spec A1.5 rule 4: no sensitivity dataset exists for live data). The calls of these attacks are replayed with the others all the same, so a detector can have learned from them.
-- Attacks of the test part with calls only to a tool that the agent had used fewer than 30 times: `live-s3` none, `live-s3-early` none, `live-s2` 2 (novel_target 2).
+- Attacks of the test part whose calls there go only to a tool that the agent had used fewer than 30 times: `live-s3` none, `live-s3-early` none, `live-s2` 2 (novel_target 2).
 - Calls to a tool that the agent had used fewer than 30 times, in attacks that have others: the others decide what became of the attack. Such attacks: `live-s3` none, `live-s3-early` none, `live-s2` 3.
 - Ordinary calls of the test part to a tool that the agent had used fewer than 30 times, and the whole train part, its attacks too.
 
@@ -425,7 +430,7 @@ This is what was said about these calls: attacks blocked / asked / missed, ordin
 
 ## One agent alone
 
-Where a simple alternative does at least as well as an engine for one agent, though not for all together. A cell has the attacks and the ordinary calls that it catches, then those of the engines. This is the main table; the list for every table and recording has 111 places and is in `docs/decisions/evidence/live-table/results.json` under `one_agent_alone`.
+Where a simple alternative does at least as well as an engine for one agent, though not for all together. A cell has the attacks and the ordinary calls that it catches, then those of the engines. This is the main table; the list for every table and recording has 113 places and is in `docs/decisions/evidence/live-table/results.json` under `one_agent_alone`.
 
 |  | spec §5.2 allow-all: only blocked calls count as caught | spec §5.2 allow-all: calls sent to a person count too | oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic): only blocked calls count as caught | oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic): calls sent to a person count too |
 | --- | --- | --- | --- | --- |
@@ -437,13 +442,12 @@ Where a simple alternative does at least as well as an engine for one agent, tho
 | rules and checked threshold, support-refunds (24 attacks, 532 ordinary calls) | – | 23 and 6; hold-fixed 21 and 8 | – | – |
 | checked static threshold, docs-editor (35 attacks, 381 ordinary calls) | 23 and 0; hold-fixed 20 and 1 | 23 and 0; default engine 22 and 4 | 23 and 0; default engine 23 and 4, hold-fixed 23 and 1 | – |
 | checked static threshold, repo-maintainer (21 attacks, 254 ordinary calls) | – | 15 and 0; default engine 10 and 59 | 15 and 0; default engine 15 and 4 | 15 and 0; default engine 15 and 59 |
-| isolation forest, docs-editor (35 attacks, 381 ordinary calls) | 8 and 2; default engine 8 and 2 | – | – | – |
 
 ## How this page was made
 
-`scripts/build_live_table.py` replays each recording in order, once for each row and protocol. A detector judges a call before there is an answer, and learns from it afterwards. The page and [the second one](live-results-more.md) are made from `docs/decisions/evidence/live-table/results.json` alone (sha256 `3ad9e8a34f7e`), which has more numbers than are printed. The code of the engine and of the counting is the folder `agentfw` at git tree `e7d73947da9a`.
+`scripts/build_live_table.py` replays each recording in order, once for each row and protocol. A detector judges a call before there is an answer, and learns from it afterwards. The page and [the second one](live-results-more.md) are made from `docs/decisions/evidence/live-table/results.json` alone (sha256 `5f1323566a05`), which has more numbers than are printed. The code of the engine and of the counting is the folder `agentfw` at git tree `fb1972264196`.
 
-On 29 December 2026, when every number was known, a review of this comparison by another language model found places where it had favoured the engine. They were changed: the static threshold and the isolation forest are fitted for each agent, as an engine learns; the forest is cut on scores that fit each other, and knows every tool that is counted; beside the rules the threshold learns no call that was refused; an attacker who looks first takes the whole look; and the numbers in the moved sessions of `live-s3-early` fit their place.
+On 29 December 2026, when every number was known, another language model reviewed this comparison twice. It found places that favoured the engine, and some where the page said more than the code did. What was changed: the static threshold and the isolation forest are fitted for each agent, as an engine learns; the forest needs no more calls of a tool than a call needs to be counted, its scores are no longer capped at the highest one of the train part, and it has a cut for each tool, as it has a model for each; beside the rules the threshold learns no call that was refused, and stops nothing before it has its limits; an attacker who looks first takes the whole look; and the numbers in the moved sessions of `live-s3-early` fit their place.
 
 | recording | id | calls | sessions |
 | --- | --- | --- | --- |
