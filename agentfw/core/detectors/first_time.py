@@ -14,7 +14,10 @@ The score is the novelty detector's for an unseen value: ``(1 - p) * min(1, n / 
 over the ``n`` learned calls of the tool, for a tool those of the agent. ``p`` says how often such
 a thing is new: the share of the latest fifty or so calls that brought a new name. So an agent
 that often tries new tools, or a tool whose argument names are data (``metadata.<order number>``),
-is asked about ever less, and one call with a hundred new names counts as one.
+is asked about ever less, and one call with a hundred new names counts as one. A session that names
+a thing of its own twenty times over would hide that; so with ``learn_per_call`` it is the share of
+the latest ``SESSIONS_MAX`` sessions, where that is more and at least ``hold_min_sessions`` brought
+a new name.
 
 A tool, an argument, a switch and that an argument's texts can be long are known once they were
 learned (of a tool's arguments the ``NAMES_MAX`` used most are remembered). A text in place of a
@@ -42,7 +45,7 @@ from functools import lru_cache
 from typing import Any, ClassVar, Final, Self
 
 from agentfw.core.config import EngineConfig
-from agentfw.core.detectors.novelty import NAME
+from agentfw.core.detectors.novelty import NAME, session_hash
 from agentfw.core.envelope import ActionEnvelope, Ask, DetectorScore, FieldType
 from agentfw.core.fusion import ask_line
 from agentfw.core.patterns import address_domains, is_id_like, try_number, url_host
@@ -52,6 +55,7 @@ from agentfw.core.state import StateStore, key_args, register_record
 __all__ = [
     "ASKED_MAX",
     "NAMES_MAX",
+    "SESSIONS_MAX",
     "TEXTS_MAX",
     "FirstTime",
     "NameCounts",
@@ -60,6 +64,7 @@ __all__ = [
 ]
 
 NAMES_MAX = 256  # names kept per record
+SESSIONS_MAX = 64  # sessions kept per record
 TEXTS_MAX = 64  # texts kept per argument
 ASKED_MAX = 16  # questions named one by one; the others of the call are counted
 _TOOLS = ""  # stands where a tool's id does in the key of the agent's own record, of its tools
@@ -116,24 +121,41 @@ class Use:
 @dataclass(slots=True)
 class NameCounts:
     """The names that ``n`` calls used. ``fresh``: the calls after the first that brought a new
-    one, faded."""
+    one, faded. ``sessions`` (``learn_per_call``): the latest, each by a hash of its name, with
+    whether it brought a new one. To the first of all everything is new, which says nothing."""
 
     KIND: ClassVar[str] = "names"
     n: int = 0
     fresh: float = 0.0
     seen: dict[str, Use] = field(default_factory=dict)
+    sessions: dict[str, bool] = field(default_factory=dict)
 
     @property
     def rate(self) -> float:
         """How many of the latest calls brought a new name; the first call says nothing about it."""
         return _share(self.fresh, self.n - 1)
 
-    def count(self, new: bool) -> None:
+    def share(self, least: int) -> float:
+        """That, or how many of the latest sessions brought one: the larger, once ``least`` did."""
+        some = sum(self.sessions.values())
+        return self.rate if some < least else max(self.rate, some / len(self.sessions))
+
+    def count(self, new: bool, session: str | None = None) -> None:
+        if session is not None:
+            who = session_hash(session)
+            if who not in self.sessions:
+                self.sessions[who] = new and self.n > 0
+                if len(self.sessions) > SESSIONS_MAX:
+                    del self.sessions[next(iter(self.sessions))]
+            elif new and len(self.sessions) > 1:
+                self.sessions[who] = True
         if self.n:
             self.fresh = self.fresh * _FADE + new
         self.n += 1
 
-    def push(self, used: Mapping[str, _Kinds | None], rare: float = 0.0) -> None:
+    def push(
+        self, used: Mapping[str, _Kinds | None], rare: float = 0.0, session: str | None = None
+    ) -> None:
         """Count one call; ``None``: a name with no value. Beyond ``NAMES_MAX`` the least used name
         goes, the oldest of them first."""
         new = False
@@ -147,12 +169,15 @@ class NameCounts:
             if kinds is not None:
                 new = new or use.n == 0
                 use.push(kinds, rare)
-        self.count(new)
+        self.count(new, session)
 
     def to_dict(self) -> dict[str, object]:
         seen = [[x, u.n, {k: [*c] for k, c in u.kinds.items()}, [*u.texts]] for x, u in
                 self.seen.items()]  # fmt: skip
-        return {"n": self.n, "fresh": self.fresh, "seen": seen}
+        out: dict[str, object] = {"n": self.n, "fresh": self.fresh, "seen": seen}
+        if self.sessions:  # omitted while empty: dumps of other configurations stay as they were
+            out["sessions"] = [[who, new] for who, new in self.sessions.items()]
+        return out
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Self:
@@ -164,7 +189,8 @@ class NameCounts:
             )
             for x, n, kinds, texts in d["seen"]
         }
-        return cls(int(d["n"]), float(d["fresh"]), seen)
+        sessions = {str(who): bool(new) for who, new in d.get("sessions", ())}
+        return cls(int(d["n"]), float(d["fresh"]), seen, sessions)
 
 
 def argument_names(e: ActionEnvelope) -> dict[str, bool]:
@@ -223,6 +249,7 @@ class FirstTime:
         self._store = store
         self._cfg = cfg
         self._rare = 1.0 - ask_line(cfg)  # the share up to which a text's score reaches the line
+        self._some = cfg.hold_min_sessions  # so many did it: it is usual
 
     def _counts(self, agent: str, tool: str) -> NameCounts | None:
         rec = self._store.get(key_args(agent, tool))
@@ -267,14 +294,14 @@ class FirstTime:
             return []
         out: list[DetectorScore] = []
         if args is None:
-            out.append(self._ask(None, "tool", tools.rate, tools.n))
+            out.append(self._ask(None, "tool", tools.share(self._some), tools.n))
         else:
             new: list[tuple[str, Ask, float]] = []
             for path, kinds in _used(e, types).items():
                 use = args.seen.get(path)
                 if use is None or (use.n == 0 and kinds is not None):
                     # it goes without saying what texts it never had
-                    new.append((path, "argument", args.rate))
+                    new.append((path, "argument", args.share(self._some)))
                 elif kinds:
                     new += [(path, *x) for x in self._questions(kinds, types(path), use)]
             out.extend(self._ask(path, asks, p, args.n) for path, asks, p in sorted(new))
@@ -291,7 +318,7 @@ class FirstTime:
             if rec is None:
                 rec = NameCounts()
                 self._store.put(key_args(e.agent_id, tool), rec)
-            rec.push(used, self._rare)
+            rec.push(used, self._rare, self._session(e))
 
     def count_held(self, e: ActionEnvelope, kinds: AbstractSet[object]) -> None:
         """A call asked about for ``kinds`` is held back under patterns that are new."""
@@ -299,4 +326,7 @@ class FirstTime:
         for tool, new in ((_TOOLS, "tool" in kinds), (e.tool_id, named)):
             rec = self._counts(e.agent_id, tool)
             if new and rec is not None:
-                rec.count(new=True)
+                rec.count(new=True, session=self._session(e))
+
+    def _session(self, e: ActionEnvelope) -> str | None:
+        return e.session_id if self._cfg.learn_per_call else None

@@ -34,6 +34,8 @@ Id flow (c): for a *write* tool, each ID-typed flat value absent from ``session_
 max over missing values is ``s_flow``. Evidence: ``missing_id_path``, ``r_flow``, ``n`` (the
 history's ``total``; the deepest over ID paths when nothing is missing), ``ref_source`` (never
 raw ids).
+With ``learn_per_call`` a call is one count, and only an id's first use by the tool in a session
+counts: a session that was given an id and names it ten times has not looked it up nine times.
 With ``flow_ledger`` (Task 1.4) "present" means the value has a ``LedgerRef`` on this envelope
 (an id produced earlier in the session, or seeded from the task input) or is in
 ``session_ids_seen`` (ids known only through the Bloom overflow); the history counts presence
@@ -559,6 +561,25 @@ class SequenceDetector:
         named = zip(e.arg_hashes.get(path, ()), e.named_by.get(path, ()), strict=False)
         return frozenset(h for h, tools in named if vouches[tools])
 
+    def _named_before(self, e: ActionEnvelope, path: str) -> Callable[[str], bool]:
+        """Says of an id on ``path`` whether a call of this tool named it earlier in the session.
+        One without an answer leaves no name in the index: an id that is known, though no call is
+        known to have named or returned it, counts as named by the tool if that ran before."""
+        ran = e.executed
+        if ran is None or e.tool_id not in (ran.used or ()):  # or it is not known what ran
+            return lambda v: False
+        by: dict[int, frozenset[str]] = {}
+        if e.arg_hashes is not None:
+            hashes, tools = e.arg_hashes.get(path, ()), e.named_by.get(path, ())
+            by = dict(zip(hashes, tools, strict=False))
+
+        def before(v: str) -> bool:
+            if tools := by.get(text_hash(v)):
+                return e.tool_id in tools
+            return v in ran.seen and v not in ran.returned
+
+        return before
+
     def _refs_by_path(self, e: ActionEnvelope) -> dict[str, list[LedgerRef]] | None:
         if not self._cfg.flow_ledger:
             return None
@@ -608,18 +629,26 @@ class SequenceDetector:
 
     # --- a write that names nothing that was looked up -----------------------------------
 
-    def _names_sought(self, e: ActionEnvelope, types: TypeView) -> bool:
-        """Does any argument name an id that was looked up?"""
+    def _ids(self, e: ActionEnvelope, types: TypeView) -> Iterator[tuple[str, list[str]]]:
+        """The ids each argument names, those of ID-typed ones first."""
         flat = e.flat_args
         typed = {p for p in flat if types(p) is FieldType.ID}
-        for path in sorted(flat, key=lambda p: p not in typed):  # those first: nearly always enough
+        for path in sorted(flat, key=lambda p: p not in typed):
             if path in typed:
                 ids = _targets(flat[path])
             else:
                 ids = [v for v in flat[path] if isinstance(v, str) and is_id_like(v)]
-            if ids and any(map(self._known_ids(e, path, None), ids)):
-                return True
-        return False
+            if ids:
+                yield path, ids
+
+    def _names_sought(self, e: ActionEnvelope, types: TypeView) -> bool:
+        """Does any argument name an id that was looked up?"""  # nearly always the first one does
+        return any(any(map(self._known_ids(e, p, None), ids)) for p, ids in self._ids(e, types))
+
+    def _names_only_old(self, e: ActionEnvelope, types: TypeView) -> bool:
+        """Does it name ids, and only such as this tool was given earlier in the session?"""
+        named = list(self._ids(e, types))
+        return bool(named) and all(all(map(self._named_before(e, p), ids)) for p, ids in named)
 
     def _s_sought(self, e: ActionEnvelope, types: TypeView, off: Off) -> tuple[float, int]:
         """How often this agent's calls of the tool name something that was looked up, when that is
@@ -644,6 +673,8 @@ class SequenceDetector:
             return
         if e.index_truncated and not approved:
             return  # as for the look-up rule: which calls named the ids is only partly known
+        if self._cfg.learn_per_call and self._names_only_old(e, types):
+            return
         key = key_sought(e.agent_id, e.tool_id)
         rec = self._store.get(key)
         if not isinstance(rec, FlowRecord):
@@ -906,6 +937,10 @@ class SequenceDetector:
                 continue
             if self._cfg.strict_rules and e.index_truncated and not approved:
                 continue  # which calls named the ids is only partly known
+            if self._cfg.learn_per_call:  # where the others are from was counted then
+                before = self._named_before(e, path)
+                if not (strs := [v for v in strs if not before(v)]):
+                    continue
             fkey = self._flow_key(e.agent_id, e.tool_id, path)
             frec = self._store.get(fkey)
             if not isinstance(frec, FlowRecord):

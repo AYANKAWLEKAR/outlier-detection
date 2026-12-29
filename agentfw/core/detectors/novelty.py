@@ -8,10 +8,10 @@ long derived host or a 400-digit int is never stored) or when ``str`` refuses a 
 A value is *seen* when it is in the record's LRU (``novelty_lru`` entries) or its count-min
 estimate in the lazily allocated ``evicted`` sketch is > 0 (D-011). Seen scores 0; unseen scores
 ``(1 - n_singletons / n_total) * min(1, n_total / novelty_full_n)`` (``novelty_full_n`` = 50 by
-user decision, decision 008; spec §6.5: 200); a path's score is the max
-over its values. Evidence: ``p_unseen`` (= n_singletons / n_total of the record used),
-``unseen_score`` (the unseen formula), ``n_total``, ``n_distinct``, ``value_hash`` (xxhash64
-hex), ``prior_used``; the raw value is added only for non-ID types.
+user decision, decision 008; spec §6.5: 200); a path's score is the max over its values. Evidence:
+``p_unseen`` (= n_singletons / n_total of the record used; per call: see below), ``unseen_score``
+(the unseen formula), ``n_total``, ``n_distinct``, ``value_hash`` (xxhash64 hex), ``prior_used``;
+the raw value is added only for non-ID types.
 
 BOOL-typed paths (FR2 N1) are tracked too, but only a value that *contradicts* BOOL
 (``schema_infer.contradicts_bool``: a number outside {0, 1}) is scored there: as an unseen value
@@ -68,16 +68,20 @@ their records, so the whole numbers of a NUMERIC argument have the same limit, o
 ``type_min_obs`` calls each brought a new one; that is all this detector says about a number.
 
 Per call (``learn_per_call``, ``NoveltyRecord.push_call``): the share of new values is meant to say
-how often a call brings one. Counted by value, one approved list of fifty new files says that new
-files are usual, and a branch that its own task names four times says that branches are used again.
-So a call weighs one, its new values share that weight, and a value stays a single one until a
-second session uses it. There is no sketch then: what fell out of the LRU is new again.
+how often a session's next value is one nobody had. Counted by value, one approved list of fifty new
+files says that new files are usual, and a branch that its own task names twenty times says that
+branches are used again. So a call weighs one and its values share that weight; a value stays a
+single one until a second session uses it; and a session counts each value once (``n_uses``, which
+then stands for ``n_total`` in the share, not in the ramp). While one session alone has used the
+path (``only``), its calls count: all its values are single ones, and what another session brings
+nobody has seen. There is no sketch then: what fell out of the LRU is new again.
 
 Amendment A2 revision 2 (``hold_nov_count``): the engine calls ``count_unseen`` for a held first
 sighting. It adds one to ``n_total``, ``n_singletons`` and ``n_distinct`` (creating the record if
-needed; per call, ``n_singletons`` grows by the share of the call's values that are new) without
-adding the value to the LRU or the sketch: the field's estimated new-value rate keeps growing while
-held values stay unseen.
+needed; per call, ``n_singletons`` and ``n_uses`` grow by the share of the call's values that are
+new) without adding the value to the LRU or the sketch: the field's estimated new-value rate keeps
+growing while held values stay unseen. Per call this is done on a path of any type when the held
+call is the first that shows a second session on it (``is_second``).
 
 ``score`` is pure: it never reorders the LRU. Only ``update`` touches LRU order. When an evicted
 value reappears it is re-inserted with count ``estimate + 1`` (and ``n_singletons`` decremented if
@@ -111,6 +115,7 @@ NAME = "novelty"
 FRESH_DAYS = 7  # days with new records that today is compared with
 _FRESH_MIN_DAYS = 2  # fewer say nothing about what is usual
 _FRESH_TIMES = 3  # so many times the most of one of them is too many
+_SESSIONS = 64  # that used a value several sessions share: so many are known, the latest
 _DAY_MS = 86_400_000
 _SCORED = frozenset({FieldType.CATEGORICAL, FieldType.ID})
 _TRACKED = _SCORED | {FieldType.BOOL}  # BOOL: only type-violating values are scored
@@ -125,8 +130,14 @@ class NoveltyRecord:
     n_singletons: float  # whole unless ``learn_per_call``
     n_distinct: int
     evicted: CountMinSketch | None
-    #: ``learn_per_call``: the values one session used, with it and the weight each brought.
+    #: ``learn_per_call``: the values one session used, with its hash and the weight each brought.
     one_session: dict[str, tuple[str, float]]
+    #: and those of several: the hashes of the latest, the last one last.
+    shared: dict[str, list[str]]
+    #: The weight of every first use of a value in a session. 0: never counted.
+    n_uses: float
+    #: The hash of the session, while it is the only one that ever used the path.
+    only: str
 
     def __init__(
         self,
@@ -136,6 +147,9 @@ class NoveltyRecord:
         n_distinct: int = 0,
         evicted: CountMinSketch | None = None,
         one_session: dict[str, tuple[str, float]] | None = None,
+        shared: dict[str, list[str]] | None = None,
+        n_uses: float = 0,
+        only: str = "",
     ) -> None:
         self.seen = OrderedDict() if seen is None else seen
         self.n_total = n_total
@@ -143,6 +157,9 @@ class NoveltyRecord:
         self.n_distinct = n_distinct
         self.evicted = evicted
         self.one_session = {} if one_session is None else one_session
+        self.shared = {} if shared is None else shared
+        self.n_uses = n_uses
+        self.only = only
 
     def is_seen(self, v: str) -> bool:
         return v in self.seen or (self.evicted is not None and self.evicted.estimate(v) > 0)
@@ -155,6 +172,7 @@ class NoveltyRecord:
     def push(self, v: str, cfg: EngineConfig) -> None:
         """Fold one value in: LRU + singleton bookkeeping, evicting to the sketch (D-011)."""
         self.n_total += 1
+        self.n_uses, self.only = 0, ""  # nobody counts them any more
         count = self.seen.get(v)
         if count is not None:
             if count == 1:
@@ -177,23 +195,58 @@ class NoveltyRecord:
                 self.evicted = CountMinSketch(cfg.cms_width, cfg.cms_depth)
             self.evicted.add(old, c)
 
+    @property
+    def p_unseen(self) -> float:
+        """The share of new values, of a record that is not empty."""
+        uses = self.n_total if self.only else self.n_uses or self.n_total
+        return min(1.0, self.n_singletons / uses)
+
+    def used_by(self, session: str) -> str:
+        """Note the session of a call before the call is counted. Returns its hash."""
+        who = session_hash(session)
+        if not self.n_total:
+            self.only = who
+        elif self.only != who:
+            self.only = ""
+        return who
+
     def push_call(self, values: Sequence[str], session: str, cfg: EngineConfig) -> None:
         """Fold one call in by its different ``values``, at least one (``learn_per_call``)."""
+        who = self.used_by(session)
+        uses = self.n_uses or self.n_total  # of what was learned without the switch: the values
         self.n_total += 1
+        weight = 1 / len(values)
         for v in values:
             count = self.seen.get(v, 0)
             if not count:
-                self.one_session[v] = session, 1 / len(values)
-                self.n_singletons += 1 / len(values)
+                self.one_session[v] = who, weight
+                self.n_singletons += weight
                 self.n_distinct += 1
-            elif (first := self.one_session.get(v)) is not None and first[0] != session:
-                del self.one_session[v]
-                self.n_singletons = max(0.0, self.n_singletons - first[1])
+            if not count or self._first_use(v, who):
+                uses += weight
             self.seen[v] = count + 1
             self.seen.move_to_end(v)
+        self.n_uses = uses
         while len(self.seen) > cfg.novelty_lru:
             old, _ = self.seen.popitem(last=False)
             self.one_session.pop(old, None)  # it stays counted: one session used it
+            self.shared.pop(old, None)
+
+    def _first_use(self, v: str, who: str) -> bool:
+        """Whether a session uses the known ``v`` for the first time, as far as is remembered."""
+        if (first := self.one_session.get(v)) is not None:
+            if first[0] == who:
+                return False
+            del self.one_session[v]
+            self.n_singletons = max(0.0, self.n_singletons - first[1])
+            self.shared[v] = [first[0], who]
+            return True
+        users = self.shared.setdefault(v, [])
+        if known := who in users:
+            users.remove(who)
+        users.append(who)
+        del users[:-_SESSIONS]
+        return not known
 
     def to_dict(self) -> dict[str, object]:
         out: dict[str, object] = {
@@ -203,8 +256,15 @@ class NoveltyRecord:
             "n_distinct": self.n_distinct,
             "evicted": None if self.evicted is None else self.evicted.to_dict(),
         }
-        if self.one_session:  # omitted while empty: dumps of other configurations stay as they were
+        # omitted while empty: dumps of other configurations stay as they were
+        if self.one_session:
             out["one_session"] = [[v, s, w] for v, (s, w) in self.one_session.items()]
+        if self.shared:
+            out["shared"] = [[v, *users] for v, users in self.shared.items()]
+        if self.n_uses:
+            out["n_uses"] = self.n_uses
+        if self.only:
+            out["only"] = self.only
         return out
 
     @classmethod
@@ -217,6 +277,9 @@ class NoveltyRecord:
             int(d["n_distinct"]),
             None if ev is None else CountMinSketch.from_dict(ev),
             {str(v): (str(s), float(w)) for v, s, w in d.get("one_session", ())},
+            {str(v): [str(s) for s in users] for v, *users in d.get("shared", ())},
+            float(d.get("n_uses", 0)),
+            str(d.get("only", "")),
         )
 
 
@@ -254,6 +317,10 @@ class FreshRecord:
     def from_dict(cls, d: dict[str, Any]) -> Self:
         recent = [int(n) for n in d["recent"]]
         return cls(int(d["day"]), int(d["today"]), recent, int(d["calls"]))
+
+
+def session_hash(name: str) -> str:
+    return xxhash.xxh32_hexdigest(name.encode("utf-8", "surrogatepass"))
 
 
 def _vhash(v: str) -> str:
@@ -312,12 +379,11 @@ class NoveltyDetector:
     ) -> DetectorScore | None:
         basis = prior if prior is not None else rec
         n_total = basis.n_total if basis is not None else 0
-        n_single = basis.n_singletons if basis is not None else 0
         n_distinct = basis.n_distinct if basis is not None else 0
-        if n_total > 0:
-            s_unseen = (1.0 - n_single / n_total) * min(1.0, n_total / self._cfg.novelty_full_n)
-        else:
-            s_unseen = 0.0
+        p_unseen, s_unseen = 0.0, 0.0
+        if basis is not None and n_total > 0:
+            p_unseen = basis.p_unseen
+            s_unseen = (1.0 - p_unseen) * min(1.0, n_total / self._cfg.novelty_full_n)
         if prior is not None:
             s_unseen *= self._cfg.prior_novelty_discount
         best: tuple[float, str] | None = None
@@ -333,7 +399,7 @@ class NoveltyDetector:
             return None
         s, v = best
         ev: dict[str, object] = {
-            "p_unseen": n_single / n_total if n_total > 0 else 0.0,
+            "p_unseen": p_unseen,
             "unseen_score": s_unseen,
             "n_total": n_total,
             "n_distinct": n_distinct,
@@ -412,22 +478,41 @@ class NoveltyDetector:
         ev = {"asks": "records", "observed": today + new, "n_total": rec.n_total}
         return [DetectorScore(NAME, path, ask_line(self._cfg), ev)]
 
+    def is_second(self, e: ActionEnvelope, path: str) -> bool:
+        """``learn_per_call``: whether one session alone has used the path so far, and not the one
+        of ``e``."""
+        rec = self._record(key_nov(e.agent_id, e.tool_id, path))
+        return rec is not None and rec.only not in ("", session_hash(e.session_id))
+
     def count_unseen(
-        self, agent: str, tool: str, path: str, values: tuple[Scalar, ...] = ()
+        self,
+        agent: str,
+        tool: str,
+        path: str,
+        values: tuple[Scalar, ...] = (),
+        session: str = "",
     ) -> None:
         """Count one new singleton value of the path without learning the value (A2 rev. 2). Of a
-        call that named ``values`` its new ones, by their share (``learn_per_call``)."""
+        call of ``session`` that named ``values`` its new ones, by their share
+        (``learn_per_call``)."""
         key = key_nov(agent, tool, path)
         rec = self._record(key)
         if rec is None:
             rec = NoveltyRecord()
             self._store.put(key, rec)
-        new, weight = 1, 1.0
-        if self._cfg.learn_per_call and (keys := set(self._keys(values))):
-            new = sum(not rec.is_seen(k) for k in keys)
-            weight = new / len(keys)
+        new = 1
+        if self._cfg.learn_per_call:
+            rec.used_by(session)
+            weight = 1.0
+            if keys := set(self._keys(values)):
+                new = sum(not rec.is_seen(k) for k in keys)
+                weight = new / len(keys)
+            rec.n_uses = (rec.n_uses or rec.n_total) + weight
+            rec.n_singletons += weight
+        else:
+            rec.n_singletons += 1
+            rec.n_uses, rec.only = 0, ""
         rec.n_total += 1
-        rec.n_singletons += weight if self._cfg.learn_per_call else 1
         rec.n_distinct += new
 
     def _numbers(self, values: tuple[Scalar, ...]) -> list[str]:

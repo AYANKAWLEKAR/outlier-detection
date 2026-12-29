@@ -85,8 +85,9 @@ default. The first five need ``"hold"``:
   before it began (``SequenceDetector._required``).
 - ``lenient_reads``: a tool declared a read is stopped neither for its place in the order nor for a
   record it never read before, up to a number a day (``core.detectors.novelty``).
-- ``learn_per_call``: one call is one example, however long a list it carries, and a value counts as
-  used again once a second session uses it. It concerns every count of values.
+- ``learn_per_call``: one call is one example, however long a list it carries; a value counts as
+  used again once a second session uses it, and a session counts each value once. It concerns every
+  count of values.
 - ``strict`` alone: ``seq_read_index`` and ``rule_block`` (A4), without which the read rule and the
   block for a clear break do not exist.
 
@@ -1052,7 +1053,7 @@ class Engine:
             _Pattern(
                 pattern_key(e, per, self.cfg, d),
                 None if d is None else d.evidence.get("asks"),
-                self._nov_count_path(d, view),
+                self._nov_count_path(e, d, view),
             )
             for d in hits
         )
@@ -1066,12 +1067,14 @@ class Engine:
             if p.count_path is not None and self._novelty is not None:
                 path = p.count_path
                 values = e.flat_args.get(path) or e.derived.get(path, ())
-                self._novelty.count_unseen(e.agent_id, e.tool_id, path, values)
+                self._novelty.count_unseen(e.agent_id, e.tool_id, path, values, e.session_id)
                 self._hold_stats["nov_counted"] += 1
 
-    def _nov_count_path(self, hit: DetectorScore | None, view: _CallTypes) -> str | None:
+    def _nov_count_path(
+        self, e: ActionEnvelope, hit: DetectorScore | None, view: _CallTypes
+    ) -> str | None:
         """The path revision 2 counts if the call is held for ``hit`` under a new key, else
-        ``None``."""
+        ``None``: one of the chosen types, or any where a second session has not been seen yet."""
         if (
             hit is None
             or not self._nov_count_types
@@ -1081,7 +1084,10 @@ class Engine:
             or "asks" in hit.evidence
         ):
             return None
-        return hit.field if view.types.get(hit.field) in self._nov_count_types else None
+        if view.types.get(hit.field) in self._nov_count_types:
+            return hit.field
+        second = self._novelty is not None and self._novelty.is_second(e, hit.field)
+        return hit.field if second else None
 
     def _view(self, e: ActionEnvelope) -> _CallTypes:
         base = TypeView(self.inference, e.agent_id, e.tool_id)
