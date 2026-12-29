@@ -39,6 +39,8 @@ the log: one JSON object per line, one line per tool call.
   result_ids            in place of result: the list of the ids in it, the first 256 count
   result_items          in place of result: the number of records in it
   id                    the call's own id: the same one again in a session is counted once
+  parent_session        the session that started this one, where an agent starts another. The
+                        report counts these sessions; each is judged on its own
 
   {"ts": "2025-03-03T09:00:00Z", "session": "run-1", "agent": "support", \
 "tool": "crm.get_case", "args": {"case": 17}, "result": {"customer": "cus_00000001"}}

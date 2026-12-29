@@ -138,6 +138,10 @@ class Agent:
 class Summary:
     agents: list[Agent]
     tools: Counter[str] = field(default_factory=Counter)  # calls
+    # Calls with a text of which the engine sees only the length, and how many of them have
+    # it in which argument (tool, and the name as ``core.names`` shows it).
+    unread: int = 0
+    unread_in: Counter[tuple[str, str]] = field(default_factory=Counter)
     groups: list[Group] = field(default_factory=list)  # broken rules first, then by sessions
     new: list[New] = field(default_factory=list)
     first_ms: int = 0
@@ -206,6 +210,8 @@ def summary(log: Log, cfg: EngineConfig, hints: Mapping[str, ToolHint]) -> Summa
     for call, env, result, learned in watch(log, engine):
         s.first_ms, s.last_ms = s.first_ms or call.ts_ms, call.ts_ms
         s.tools[call.tool] += 1
+        s.unread += bool(env.unread)
+        s.unread_in.update({(call.tool, shown(x)) for x in env.unread})
         a = s.agents[call.agent]
         a.calls += 1
         a.sessions += call.last

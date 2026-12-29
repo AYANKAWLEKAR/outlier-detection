@@ -37,17 +37,16 @@ def refund(**args: Any) -> dict[str, Any]:
 # -- what is unusual ------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("times", "asked"), [(4, 0), (10, 200)])
-def test_a_case_that_only_its_own_session_names(times: int, asked: int, tmp_path: Path) -> None:
-    """No case is ever in two sessions. What counts is how many calls bring a new one."""
+@pytest.mark.parametrize("times", [4, 10])
+def test_a_case_that_only_its_own_session_names(times: int, tmp_path: Path) -> None:
+    """No case is ever in two sessions, so a new one is usual, however often it is named."""
     lines = [
         call(ts=T0 + i * 360 * MINUTE + n * MINUTE, session=i, args={"case": f"case-{i}"})
         for i in range(700 // times)
         for n in range(times)
     ]
     text = late(report(tmp_path, lines))
-    assert f"0 of 200 calls blocked, {asked} sent to a person." in text
-    assert ("the value of `case` is not one of the usual ones" in text) == (asked > 0)
+    assert text.endswith("0 of 200 calls blocked, 0 sent to a person.")
 
 
 def test_the_day_after_a_busy_one(tmp_path: Path) -> None:

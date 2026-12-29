@@ -41,6 +41,7 @@ UNUSABLE: Mapping[str, object] = {
     "`id` has the wrong kind of value": call(id=[1]),
     "`result_ids` has the wrong kind of value": call(result_ids="ch_1"),
     "`result_items` has the wrong kind of value": call(result_items=-1),
+    "`parent_session` has the wrong kind of value": call(parent_session=["run-1"]),
     "`ts` is not a time": call(ts="yesterday"),
     "`ts` has no time zone": call(ts="2025-03-03T09:00:00"),
     "`ts` is in seconds, not milliseconds": call(ts=T0 // 1000),
@@ -359,6 +360,12 @@ def test_a_list_whose_records_are_not_counted(
 def test_session_names_that_agents_share(tmp_path: Path) -> None:
     lines = [call(session=s, agent=a) for s in (17, "17", "018") for a in ("a", "b", "c")]
     assert read(tmp_path, *lines, call(session="19"), call(session="19")).shared == 2
+
+
+def test_how_many_sessions_another_one_started(tmp_path: Path) -> None:
+    """Counted once each. A session that names itself, or nothing, was started by nobody."""
+    named = [call(session=i, parent_session=p) for i, p in enumerate([None, " ", 2, "x", 7, 7])]
+    assert read(tmp_path, *named, call(session=5, parent_session="y")).started == 3
 
 
 # -- extremes -------------------------------------------------------------------------------------

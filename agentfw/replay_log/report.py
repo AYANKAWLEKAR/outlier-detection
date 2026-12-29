@@ -170,6 +170,17 @@ def _limits(log: Log, s: Summary, names: _Names, cfg: EngineConfig, known: int) 
     if names.hidden:
         hidden = ", ".join(_first(names.hidden, _RULES))
         out.append(f"Names that can hold data are not shown: {hidden}.")
+    if n := s.unread:
+        where = [
+            f"`{name}` of {names.tools[tool]} ({_count(k, 'call')})"
+            for (tool, name), k in s.unread_in.most_common()
+        ]
+        out.append(
+            f"{n:,} of {_count(s.calls, 'call')} {'holds' if n == 1 else 'hold'} a text of "
+            f"{cfg.freetext_min_len} characters or more of which the firewall sees only the "
+            "length. What a command, a query or a message says there was not checked: "
+            f"{', '.join(_first(where, _RULES))}."
+        )
     if n := len(log.tools) - known:
         out.append(_unknown_kinds(n, len(log.tools), cfg))
     looked_up = "an id counts as looked up only if an earlier call of the session named it"
@@ -215,6 +226,12 @@ def _limits(log: Log, s: Summary, names: _Names, cfg: EngineConfig, known: int) 
         out.append(
             f"At the end of the log no look-up rule holds for {n} of {agents}, so a change of "
             "something that nobody looked up can go unnoticed there."
+        )
+    if n := log.started:
+        out.append(
+            f"{n:,} of {_count(s.sessions, 'session')} {_was(n)} started by another session. "
+            "Nothing is judged across sessions: a step or a look-up that was made in the other "
+            "one counts as missing."
         )
     need, on = cfg.hold_min_sessions, cfg.hold_min_days
     few = sum(a.sessions < need or len(a.days) < on for a in s.agents)

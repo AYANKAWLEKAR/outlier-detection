@@ -117,7 +117,7 @@ def test_the_help_explains_the_whole_format(
         *("ts", "session", "agent", "tool", "args", "ok", "refused", "result", "result_ids"),
         *("result_items", "id", "ISO 8601", "milliseconds since 1970", "readOnlyHint"),
         *("mcp__github__create_issue", "fewer than half", "exit code", "None is read out of a"),
-        *("a UUID", "them through before you pass the report on"),
+        *("a UUID", "them through before you pass the report on", "parent_session"),
     ):
         assert word in text
     text = " ".join(text.split())

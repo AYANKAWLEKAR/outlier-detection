@@ -375,6 +375,48 @@ def test_in_a_single_session_the_strict_profile_wants_a_page_to_be_read(tmp_path
     assert "so what was looked up once counts as looked up from then on." in section(text, LIMITS)
 
 
+def test_a_long_text_is_seen_by_its_length_only(tmp_path: Path) -> None:
+    """A text that is a link or a mail address is not counted, because its host is read. A link
+    among other words is."""
+    shell, long, end = {"tool": "Bash", "session": "s", "agent": "coder"}, "a" * 40, T0 + 40 * DAY
+    lines = [
+        *complete(),
+        *(call(ts=end + i, args={"command": f"grep -rn x{i} {long}"}, **shell) for i in range(3)),
+        call(ts=end + 3, args={"command": "ls", "description": "Lists files " * 4}, **shell),
+        call(ts=end + 4, args={"command": f"curl https://a.example/{long}"}, **shell),
+        call(ts=end + 5, args={"command": f"https://a.example/{long}"}, **shell),
+    ]
+    first, *_ = limits(tmp_path, lines).splitlines()
+    assert first == (
+        "- 5 of 646 calls hold a text of 40 characters or more of which the firewall sees only the "
+        "length. What a command, a query or a message says there was not checked: `command` of "
+        "`Bash` (4 calls), `description` of `Bash` (1 call)."
+    )
+
+
+def test_two_hidden_names_of_one_call_are_one_call(tmp_path: Path) -> None:
+    keys = {f"{x}{'0f3a9c' * 8}": "a b " * 20 for x in "xy"}
+    first, *_ = limits(tmp_path, [*complete(), call(ts=T0 + 40 * DAY, args=keys)]).splitlines()
+    assert first.startswith("- 1 of 641 calls holds a text of 40 characters or more")
+    assert first.endswith(": `*` of `mcp__pay__list_charges` (1 call).")
+
+
+def test_sessions_that_another_one_started(tmp_path: Path) -> None:
+    lines = [
+        *complete(),
+        call(session="child", parent_session="run-1"),
+        call(session="child", parent_session="run-1", ts=T0 + 1),
+        call(session="late", ts=T0),
+        call(session="late", parent_session=17, ts=T0 + 1),
+    ]
+    text = report(tmp_path, lines)
+    assert (
+        "- 2 of 322 sessions were started by another session. Nothing is judged across sessions: "
+        "a step or a look-up that was made in the other one counts as missing."
+    ) in section(text, LIMITS).splitlines()
+    assert "run-1" not in text
+
+
 # -- what it learned ------------------------------------------------------------------------------
 
 

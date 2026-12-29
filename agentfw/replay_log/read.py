@@ -130,6 +130,7 @@ class _Said(NamedTuple):
     uncounted: bool  # a list that ``item_count`` does not know
     answer: ResponseMeta
     answered: bool
+    started: bool  # by another session
 
 
 @dataclass(slots=True)
@@ -145,6 +146,7 @@ class Log:
     in_order: bool = True
     answered: int = 0  # calls with a result, or with ids or a number in its place
     with_ids: int = 0  # calls whose result names an id
+    started: int = 0  # sessions that another one started
     counted: int = 0  # calls whose result has a number of records
     more_ids: Lines = field(default_factory=Lines)  # than ``MAX_IDS``, in the result
     uncounted: Lines = field(default_factory=Lines)  # a list in the result, its length not known
@@ -186,6 +188,7 @@ def read_log(path: Path, now_ms: int) -> Log:
     sessions: dict[tuple[int, str], int] = {}
     ids: set[tuple[int, str]] = set()
     without_id: set[int] = set()
+    started: set[int] = set()
     place = latest = 0
     try:
         if path.exists() and not path.is_file():  # a pipe can be read only once
@@ -229,6 +232,8 @@ def read_log(path: Path, now_ms: int) -> Log:
                 latest = max(latest, said.ts_ms)
                 log.answered += said.answered
                 log.with_ids += bool(said.answer.ids)
+                if said.started:
+                    started.add(session)
                 log.counted += said.answer.item_count is not None
                 if said.more_ids:
                     log.more_ids.add(number)
@@ -238,6 +243,7 @@ def read_log(path: Path, now_ms: int) -> Log:
         raise LogError(f"the log cannot be read: {e.strerror}") from None
     if not log.lines:
         raise LogError("the log is empty")
+    log.started = len(started)
     log.shared = sum(n > 1 for n in Counter(name for _, name in sessions).values())
     unusable = sum(x.count for x in log.left_out.values())
     if 2 * unusable > log.lines:
@@ -282,6 +288,7 @@ def _read_line(line: bytes, now_ms: int) -> _Said:
     if _is_altered(args):
         raise _Unusable("an argument was cut, redacted or hashed")
     call_id = _value(doc, "id", str, int, float)
+    parent = _value(doc, "parent_session", str, int, float)
     return _Said(
         ts_ms,
         session,
@@ -292,6 +299,7 @@ def _read_line(line: bytes, now_ms: int) -> _Said:
         _value(doc, "refused", bool) is True,
         *_answer(doc),
         any(doc.get(k) is not None for k in ("result", "result_ids", "result_items")),
+        parent is not None and str(parent).strip() not in ("", session),
     )
 
 

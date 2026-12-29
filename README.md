@@ -33,6 +33,9 @@ The report is Markdown, on standard output or in the file you name with `--out`.
 | `ok`, `refused` | no | `"ok": false` for a call that failed, `"refused": true` for one that did not run |
 | `result` | no | what the tool returned, as JSON or as a text that is JSON: the first 256 ids in it and the number of records are read, the rest is dropped. Or give those two, as `result_ids` and `result_items` |
 | `id` | no | the call's own id: the same one again in a session counts once |
+| `parent_session` | no | the session that started this one, where an agent starts another: the report counts these sessions, each is judged on its own |
+
+A value that was replaced by a mask such as `[REDACTED]` cannot be compared, so its line is left out. If values have to be hidden, swap each for another of the same form, the same one every time (`cus_00000017` for one customer everywhere), and leave numbers as they are.
 
 `--tools` takes the answer to an MCP `tools/list` request: its `readOnlyHint` says which tools only read. `agentfw replay --help` explains the format in full, with the forms of an id that the firewall knows and the lists whose records it counts.
 
