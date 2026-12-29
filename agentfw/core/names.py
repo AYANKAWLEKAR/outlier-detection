@@ -3,11 +3,12 @@
 A name is the caller's, and for some tools it is data: ``metadata.<order number>``,
 ``notify.<mail address>``, ``headers.<key>``, or a sentence meant for whoever approves the call.
 ``shown`` keeps the parts that read like a name and puts ``*`` for the others, and for a long number
-in a name (``customfield_*``); ``record_name`` adds a hash, so that two masked names stay two. Words
-joined by ``_``, ``-`` or dots do read like a name, so a line for people has a name it asks about in
-quotes (``render``). A key or token is hidden if it begins like one, also behind a word
-(``my_ghp_...``), or is long and not made of words; one of small letters alone looks like a word and
-is shown.
+in a name (``customfield_*``) or one behind a hyphen (``SAD-*``); ``record_name`` adds a hash, so
+that two masked names stay two. Words joined by ``_``, ``-`` or dots do read like a name, so a line
+for people has a name it asks about in quotes (``render``). A key or token is hidden if it begins
+like one, also behind a word (``my_ghp_...``), or is long and not made of words; the id of a channel
+or a video, if it is not mostly words. A login or an id of small letters alone looks like a word and
+is shown, and so is a short one: ``shown`` hides much, and promises nothing.
 """
 
 from __future__ import annotations
@@ -32,7 +33,11 @@ _KEY = re.compile(
     r"|(?:AIza|eyJ|gh[oprsu]_|github_pat_|glpat-|xox[a-z]-|[prs]k_(?:live|test)_|whsec_)"
     r"[A-Za-z0-9_-]{8})"
 )
-_LONG = 16  # letters and digits, from which on a name has to be made of words
+# the number of a ticket (``SAD-263``)
+_BEHIND = re.compile(r"-\d+(?![A-Za-z\d])")
+_CODE = re.compile(r"(?=[A-Z]*\d)(?=\d*[A-Z])[A-Z\d]{7,}")  # ``C0QWMTZKB``
+_MIXED = 7  # letters and digits, from which on a name not of small letters alone is mostly words
+_LONG = 16  # and from which on any name has to be made of words
 _ONE_CASE = re.compile(rf"[A-Z\d]{{{_LONG},}}|[a-z\d]{{{_LONG},}}")
 _PIECE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")  # ``user``, ``ID``, ``For``, ``2``
 
@@ -42,13 +47,18 @@ def _digits(text: str) -> int:
 
 
 def _no_words(word: str) -> bool:
-    """Whether ``word`` is long and not made of words, as a random key is."""
+    """Whether ``word`` is not made of words, as an id or a random key is."""
     size = sum(c.isalnum() for c in word)
-    if size < _LONG:
-        return False
-    if any(run.isupper() or re.search(r"\d[a-z]", run) for run in _ONE_CASE.findall(word)):
+    pieces = _PIECE.findall(word)
+    if size >= _LONG and (
+        3 * len(pieces) > size
+        or any(run.isupper() or re.search(r"\d[a-z]", run) for run in _ONE_CASE.findall(word))
+    ):
         return True
-    return 3 * len(_PIECE.findall(word)) > size
+    if size < _MIXED or not re.search(r"[A-Z\d]", word):
+        return False
+    words = sum(len(p) for p in pieces if len(p) >= 3 and p.isalpha())
+    return 2 * words < size or _CODE.search(word) is not None
 
 
 def _readable(part: str) -> str:
@@ -57,14 +67,14 @@ def _readable(part: str) -> str:
     if m is None:
         return "*"
     word: str = m[1]
-    if _KEY.search(word):
+    if word.isdigit() or _KEY.search(word):
         return "*"
     if _WORDS.fullmatch(word):
         part = _NUMBER.sub("*", part)  # ``555_123_4567`` is one number, whatever is between
         return re.sub(r"\d+", "*", part) if _digits(part) > _DIGITS else part
     if is_id_like(word) or _digits(word) > _DIGITS or _no_words(word):
         return "*"
-    return part
+    return _BEHIND.sub("-*", part)
 
 
 def shown(path: str) -> str:

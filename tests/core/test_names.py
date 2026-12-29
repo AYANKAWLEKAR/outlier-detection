@@ -39,6 +39,16 @@ PLAIN = (
     "DefaultCurrencyIsoCode[].NumberOfEmployees",
     "X-Amz-Server-Side-Encryption",
     "internationalization",
+    "S3Bucket",  # a digit and capitals, and words all the same
+    "ec2InstanceId",
+    "OAuth2Token",
+    "B2BAccount",
+    "SHA256",
+    "userIDs",
+    "ReplyToId",
+    "top5Ids",
+    "html5video",
+    "X-GitHub-Event",
 )
 
 
@@ -89,6 +99,16 @@ def test_a_name_that_reads_like_one_stays(name: str) -> None:
         ("token_sk_live_abcdefghi", "*"),
         ("auth_glpat-abcdefghij", "*"),
         ("x-AKIA" + "IOSFODNNQEXAMPLE", "*"),
+        ("topics.C0QWMTZKB.last", "topics.*.last"),  # a chat channel
+        ("topics.CUJZDE8GX", "topics.*"),
+        ("videos.dQw4w9WgXcQ", "videos.*"),
+        ("links.FdKn97z[]", "links.*"),
+        ("commits.ba4fca20", "commits.*"),
+        ("issues.SAD-263.state", "issues.SAD-*.state"),  # which project, not which ticket
+        ("issues.OPS-7", "issues.OPS-*"),
+        ("rooms.632", "rooms.*"),  # a number alone is no name
+        ("seats.7[].row", "seats.*.row"),
+        ("hosts.10.205.159.208.port", "hosts.*.port"),
     ],
 )
 def test_what_may_be_data_is_masked(name: str, text: str) -> None:
@@ -120,6 +140,24 @@ def test_a_long_random_name_is_nearly_never_shown() -> None:
     for size in (16, 20, 24, 32):
         names = ["".join(rng.choices(letters, k=size)) for _ in range(500)]
         assert sum(shown(name) != "*" for name in names) <= 25  # one in twenty
+
+
+CODES = {  # its letters, how it begins, how long the rest is, how many of 1,000 may be shown
+    "chat channel": (string.ascii_uppercase + string.digits, "C", 10, 50),
+    "base 32": ("0123456789ABCDEFGHJKMNPQRSTVWXYZ", "", 10, 50),
+    "ticket": (string.digits, "SAD-", 3, 0),
+    "order number": (string.digits, "", 3, 0),
+    "video": (string.ascii_letters + string.digits + "-_", "", 11, 333),
+}
+
+
+@pytest.mark.parametrize("kind", CODES)
+def test_a_short_id_used_as_a_name_is_seldom_shown(kind: str) -> None:
+    """Not never: three letters in a row can be a word."""
+    letters, start, size, most = CODES[kind]
+    rng = random.Random(5)
+    ids = [start + "".join(rng.choices(letters, k=size)) for _ in range(1000)]
+    assert sum(shown(f"by.{x}") == f"by.{x}" for x in ids) <= most
 
 
 def test_a_long_path_is_cut() -> None:
