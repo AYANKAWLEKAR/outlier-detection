@@ -132,7 +132,7 @@ def render(
             "## What it would have stopped or asked about",
             *_flagged(s, names, cfg),
             "## New things",
-            *_new(s, names, cfg),
+            *_new(s, names),
             "## How to read this",
             "A flag is not proof of a problem. No flag is not proof of safety. In the agentfw "
             "repository, `docs/replay-report.md` says what each reason and each profile means.",
@@ -178,7 +178,7 @@ def _limits(log: Log, s: Summary, names: _Names, cfg: EngineConfig, known: int) 
     if n := s.unread:
         where = [
             f"`{name}` of {names.tools[tool]} ({_count(k, 'call')})"
-            for (tool, name), k in s.unread_in.most_common()
+            for (tool, name), k in sorted(s.unread_in.items(), key=lambda x: (-x[1], x[0]))
         ]
         out.append(
             f"{n:,} of {_count(s.calls, 'call')} {'holds' if n == 1 else 'hold'} a text of "
@@ -189,11 +189,13 @@ def _limits(log: Log, s: Summary, names: _Names, cfg: EngineConfig, known: int) 
     if n := len(log.tools) - known:
         out.append(_unknown_kinds(n, len(log.tools), cfg))
     looked_up = "an id counts as looked up only if an earlier call of the session named it"
-    if 2 * log.answered < s.calls:
-        some = f"Only {log.answered:,} of {_count(s.calls, 'call')} have a result."
+    that_ran = " that ran" if s.ran < s.calls else ""
+    missing = not log.answered or 2 * log.answered < s.ran
+    if missing:
+        some = f"Only {log.answered:,} of {_count(s.ran, 'call')}{that_ran} have a result."
         out.append(
-            f"{some if log.answered else 'No call has a result.'} Without one, the number of "
-            f"records a call returns is not checked, and {looked_up}."
+            f"{some if log.answered else f'No call{that_ran} has a result.'} Without one, the "
+            f"number of records a call returns is not checked, and {looked_up}."
         )
     elif not log.with_ids:
         out.append(
@@ -211,7 +213,7 @@ def _limits(log: Log, s: Summary, names: _Names, cfg: EngineConfig, known: int) 
             f"({log.uncounted}). It was not checked whether they hold more records than usual. "
             "`result_items` can say how many there are."
         )
-    elif not log.counted and 2 * log.answered >= s.calls:
+    elif not log.counted and not missing:
         out.append(
             "No result has a number of records, so it was not checked whether one holds more than "
             "usual. `result_items` can say how many there are."
@@ -295,7 +297,7 @@ def _learned(s: Summary, names: _Names, cfg: EngineConfig) -> list[str]:
             f"{a.calls:,}",
             f"{a.sessions:,}",
             len(a.days),
-            "yes" if a.ran < cfg.hold_warm_n else "no",
+            "yes" if a.learning else "no",
             a.learned_early,
         )
         for name, a in ranked
@@ -303,12 +305,12 @@ def _learned(s: Summary, names: _Names, cfg: EngineConfig) -> list[str]:
     text = [_table(head, rows[:_ROWS])]
     if len(rows) > _ROWS:
         text.append(f"And {_count(len(rows) - _ROWS, 'more agent')}.")
-    first = cfg.hold_warm_n
-    refused = " Refused ones are not counted among them." if s.ran < s.calls else ""
+    hold = cfg.learn_flagged == "hold"
     text += [
-        f"The firewall is still learning an agent for about its first {first} calls.{refused} The "
-        f"last column counts the calls among these {first} that were flagged and learned as normal "
-        "all the same.",
+        f"The firewall is still learning an agent for about its first {cfg.hold_warm_n} calls, not "
+        f"counting refused ones{' and some repeats of a flagged one in the same session' * hold}. "
+        "The last column counts the calls that were flagged in this time and learned as normal all "
+        "the same.",
         _when_learned(cfg),
     ]
     with_rules, checks = [(name, a.rules) for name, a in ranked if a.rules], list(_KEEPS)
@@ -379,18 +381,16 @@ def _first_call(r: LearnedRule, cfg: EngineConfig) -> str:
 
 
 def _flagged(s: Summary, names: _Names, cfg: EngineConfig) -> list[str]:
-    """The later calls first: of an agent's first ones the engine knew little."""
-    first, later = cfg.hold_warm_n, sum(a.late for a in s.agents)
+    """The later calls first: at the time of the others the engine knew little of the agent."""
+    later = sum(a.late for a in s.agents)
     groups = sorted(s.groups, key=lambda g: g.early)
     items = [f"{i}. {_group(g, names, cfg)}" for i, g in enumerate(groups[:_ROWS], 1)]
     n = sum(not g.early for g in groups)
-    refused = ", with the refused ones" if s.ran < s.calls else ""
     text = [
-        f"After the first {first} calls of an agent: {_totals(groups[:n], later)}",
+        f"Once the firewall knew the agent: {_totals(groups[:n], later)}",
         "\n".join(items[:n]),
-        f"Among the first {first} calls of an agent{refused}: "
-        + _totals(groups[n:], s.calls - later)
-        + (" These say little: the firewall did not know the agent yet." if groups[n:] else ""),
+        f"While it was still learning the agent: {_totals(groups[n:], s.calls - later)}"
+        + " These say little." * bool(groups[n:]),
         "\n".join(items[n:]),
     ]
     if len(groups) > _ROWS:
@@ -400,7 +400,7 @@ def _flagged(s: Summary, names: _Names, cfg: EngineConfig) -> list[str]:
 
 def _totals(groups: Sequence[Group], calls: int) -> str:
     if not calls:
-        return "there are none."
+        return "no calls."
     blocked, asked = sum(g.blocked for g in groups), sum(g.asked for g in groups)
     text = f"{blocked:,} of {_count(calls, 'call')} blocked, {asked:,} sent to a person"
     return text + _new_tool(sum(g.new_tool for g in groups)) + "."
@@ -429,15 +429,15 @@ def _group(g: Group, names: _Names, cfg: EngineConfig) -> str:
     return text
 
 
-def _new(s: Summary, names: _Names, cfg: EngineConfig) -> list[str]:
+def _new(s: Summary, names: _Names) -> list[str]:
     items = []
     for x in s.new:
-        what = f"the argument `{x.argument}` of" if x.argument else "the tool"
+        what = "the tool" if x.argument is None else f"the argument `{x.argument}` of"
         items.append(f"{names.agents[x.agent]}: {what} {names.tools[x.tool]} ({x.lines})")
-    after = f"after the first {cfg.hold_warm_n} calls of an agent"
+    when = "for the first time once the firewall knew the agent"
     if not items:
-        return [f"No tool or argument was seen for the first time {after}."]
-    return [f"First seen {after}:", _items(_first(items))]
+        return [f"No tool or argument was used {when}."]
+    return [f"Used {when}:", _items(_first(items))]
 
 
 # -- text -----------------------------------------------------------------------------------------

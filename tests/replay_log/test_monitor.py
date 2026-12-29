@@ -260,9 +260,9 @@ def test_in_the_default_profile_every_call_that_ran_is_learned(tmp_path: Path) -
 
 
 def test_whatever_the_engine_asks_about_has_a_reason() -> None:
-    """A question without one would end the replay. A new tool and a large answer are told apart
-    before the others."""
-    assert {"tool", "answer", *_ASKS} == set(get_args(Ask))
+    """A question without one would end the replay. A large answer is told apart before the
+    others."""
+    assert {"answer", *_ASKS} == set(get_args(Ask))
 
 
 # -- how much it needs ----------------------------------------------------------------------------

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -131,6 +132,7 @@ def test_the_help_explains_the_whole_format(
         "It never holds an argument's value, a result, a session name or the id of a call.",
         "Some tools take data as the name of an argument",
         "2 the command, the log or the tools file was refused, or the report could not be written",
+        "130 it was stopped with Ctrl-C",
     ):
         assert words in text
 
@@ -147,6 +149,43 @@ def test_the_help_says_how_the_profiles_differ(capsys: pytest.CaptureFixture[str
 
 def command(log: Path, *flags: str) -> list[str]:
     return [sys.executable, "-B", "-m", "agentfw.cli", "replay", str(log), *flags]
+
+
+def test_ctrl_c_is_one_sentence_and_ends_a_loop_as_well(tmp_path: Path) -> None:
+    """A shell calls it code 130. Only a command that ends by the signal ends the loop it runs in;
+    after any other end the shell goes on with the next log. In a process of its own, or pytest
+    would stop here as well."""
+    log = write(tmp_path / "log.jsonl", [call()])
+    code = (
+        "import sys\n"
+        "from agentfw import cli\n"
+        "def summary(*_): raise KeyboardInterrupt\n"
+        "cli.summary = summary\n"
+        f"sys.exit(cli.main(['replay', {str(log)!r}]))\n"
+    )
+    done = subprocess.run(  # noqa: S603
+        [sys.executable, "-B", "-c", code], cwd=ROOT, capture_output=True, text=True, check=False
+    )
+    assert (done.returncode, done.stdout) == (-signal.SIGINT, "")
+    assert done.stderr == "agentfw: stopped before the report was written\n"
+
+
+def test_without_a_standard_output_nothing_could_be_written(tmp_path: Path) -> None:
+    """As with ``>&-``. Python then has no standard output at all, and ``print`` says nothing."""
+    log = write(tmp_path / "log.jsonl", [call()])
+    for flags, code, words in (
+        ((), 2, "agentfw: the report cannot be written: there is no standard output\n"),
+        (("--out", str(tmp_path / "report.md")), 0, ""),
+    ):
+        done = subprocess.run(  # noqa: S603
+            command(log, *flags),
+            cwd=ROOT,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+            preexec_fn=lambda: os.close(1),
+        )
+        assert (done.returncode, done.stderr) == (code, words)
 
 
 def test_whoever_stops_reading_early_gets_no_error(tmp_path: Path) -> None:

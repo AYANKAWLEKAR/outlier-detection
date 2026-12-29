@@ -9,9 +9,11 @@ from typing import Any
 
 import orjson
 import pytest
+from mcp.types import CallToolResult, TextContent
 
 from agentfw.core.envelope import ResponseMeta
 from agentfw.replay_log.read import Lines, Log, LogError, read_log
+from agentfw.sandbox.proxy_py import extract_response_meta
 from tests.replay_log.logs import DAY, NOW, T0, call, charge, read, write
 
 
@@ -276,6 +278,81 @@ def test_ids_and_the_number_of_records_are_read_from_a_result(
 
 
 @pytest.mark.parametrize(
+    "more",
+    [
+        {"annotations": None, "meta": None},  # as the Python library of MCP writes it
+        {"annotations": {"priority": 1}, "_meta": {"from": "cache"}},
+        {"mimeType": "application/json"},
+        {"cache_control": {"type": "ephemeral"}, "citations": []},  # Anthropic
+        {"id": "lc_0b6e1c5e-7d0a-4c55-9d3f-2f1f6f3c9a11"},  # LangChain
+    ],
+)
+def test_a_text_of_an_mcp_answer_with_more_keys(more: dict[str, object], tmp_path: Path) -> None:
+    assert answer(tmp_path, result=[TEXT | more]) == FOUND
+
+
+@pytest.mark.parametrize("flag", ["isError", "is_error"])
+def test_an_answer_that_says_whether_it_is_an_error_is_one_of_mcp(
+    flag: str, tmp_path: Path
+) -> None:
+    """Whatever else its texts say: the proxy reads them as well. ``is_error``: that is how the
+    Python library of MCP and Anthropic's messages call it."""
+    result = {"content": [TEXT | {"title": "Charges", "index": 0}], flag: False}
+    live = extract_response_meta(CallToolResult.model_validate(result | {"isError": False}))
+    got = answer(tmp_path, result=result)
+    assert got == FOUND and (live.item_count, live.ids) == (got.item_count, got.ids)
+    assert answer(tmp_path, result={"content": [{"type": "text"}], flag: False}).ids == ()
+
+
+@pytest.mark.parametrize("by_alias", [True, False])
+@pytest.mark.parametrize("as_text", [True, False])
+def test_an_answer_as_the_library_of_mcp_writes_it(
+    as_text: bool, by_alias: bool, tmp_path: Path
+) -> None:
+    """As an object, or as one long text."""
+    words = TextContent(type="text", text=str(TEXT["text"]))
+    for error in (False, True):
+        whole = CallToolResult(content=[words], is_error=error)
+        text = whole.model_dump_json(by_alias=by_alias)
+        got = answer(tmp_path, result=text if as_text else orjson.loads(text))
+        assert got == (ResponseMeta(error=True, ids=FOUND.ids) if error else FOUND)
+
+
+def test_a_text_in_an_answer_is_opened_once(tmp_path: Path) -> None:
+    """As in the proxy: a page that a tool returns can hold an answer of another."""
+    inner = orjson.dumps({"content": [TEXT], "isError": True}).decode()
+    result = {"content": [{"type": "text", "text": inner}], "isError": False}
+    live = extract_response_meta(CallToolResult.model_validate(result))
+    got = answer(tmp_path, result=result)
+    assert (got.item_count, got.ids, got.error) == (live.item_count, live.ids, live.error)
+    assert got == ResponseMeta()
+
+
+@pytest.mark.parametrize(
+    ("text", "more"),
+    [
+        ("hello", {"id": charge(1)}),
+        ("42", {"id": charge(1)}),  # is JSON as well
+        (TEXT["text"], {"id": charge(1)}),
+        ("hello", {"from": "jane", "message": charge(1)}),
+        ("Total", {"page": 3}),
+        ({"content": "hello"}, {"plain_text": "hello"}),
+    ],
+)
+def test_records_of_the_type_text_are_no_mcp_answer(
+    text: object, more: dict[str, object], tmp_path: Path
+) -> None:
+    """Chat messages, or the lines of a page. The proxy gets them as JSON in a text."""
+    records = [{"type": "text", "text": text} | more, {"type": "text", "text": "bye"} | more]
+    for result in (records, {"data": records}, {"content": records}):
+        words = TextContent(type="text", text=orjson.dumps(result).decode())
+        live = extract_response_meta(CallToolResult(content=[words]))
+        got = answer(tmp_path, result=result)
+        assert (got.item_count, got.ids) == (live.item_count, live.ids)
+    assert answer(tmp_path, result=records).item_count == 2
+
+
+@pytest.mark.parametrize(
     "result",
     [
         *("done", charge(1), 7, None, {}, {"content": []}),
@@ -296,9 +373,25 @@ def test_ids_and_number_in_place_of_a_result(tmp_path: Path) -> None:
     assert answer(tmp_path, result_ids=None, result_items=None) == ResponseMeta()
 
 
+def test_a_list_is_an_mcp_answer_only_if_each_of_its_texts_is_one_of_it(tmp_path: Path) -> None:
+    record = {"type": "text", "text": "bye", "id": charge(1)}
+    assert answer(tmp_path, result=[{"type": "text", "text": "hello"}, record]).ids == (charge(1),)
+    assert answer(tmp_path, result=[{"type": "text"}]).ids == ()
+
+
+@pytest.mark.parametrize("ids", [[True], [charge(1), False], [None], [1.5], [{"id": 1}]])
+def test_what_is_no_id(ids: list[object], tmp_path: Path) -> None:
+    log = read(tmp_path, call(), call(result_ids=ids))
+    assert left_out(log) == {"`result_ids` has the wrong kind of value": (1, [2])}
+
+
 @pytest.mark.parametrize(
     "line",
-    [{"ok": False, "result": ROWS}, {"result": {"content": ROWS, "isError": True}}],
+    [
+        {"ok": False, "result": ROWS},
+        {"result": {"content": ROWS, "isError": True}},
+        {"result": {"content": ROWS, "is_error": True}},
+    ],
 )
 def test_a_failed_call_lists_nothing(line: dict[str, Any], tmp_path: Path) -> None:
     got = answer(tmp_path, **line)
@@ -331,6 +424,16 @@ def test_results_with_more_ids_than_are_kept(tmp_path: Path) -> None:
     assert [len(c.answer.ids) for c in log.calls()] == [256] * 5
 
 
+def test_what_a_refused_call_returned_counts_nowhere(tmp_path: Path) -> None:
+    """The engine is not told of it."""
+    ids = [charge(i) for i in range(257)]
+    said = {"result": ROWS}, {"result": {"charges": ROWS}}, {"result_ids": ids, "result_items": 257}
+    for refused in (False, True):
+        log = read(tmp_path, *(call(refused=refused, **x) for x in said))
+        found = log.answered, log.with_ids, log.counted, log.more_ids.count, log.uncounted.count
+        assert found == ((0,) * 5 if refused else (3, 3, 2, 1, 1))
+
+
 @pytest.mark.parametrize(
     ("result", "uncounted"),
     [
@@ -338,6 +441,9 @@ def test_results_with_more_ids_than_are_kept(tmp_path: Path) -> None:
         ({"content": [{"type": "text", "text": orjson.dumps({"charges": ROWS}).decode()}]}, True),
         ({"ok": True, "tags": [], "charges": ROWS}, True),
         ({"content": [], "structuredContent": {"result": ROWS}}, True),
+        ({"content": ROWS, "totalElements": 2}, True),  # no MCP answer, but a page of records
+        ({"content": [{"type": "text", "text": "hello", "id": charge(1)}]}, True),
+        ({"content": [{"type": {"name": "order"}}, {"type": ["order"]}]}, True),
         ({"case": {"id": 17, "notes": ROWS}}, False),
         ({"data": ROWS, "charges": ROWS}, False),
         ({"totalSize": 2, "charges": ROWS}, False),
@@ -345,6 +451,7 @@ def test_results_with_more_ids_than_are_kept(tmp_path: Path) -> None:
         ({"tags": ["a", "b"]}, False),
         ({"ID": 17, "charges": ROWS}, False),  # a record that holds others
         ({"content": [{"type": "image", "data": "..."}]}, False),
+        ({"content": [{"type": "resource_link", "uri": "file:///a", "name": "a"}]}, False),
         (ROWS, False),
     ],
 )

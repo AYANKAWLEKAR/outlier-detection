@@ -73,7 +73,7 @@ the report: Markdown, in UTF-8. It never holds an argument's value, a result, a 
   read them through before you pass the report on.
 
 exit code: 0 the report was written; 2 the command, the log or the tools file was refused, or the
-report could not be written, and standard error says why.
+report could not be written, and standard error says why; 130 it was stopped with Ctrl-C.
 """
 
 
@@ -110,6 +110,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     except LogError as e:
         print(f"agentfw: {e}", file=sys.stderr)
         return 2
+    except KeyboardInterrupt:
+        # Raised on, so that Python ends by the signal: only then does a loop in a shell end too.
+        said = "agentfw: stopped before the report was written"
+        sys.excepthook = lambda *_: print(said, file=sys.stderr)
+        raise
     return 0
 
 
@@ -135,6 +140,8 @@ def _replay(
 def _print(text: str) -> None:
     """As UTF-8, whatever the terminal says it takes. Whoever closed the pipe (``| head``) has read
     enough: that is no error. The rest goes nowhere, or Python tries to write it again at exit."""
+    if sys.stdout is None:  # closed from the start; ``print`` would say nothing
+        raise LogError("the report cannot be written: there is no standard output")
     if isinstance(sys.stdout, io.TextIOWrapper):
         sys.stdout.reconfigure(encoding="utf-8")
     try:

@@ -135,16 +135,22 @@ def test_sessions_that_all_begin_with_the_step_too_far_back(tmp_path: Path) -> N
 
 @pytest.mark.parametrize("profile", ["default", "hold-fixed", "strict"])
 def test_a_failed_call_is_a_step(profile: str, tmp_path: Path) -> None:
+    """A refused one only with the default profile, also where it came too early."""
     lines = [
         call(ts=T0 + i * 180 * MINUTE + n * MINUTE, session=i, tool=f"desk.{step}")
         for i in range(300)
         for n, step in enumerate(("approve", "pay"))
     ]
-    said = "`desk.pay`: no call of `desk.approve` ran before it in the session; one usually does"
-    for how, missing in ({"ok": False}, False), ({"refused": True}, profile != "default"):
-        run = odd({"tool": "desk.look"}, {"tool": "desk.approve"} | how, {"tool": "desk.pay"})
-        text = report(tmp_path, [*lines, *run], "--profile", profile, tools=None)
-        assert (said in late(text)) == missing
+    never = "no call of `desk.approve` ran before it in the session; one usually does"
+    ran = "" if profile == "default" else " that ran"
+    far = f"`desk.approve` was not one of the last 4 calls{ran} before it in the session; it"
+    look, pay = {"tool": "desk.look"}, {"tool": "desk.pay"}
+    for how, is_step in ({"ok": False}, True), ({"refused": True}, profile == "default"):
+        step: dict[str, Any] = {"tool": "desk.approve"} | how
+        for run, said in (odd(look, step, pay), []), (odd(step, *[look] * 4, pay), [far]):
+            text = late(report(tmp_path, [*lines, *run], "--profile", profile, tools=None))
+            named = [x for x in (never, far) if f"`desk.pay`: {x}" in text]
+            assert named == (said if is_step else [never])
 
 
 OPEN: Final = [

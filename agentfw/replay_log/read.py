@@ -65,6 +65,10 @@ _CUT: Final = re.compile(
 _DIGESTS: Final = frozenset({"sha256", "hash"})
 _PLACEHOLDERS: Final = frozenset({"mcp_tool", "tool", "unknown"})
 _ALONE: Final = "_"  # stands for the server of a tool whose name has none
+#: What says of an MCP answer whether the tool failed: in the protocol, and as its Python library
+#: and Anthropic's messages write it. Only such an answer has it.
+_FAILED: Final = ("isError", "is_error")
+_NO_TEXT: Final = ("image", "audio", "resource", "resource_link")  # its other blocks
 
 
 class LogError(Exception):
@@ -144,12 +148,13 @@ class Log:
     repeated: Lines = field(default_factory=Lines)
     copies: Lines = field(default_factory=Lines)  # of an earlier line, without an id: calls as well
     in_order: bool = True
-    answered: int = 0  # calls with a result, or with ids or a number in its place
-    with_ids: int = 0  # calls whose result names an id
-    started: int = 0  # sessions that another one started
-    counted: int = 0  # calls whose result has a number of records
+    # The next five are of the calls that ran: what a refused one returned is not used.
+    answered: int = 0  # with a result, or with ids or a number in its place
+    with_ids: int = 0  # whose result names an id
+    counted: int = 0  # whose result has a number of records
     more_ids: Lines = field(default_factory=Lines)  # than ``MAX_IDS``, in the result
     uncounted: Lines = field(default_factory=Lines)  # a list in the result, its length not known
+    started: int = 0  # sessions that another one started
     shared: int = 0  # session names that more than one agent uses: a session for each
     agents: list[Named] = field(default_factory=list)
     tools: dict[str, Named] = field(default_factory=dict)  # by ``tool_id``
@@ -230,10 +235,12 @@ def read_log(path: Path, now_ms: int) -> Log:
                 log._index.extend((said.ts_ms, start, number, session))
                 log.in_order &= said.ts_ms >= latest
                 latest = max(latest, said.ts_ms)
-                log.answered += said.answered
-                log.with_ids += bool(said.answer.ids)
                 if said.started:
                     started.add(session)
+                if said.refused:
+                    continue
+                log.answered += said.answered
+                log.with_ids += bool(said.answer.ids)
                 log.counted += said.answer.item_count is not None
                 if said.more_ids:
                     log.more_ids.add(number)
@@ -359,9 +366,8 @@ def _is_altered(args: object) -> bool:
 def _answer(doc: Mapping[str, Any]) -> tuple[bool, bool, ResponseMeta]:
     """What the engine is told of a result: the ids it names and how many records it lists. Before
     it: does the result name more ids than are kept, and does it hold a list that is not counted?"""
-    result = _opened(doc.get("result"))
-    mcp_error = isinstance(doc.get("result"), dict) and doc["result"].get("isError") is True
-    failed = _value(doc, "ok", bool) is False or mcp_error
+    result, says_so = _opened(doc.get("result"))
+    failed = says_so or _value(doc, "ok", bool) is False
     count = _value(doc, "result_items", int)
     if count is not None and count < 0:
         raise _Unusable("`result_items` has the wrong kind of value")
@@ -370,7 +376,7 @@ def _answer(doc: Mapping[str, Any]) -> tuple[bool, bool, ResponseMeta]:
     ids = _value(doc, "result_ids", list)
     if ids is None:
         ids = id_values(result, MAX_IDS + 1)
-    elif all(isinstance(v, str | int) for v in ids):
+    elif all(isinstance(v, str | int) and not isinstance(v, bool) for v in ids):
         ids = tuple(dict.fromkeys(map(str, ids)))
     else:
         raise _Unusable("`result_ids` has the wrong kind of value")
@@ -380,30 +386,52 @@ def _answer(doc: Mapping[str, Any]) -> tuple[bool, bool, ResponseMeta]:
 
 def _lists(result: object) -> bool:
     """Does the document hold a list of records? Not in an object that has an id: that is one
-    record, and it can hold lists as well. ``content`` is that of an MCP answer without a text."""
+    record, and it can hold lists as well. Not under ``content`` where an MCP answer has it."""
     inside = [result]
     while inside:  # a loop: a document can be nested deeper than Python follows
         v = inside.pop()
         if isinstance(v, dict) and not any(k.lower() == "id" for k in v):
-            inside += (x for k, x in v.items() if k != "content")
+            blocks = v.get("content")
+            mcp = isinstance(blocks, list) and all(map(_is_block, blocks))
+            inside += (x for k, x in v.items() if not (mcp and k == "content"))
         elif isinstance(v, list) and v and all(isinstance(x, dict) for x in v):
             return True
     return False
 
 
-def _opened(result: object) -> object:
-    """The document in a result. As in the proxy: of an MCP answer the first text, and JSON in a
-    text; text that is not JSON has none."""
+def _opened(result: object) -> tuple[object, bool]:
+    """The document in a result, and whether an MCP answer says that the tool failed. As in the
+    proxy: of such an answer the first text, and JSON in a text; text that is not JSON has none.
+    A log can hold the whole answer as a text as well."""
+    result = _parsed(result)
+    flags = [result[k] for k in _FAILED if k in result] if isinstance(result, dict) else []
     blocks = result.get("content") if isinstance(result, dict) else result
     if isinstance(blocks, list):
-        texts = (b.get("text") for b in blocks if isinstance(b, dict) and b.get("type") == "text")
-        result = next(texts, result)
-    if isinstance(result, str):
-        try:
-            return orjson.loads(result)
-        except orjson.JSONDecodeError:
-            return None
-    return result
+        texts = [b for b in blocks if isinstance(b, dict) and b.get("type") == "text"]
+        if texts and (flags or all(map(_is_block, texts))):
+            result = _parsed(texts[0].get("text"))
+    return result, any(flag is True for flag in flags)
+
+
+def _parsed(result: object) -> object:
+    if not isinstance(result, str):
+        return result
+    try:
+        return orjson.loads(result)
+    except orjson.JSONDecodeError:
+        return None
+
+
+def _is_block(x: object) -> bool:
+    """Is it a block of an MCP answer? A record of the type "text", such as a chat message, is
+    none: it has more to say than its text, an id, a time, a page. (LangChain gives a block an id
+    as well, ``lc_...``.)"""
+    if not isinstance(x, dict) or x.get("type") != "text":
+        return isinstance(x, dict) and x.get("type") in _NO_TEXT
+    more = [v for k, v in x.items() if k not in ("type", "text", "mimeType")]
+    return isinstance(x.get("text"), str) and not any(
+        isinstance(v, str | int | float) and not str(v).startswith("lc_") for v in more
+    )
 
 
 # -- tools ----------------------------------------------------------------------------------------

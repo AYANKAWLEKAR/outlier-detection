@@ -15,6 +15,8 @@ from agentfw.replay_log.report import SAYS
 from tests.replay_log.logs import (
     DAY,
     FLAGGED,
+    KNOWN,
+    LEARNING,
     LIST,
     MINUTE,
     REFUND,
@@ -71,8 +73,9 @@ more is read in one day than before.
 | --- | --- | --- | --- | --- | --- |
 | `support-bot` | 603 | 301 | 16 | no | 0 |
 
-The firewall is still learning an agent for about its first 500 calls. The last column counts the \
-calls among these 500 that were flagged and learned as normal all the same.
+The firewall is still learning an agent for about its first 500 calls, not counting refused ones \
+and some repeats of a flagged one in the same session. The last column counts the calls that were \
+flagged in this time and learned as normal all the same.
 
 A flagged call is learned when the same has come up in 3 sessions and on 3 days. For most reasons \
 a day counts only once the same came up in at least 1 in 10 of the agent's sessions so far that \
@@ -90,7 +93,7 @@ of 300 calls.
 
 ## What it would have stopped or asked about
 
-After the first 500 calls of an agent: 1 of 103 calls blocked, 1 sent to a person, 1 of them only \
+Once the firewall knew the agent: 1 of 103 calls blocked, 1 sent to a person, 1 of them only \
 because the tool was still new to the agent.
 
 1. `support-bot`, `mcp__pay__create_refund`: the value of `charge` was not looked up earlier in \
@@ -98,11 +101,11 @@ the session; it usually is. 1 blocked, 0 sent to a person, in 1 session, first a
 2. `support-bot`, `mcp__crm__close_case`: this tool is new to the agent. 0 blocked, 1 sent to a \
 person, in 1 session, first at line 603.
 
-Among the first 500 calls of an agent: 0 of 500 calls blocked, 0 sent to a person.
+While it was still learning the agent: 0 of 500 calls blocked, 0 sent to a person.
 
 ## New things
 
-First seen after the first 500 calls of an agent:
+Used for the first time once the firewall knew the agent:
 
 - `support-bot`: the tool `mcp__crm__close_case` (line 603)
 
@@ -189,6 +192,30 @@ def test_no_results(tmp_path: Path) -> None:
     assert limits(tmp_path, some).startswith("- Only 9 of 640 calls have a result.")
 
 
+def test_refused_calls_and_results(tmp_path: Path) -> None:
+    """After each call come two that were refused. That they have no result is no gap. If they do,
+    it is not used, so it says nothing of the others."""
+    full = list(complete())
+    bare = [{k: v for k, v in x.items() if "result" not in k} for x in full]
+
+    def with_refused(lines: Iterable[Any], **said: Any) -> list[str]:
+        no = [{"refused": True, "id": f"{x['tool']} {n}"} | x | said for x in bare for n in (1, 2)]
+        every = [y for i, x in enumerate(lines) for y in (x, *no[2 * i : 2 * i + 2])]
+        return limits(tmp_path, every).splitlines()
+
+    assert with_refused(full) == limits(tmp_path, full).splitlines()
+    rows = {"rows": [{"id": charge(i)} for i in range(300)]}
+    assert with_refused(bare, result=rows) == [
+        "- No call that ran has a result. Without one, the number of records a call returns is not "
+        "checked, and an id counts as looked up only if an earlier call of the session named it.",
+        NO_RULE.format("1 of 1 agent"),
+    ]
+    some, *_ = with_refused([*bare[:-9], *full[-9:]], result=rows)
+    assert some.startswith("- Only 9 of 640 calls that ran have a result.")
+    none = limits(tmp_path, [x | {"refused": True} for x in full])
+    assert "- No call that ran has a result." in none and "No result " not in none
+
+
 @pytest.mark.parametrize("said", ["Found 1 charge: {}", '{{"content": "charge {}"}}'])
 def test_results_that_name_no_id(said: str, tmp_path: Path) -> None:
     """Each list names its charge in running text, so a refund of a charge that was in no list
@@ -204,7 +231,7 @@ def test_results_that_name_no_id(said: str, tmp_path: Path) -> None:
         "an id counts as looked up only if an earlier call of the session named it.",
         NO_RULE.format("1 of 1 agent"),
     ]
-    assert "After the first 500 calls of an agent: 0 of 142 calls blocked, 0 sent" in text
+    assert f"{KNOWN}0 of 142 calls blocked, 0 sent" in text
 
 
 def test_look_ups_that_cannot_be_checked_for_another_reason(tmp_path: Path) -> None:
@@ -361,7 +388,7 @@ def test_in_a_single_session_a_new_value_is_flagged_less_often(
     if sessions == 1:
         lines = [x | {"session": "run"} for x in lines]
     text = report(tmp_path, lines, "--profile", profile)
-    late = section(text, FLAGGED).split("Among the first")[0]
+    late = section(text, FLAGGED).split(LEARNING)[0]
     assert ("the value of `to` is not one of the usual ones" in late) == flagged
     words = "A new value can be flagged less often as well: it takes two sessions to show that"
     assert (words in section(text, LIMITS)) == (not flagged)
@@ -393,6 +420,16 @@ def test_a_long_text_is_seen_by_its_length_only(tmp_path: Path) -> None:
         "length. What a command, a query or a message says there was not checked: `command` of "
         "`Bash` (4 calls), `description` of `Bash` (1 call)."
     )
+
+
+def test_the_same_log_has_the_same_report(tmp_path: Path) -> None:
+    """Arguments that hold as many long texts as each other stand in the order of their names. By
+    chance they stood in another one each time."""
+    names = ("prompt", "query", "body", "notes", "comment")
+    long = call(ts=T0 + 40 * DAY, tool="t", args=dict.fromkeys(names, "a b " * 20))
+    first, *_ = limits(tmp_path, [*complete(), long]).splitlines()
+    places = ", ".join(f"`{name}` of `t` (1 call)" for name in sorted(names))
+    assert first.endswith(f"was not checked: {places}.")
 
 
 def test_two_hidden_names_of_one_call_are_one_call(tmp_path: Path) -> None:
@@ -428,24 +465,46 @@ def test_an_agent_is_learning_for_five_hundred_calls(tmp_path: Path) -> None:
         "| `support-bot` | 500 | 250 | 13 | no | 0 |",
         "| `new-bot` | 498 | 249 | 14 | yes | 0 |",
     ]
-    assert "After the first 500 calls of an agent: there are none." in section(text, FLAGGED)
+    assert f"{KNOWN}no calls." in section(text, FLAGGED)
 
 
 def test_refused_calls_are_not_counted_among_the_first(tmp_path: Path) -> None:
     """Of nine hundred calls one in nine ran: the firewall still knows little of the agent."""
     lines = [x | {"refused": i % 9 > 0} for i, x in enumerate(refunds(450))]
-    note = "Refused ones are not counted among them."
     text = report(tmp_path, lines)
     assert text.splitlines()[2].endswith(
         " This log has 100 that were not refused, so what it would have said is not shown."
     )
-    assert "| `support-bot` | 900 | 450 | 23 | yes | 0 |" in text and note in text
+    assert "| `support-bot` | 900 | 450 | 23 | yes | 0 |" in text
     lines += refunds(210, start=450)
     text = report(tmp_path, [*lines, call(ts=T0 + 80 * DAY, tool="mail.send")])
-    assert "| `support-bot` | 1,321 | 660 | 35 | no | 0 |" in text and note in text
-    assert "After the first 500 calls of an agent: 0 of 21 calls blocked, 1 sent" in text
-    assert "500 calls of an agent, with the refused ones: 0 of 1,300 calls blocked, 0 sent" in text
-    assert note not in report(tmp_path, refunds(300))
+    assert "| `support-bot` | 1,321 | 660 | 35 | no | 0 |" in text
+    assert f"{KNOWN}0 of 21 calls blocked, 1 sent" in text
+    assert f"{LEARNING}0 of 1,300 calls blocked, 0 sent" in text
+
+
+@pytest.mark.parametrize("profile", ["default", "hold-fixed", "strict"])
+def test_repeats_of_a_flagged_call_are_not_counted_among_the_first(
+    profile: str, tmp_path: Path
+) -> None:
+    """A session refunds a charge that nobody listed a hundred times. The firewall takes only the
+    first of them for a call that it learns the agent from, but with the default profile each. Then
+    a value is new, and as long as it is learning the agent it learns that at once."""
+    lines = [x | {"args": x["args"] | {"to": "usual"}} for x in refunds(230, per_day=8)]
+    for n in range(100):
+        again = pay_back(9999) | {"ts": T0 + 200 * DAY // 8 + n * MINUTE, "session": "again"}
+        lines.append(call(**again))
+    lines += odd({"args": {"customer": "case 1", "to": "new"}})
+    text = report(tmp_path, lines, "--profile", profile)
+    said = "`mcp__pay__list_charges`: the value of `to` is not one of the usual ones. 1 blocked"
+    if profile == "default":
+        assert "| `support-bot` | 561 | 232 | 31 | no | " in text and said in late(text)
+        assert " calls, not counting refused ones. The last column " in text
+        return
+    assert "| `support-bot` | 561 | 232 | 31 | yes | 1 |" in text
+    late_, early = section(text, FLAGGED).split(f"\n\n{LEARNING}")
+    assert late_ == f"{KNOWN}no calls." and early.startswith("101 of 561 calls blocked, 0 sent")
+    assert said in early
 
 
 def test_flagged_calls_that_were_learned_while_the_agent_was_new(tmp_path: Path) -> None:
@@ -507,7 +566,7 @@ def test_the_strict_profile_learns_what_is_not_nearly_always_done(tmp_path: Path
     for i, x in enumerate(lines[1::2]):
         x["args"]["charge"] = charge(9000 + i) if i in (12, 14) or i % 8 == 7 else charge(i)
     text = report(tmp_path, lines, "--profile", "strict")
-    early = section(text, FLAGGED).split("\n\nAmong the first")[1]
+    early = section(text, FLAGGED).split(f"\n\n{LEARNING}")[1]
     words = ODD["lookup"][1].replace("ref", "charge")
     assert f"`{REFUND}`: {words}. " in early and "4 of them were learned as normal" in early
     assert words in late(text) and "learned as normal" not in late(text)
@@ -709,8 +768,8 @@ def test_a_step_that_the_first_call_of_a_session_is_held_to_less(
         text = section(report(tmp_path, [*lines, *odd(*calls)], tools=None), FLAGGED)
         n = len(lines) + len(calls) - 500
         said = f"{blocked} of {n} calls blocked, {asked} sent to a person."
-        assert text.startswith(f"After the first 500 calls of an agent: {said}")
-        assert (NOT_APPROVED in text.split("Among the first")[0]) == (blocked + asked > 0)
+        assert text.startswith(f"{KNOWN}{said}")
+        assert (NOT_APPROVED in text.split(LEARNING)[0]) == (blocked + asked > 0)
 
 
 def test_a_first_call_that_gets_the_same_answer_is_not_told_apart(tmp_path: Path) -> None:
@@ -1005,7 +1064,7 @@ def case(kind: str) -> tuple[list[dict[str, Any]], str, object, str]:
 def test_each_reason_in_plain_words(kind: str, tmp_path: Path) -> None:
     lines, words, tools, profile = case(kind)
     text = section(report(tmp_path, lines, "--profile", profile, tools=tools), FLAGGED)
-    late = text.split("Among the first")[0]
+    late = text.split(LEARNING)[0]
     assert words in late and "only because the tool was still new" not in late, text
 
 
@@ -1017,7 +1076,7 @@ def test_a_reason_never_shows_a_name_that_holds_data(kind: str, tmp_path: Path) 
     held = {name: f"jane@example.com.{name}"}
     lines = [x | {"args": {held.get(k, k): v for k, v in x["args"].items()}} for x in lines]
     text = report(tmp_path, lines, "--profile", profile, tools=tools)
-    assert words.replace(name, "*") in section(text, FLAGGED).split("Among the first")[0]
+    assert words.replace(name, "*") in section(text, FLAGGED).split(LEARNING)[0]
     assert "jane" not in text
 
 
@@ -1056,7 +1115,7 @@ def test_a_log_in_which_all_calls_have_one_time_and_nothing_is_odd(
     it."""
     lines = [call(session=i % sessions, args={"queue": "abc"[i % 3]}) for i in range(700)]
     said = late(report(tmp_path, lines, "--profile", profile))
-    none = "After the first 500 calls of an agent: 0 of 200 calls blocked, 0 sent to a person."
+    none = f"{KNOWN}0 of 200 calls blocked, 0 sent to a person."
     assert (said == none) == (profile != "default")
     assert (ELSEWHERE["low"][1] in said) == (profile == "default")
 
@@ -1151,7 +1210,7 @@ def test_a_value_of_the_first_ten_calls_is_not_remembered(
         x["args"]["to"] = f"a{i % 9}@" + ("old.example" if i == seen_in else "usual.example")
     again = lines[2 * seen_in - 2]["args"]["to"]
     lines += odd({"args": {"customer": "case 1", "to": again}})
-    text = section(report(tmp_path, lines), FLAGGED).split("Among the first")[0]
+    text = section(report(tmp_path, lines), FLAGGED).split(LEARNING)[0]
     assert ("the value of `to` is not one of the usual ones" in text) != known
     assert "mail domain" not in text
 
@@ -1276,7 +1335,7 @@ def test_broken_rules_come_first_then_what_touched_most_sessions(tmp_path: Path)
     ):
         at = {"ts": T0 + 80 * DAY + n * 60 * MINUTE, "session": f"odd-{n}"}
         lines += [x | at for x in odd(look(), send(**over))]
-    text = section(report(tmp_path, lines, tools=KINDS), FLAGGED).split("Among the first")[0]
+    text = section(report(tmp_path, lines, tools=KINDS), FLAGGED).split(LEARNING)[0]
     found = re.findall(
         r"^(\d+)\. .*: (.*?)\. (\d+) blocked, (\d+) sent .* in (\d+) sess", text, re.M
     )
@@ -1297,7 +1356,7 @@ def test_a_missing_step_is_the_reason_even_where_another_thing_is_odder(
     million."""
     lines = [*payments(range(2)), *odd({"tool": "desk.pay", "args": {"amount": 9e6}})]
     text = section(report(tmp_path, lines, "--profile", profile, tools=None), FLAGGED)
-    late = text.split("Among the first")[0]
+    late = text.split(LEARNING)[0]
     assert f"`desk.pay`: {NOT_APPROVED}" in late
     assert "`amount`" not in late
 
@@ -1307,7 +1366,7 @@ def test_a_step_that_is_often_left_out_at_first_is_not_the_reason(tmp_path: Path
     of nine million does."""
     late = odd({"tool": "desk.pay", "args": {"amount": 9e6}})
     lines = [*payments(range(0, 100, 5)), *late]
-    text = section(report(tmp_path, lines, tools=None), FLAGGED).split("Among the first")[0]
+    text = section(report(tmp_path, lines, tools=None), FLAGGED).split(LEARNING)[0]
     assert f"`desk.pay`: {HIGH}" in text and "ran before it" not in text
 
 
@@ -1323,7 +1382,7 @@ def test_a_look_up_that_is_often_missing_does_not_hide_the_reason(
     late = odd({"result_ids": [charge(1)]}, {"tool": REFUND, "args": {"charge": "ch_99999999"}})
     late[1]["args"]["amount"] = 9e6
     text = section(report(tmp_path, [*lines, *late], "--profile", profile), FLAGGED)
-    assert f"`mcp__pay__create_refund`: {HIGH}" in text.split("Among the first")[0]
+    assert f"`mcp__pay__create_refund`: {HIGH}" in text.split(LEARNING)[0]
 
 
 def test_a_question_is_not_the_reason_where_two_others_are_enough(tmp_path: Path) -> None:
@@ -1360,10 +1419,10 @@ def test_early_flags_stand_apart(tmp_path: Path) -> None:
     lines = list(refunds(320))
     for line in (201, 601):
         lines[line]["args"]["charge"] = charge(9000)
-    late, early = section(report(tmp_path, lines), FLAGGED).split("\n\nAmong the first 500 calls")
-    assert "After the first 500 calls of an agent: 1 of 140 calls blocked" in late
+    late, early = section(report(tmp_path, lines), FLAGGED).split(f"\n\n{LEARNING}")
+    assert late.startswith(f"{KNOWN}1 of 140 calls blocked")
     assert "1. `support-bot`, `mcp__pay__create_refund`" in late and "first at line 602" in late
-    assert early.startswith(" of an agent: 1 of 500 calls blocked, 0 sent to a person.")
+    assert early.startswith("1 of 500 calls blocked, 0 sent to a person. These say little.\n")
     assert "2. `support-bot`, `mcp__pay__create_refund`" in early and "first at line 202" in early
 
 
@@ -1434,22 +1493,38 @@ def test_questions_that_end_when_the_tool_is_known(tmp_path: Path) -> None:
     assert "`desk.tag`: it does not usually come at" in text and "still new" not in text
 
 
+@pytest.mark.parametrize(
+    ("records", "words"),
+    [
+        (900, f"`{LIST}`, the last call that ran before it, returned more records than usual"),
+        (1, "this tool is new to the agent"),
+    ],
+)
+def test_what_stops_a_call_of_a_new_tool(records: int, words: str, tmp_path: Path) -> None:
+    """Not that it is new. After nine hundred charges, where there was always one, it is the list.
+    After a usual one it is the place: until now a refund came there every time. Any new tool is a
+    surprise there, so this is still what is named."""
+    lines = [*complete(), *odd({"result_items": records}, {"tool": "mail.purge"})]
+    text = late(report(tmp_path, lines))
+    assert f"`mail.purge`: {words}. 1 blocked, 0 sent to a person, in 1 session" in text
+
+
 def test_a_new_tool_is_not_the_only_reason_if_two_others_are_enough(tmp_path: Path) -> None:
     """An unusual next step, after a list that is longer than usual. With six records in it the two
-    would have passed, with ten they are stopped."""
+    would have passed, with ten they are stopped, and the first of them is named."""
     lines = []
     for i in range(400):
         at = {"ts": T0 + i * 180 * MINUTE, "session": i}
         lines.append(call(tool="desk.list", result_items=1 + i % 3, **at))
         lines.append(call(tool="desk.reply" if i % 4 else "desk.close", **at))
     only = "1 of them only because the tool was still new to the agent."
-    for records, words in (
-        (6, f"0 of 302 calls blocked, 1 sent to a person, {only}"),
-        (10, "1 of 302 calls blocked, 0 sent to a person."),
+    for records, words, named in (
+        (6, f"0 of 302 calls blocked, 1 sent to a person, {only}", "this tool is new to the agent"),
+        (10, "1 of 302 calls blocked, 0 sent to a person.", "`desk.list`, the last call that ran"),
     ):
         late = odd({"tool": "desk.list", "result_items": records}, {"tool": "desk.tag"})
         text = section(report(tmp_path, [*lines, *late], tools=None), FLAGGED)
-        assert text.splitlines()[0].endswith(words) and "`desk.tag`: this tool is new" in text
+        assert text.splitlines()[0].endswith(words) and f"`desk.tag`: {named}" in text
 
 
 @pytest.mark.parametrize("own", [True, False])
@@ -1498,8 +1573,28 @@ def test_new_tools_and_arguments(tmp_path: Path) -> None:
     upside_down = section(report(tmp_path, lines[::-1]), NEW)
     assert re.findall(r"line \d+", upside_down) == ["line 141", "line 141", "line 1"]
     assert section(report(tmp_path, refunds(320)), NEW) == (
-        "No tool or argument was seen for the first time after the first 500 calls of an agent."
+        "No tool or argument was used for the first time once the firewall knew the agent."
     )
+
+
+def test_a_refused_call_used_nothing(tmp_path: Path) -> None:
+    """A mail and a refund with a note were refused on the second day, and so was the first of each
+    long after. What is new is what then ran."""
+    mail, noted = {"tool": "mail.send"}, pay_back(1)
+    noted["args"]["note"] = 1
+    lines = [
+        *refunds(320),
+        *(call(ts=T0 + DAY, refused=True, **x) for x in (mail, noted)),
+        *odd(*(x | {"refused": no} for x in (mail, noted) for no in (True, False))),
+        call(ts=T0 + 81 * DAY, tool="crm.purge", refused=True),
+    ]
+    text = report(tmp_path, lines)
+    assert section(text, NEW).splitlines()[2:] == [
+        "- `support-bot`: the tool `mail.send` (line 644)",
+        f"- `support-bot`: the argument `note` of `{REFUND}` (line 646)",
+    ]
+    for tool, line in (("mail.send", 643), ("crm.purge", 647)):  # a person is asked all the same
+        assert re.search(rf"`{tool}`: this tool is new to the agent\. .* line {line}\.", late(text))
 
 
 def test_an_argument_of_a_tool_that_came_late_itself(tmp_path: Path) -> None:
@@ -1530,6 +1625,21 @@ def test_two_names_that_are_hidden_alike(tmp_path: Path) -> None:
     assert section(text, NEW).splitlines()[2:] == [
         f"- `support-bot`: the argument `*` of `{REFUND}` (lines 602, 604)"
     ]
+
+
+def test_an_argument_without_a_name(tmp_path: Path) -> None:
+    """``{"": 1}``, as a model can make it. It can be new and odd as any other."""
+    lines = list(refunds(320))
+    for line in (601, 603):
+        lines[line]["args"][""] = 1
+    text = report(tmp_path, lines)
+    assert f"`{REFUND}`: the argument `*` is new. 0 blocked, 2 sent to a person" in late(text)
+    assert section(text, NEW).splitlines()[2:] == [
+        f"- `support-bot`: the argument `*` of `{REFUND}` (line 602)"
+    ]
+    for i, x in enumerate(lines[1::2]):
+        x["args"][""] = 9e6 if i == 310 else 40 + i % 9
+    assert f"`{REFUND}`: `*` is higher than usual. 1 blocked" in late(report(tmp_path, lines))
 
 
 def test_data_in_place_of_a_name(tmp_path: Path) -> None:

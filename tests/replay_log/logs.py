@@ -23,6 +23,9 @@ TOOLS: Final = [
     {"name": "create_refund", "annotations": {"readOnlyHint": False}},
 ]
 FLAGGED: Final = "What it would have stopped or asked about"  # a heading of the report
+# Below it the later calls of each agent come first.
+KNOWN: Final = "Once the firewall knew the agent: "
+LEARNING: Final = "While it was still learning the agent: "
 
 
 def call(**over: Any) -> dict[str, Any]:
@@ -97,5 +100,5 @@ def section(text: str, title: str) -> str:
 
 
 def late(text: str) -> str:
-    """What the report says of an agent's calls after its first ones."""
-    return section(text, FLAGGED).split("\n\nAmong the first")[0]
+    """What the report says of the calls of an agent that the firewall knew."""
+    return section(text, FLAGGED).split(f"\n\n{LEARNING}")[0]

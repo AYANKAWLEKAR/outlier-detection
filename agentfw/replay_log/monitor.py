@@ -56,8 +56,9 @@ Kind = Literal[
 ]  # fmt: skip
 _RULES: Final[frozenset[Kind]] = frozenset({"unread", "lookup", "form", "never", "step", "target"})
 _ODD: Final = 0.5  # what scores less is like many calls before, and gets no reason of its own
-#: What a person is asked about. The first use of a tool and a large answer are told apart before.
+#: What a person is asked about. A large answer is told apart before.
 _ASKS: Final[Mapping[object, Kind]] = {
+    "tool": "tool",
     "argument": "argument",
     "more": "more",
     "text": "text",
@@ -78,27 +79,30 @@ _DERIVED: Final[Mapping[str, Kind]] = {
 
 
 class Judged(NamedTuple):
-    """One call and what the engine said of it. ``learned``: it moved the baselines."""
+    """One call and what the engine said of it. ``learned``: it moved the baselines. ``early``: the
+    engine was still learning the agent."""
 
     call: LogCall
     env: ActionEnvelope
     result: DetectorResult
     learned: bool
+    early: bool
 
 
 class Why(NamedTuple):
     """The leading reason of a flagged call, and the argument or the other tool it is about."""
 
     kind: Kind
-    argument: str = ""  # as ``core.names`` shows it
+    argument: str | None = None  # as ``core.names`` shows it
     tool: str = ""
 
 
 @dataclass(slots=True)
 class Group:
-    """The flagged calls of one agent and tool with the same reason. ``early``: among the first
-    calls of the agent. ``new_tool``: how many a person is asked about only because the agent never
-    or rarely used the tool before. ``learned``: those that moved the baselines all the same."""
+    """The flagged calls of one agent and tool with the same reason. ``early``: while the engine was
+    still learning the agent. ``new_tool``: how many a person is asked about only because the agent
+    never or rarely used the tool before. ``learned``: those that moved the baselines all the same.
+    """
 
     agent: int
     tool: str
@@ -113,12 +117,13 @@ class Group:
 
 
 class New(NamedTuple):
-    """A tool, or an argument of a tool it knew, that an agent first used after its first calls. An
-    argument that never held anything (a list that was always empty) is new once it does."""
+    """A tool, or an argument of a tool it knew, that an agent first used once the engine knew the
+    agent. An argument that never held anything (a list that was always empty) is new once it does.
+    """
 
     agent: int
     tool: str
-    argument: str  # as ``core.names`` shows it; empty: the tool itself
+    argument: str | None  # as ``core.names`` shows it; ``None``: the tool itself
     lines: Lines  # more than one: names that are shown alike
 
 
@@ -127,10 +132,11 @@ class Agent:
     name: Named
     calls: int = 0
     ran: int = 0  # all but the refused ones
-    late: int = 0  # calls after its first ones
+    late: int = 0  # calls once the engine knew it
+    learning: bool = True  # is the engine still, at the end of the log?
     sessions: int = 0
     days: set[int] = field(default_factory=set)
-    learned_early: int = 0  # flagged calls among its first ones that moved the baselines
+    learned_early: int = 0  # flagged calls, while the engine was, that moved the baselines
     rules: list[LearnedRule] = field(default_factory=list)
 
 
@@ -188,26 +194,34 @@ def _judge(call: LogCall, tracker: SessionTracker, engine: Engine) -> Judged:
         args=call.args,
     )
     env = normalize(raw, tracker)
-    result = engine.score(env)
+    result, early = engine.score(env), _is_learning(engine, call.agent)
     held = engine.hold_stats()["held"]
     outcome = Outcome.DENIED if call.refused else Outcome.ALLOWED
     if not call.refused:
         env = dataclasses.replace(env, response_meta=call.answer)
     engine.update(env, outcome)
     tracker.observe(env, outcome)
-    return Judged(call, env, result, not call.refused and engine.hold_stats()["held"] == held)
+    learned = not call.refused and engine.hold_stats()["held"] == held
+    return Judged(call, env, result, learned, early)
+
+
+def _is_learning(engine: Engine, agent: int) -> bool:
+    """For an agent's first ``hold_warm_n`` calls, as the engine counts them: a refused one does not
+    count, nor, with a profile that holds, do some repeats of a flagged one in the same session."""
+    return engine.calibrator.n_scored(str(agent)) < engine.cfg.hold_warm_n
 
 
 def summary(log: Log, cfg: EngineConfig, hints: Mapping[str, ToolHint]) -> Summary:
-    """Replay the log. An agent's first ``hold_warm_n`` calls that ran are told apart from the
-    others: what the engine says of them rests on little."""
+    """Replay the log. The calls from the time in which the engine was still learning their agent
+    are told apart from the others: what it says of them rests on little."""
     engine = Engine(cfg, hints=hints)
     s = Summary([Agent(name) for name in log.agents])
     groups: dict[tuple[int, str, Why, bool], Group] = {}
-    new: dict[tuple[int, str, str], Lines] = {}
-    seen: dict[tuple[int, str, str], bool] = {}  # by the name in full: can it not be new any more?
+    new: dict[tuple[int, str, str | None], Lines] = {}  # ``None``: the tool itself
+    # The same by the name in full: can it not be new any more?
+    seen: dict[tuple[int, str, str | None], bool] = {}
     uses: Counter[tuple[int, str]] = Counter()
-    for call, env, result, learned in watch(log, engine):
+    for call, env, result, learned, early in watch(log, engine):
         s.first_ms, s.last_ms = s.first_ms or call.ts_ms, call.ts_ms
         s.tools[call.tool] += 1
         s.unread += bool(env.unread)
@@ -216,18 +230,20 @@ def summary(log: Log, cfg: EngineConfig, hints: Mapping[str, ToolHint]) -> Summa
         a.calls += 1
         a.sessions += call.last
         a.days.add(call.ts_ms // DAY_MS)
-        early = a.ran < cfg.hold_warm_n
         a.ran += not call.refused
         a.late += not early
         by = call.agent, call.tool
-        for name, holds in (("", True), *argument_names(env).items()):  # the tool itself first
-            what = *by, record_name(name) if name else ""
+        # A refused call used nothing, any other one the tool first.
+        used = () if call.refused else ((None, True), *argument_names(env).items())
+        for name, holds in used:
+            what = *by, None if name is None else record_name(name)
             if what in seen and (seen[what] or not holds):
                 continue
             seen[what] = holds or not early
-            known = (*by, "") not in new or uses[by] >= cfg.type_min_obs  # else all of it is new
-            if not early and (known or not name):
-                new.setdefault((*by, shown(name) if name else ""), Lines()).add(call.line)
+            known = (*by, None) not in new or uses[by] >= cfg.type_min_obs  # else all of it is new
+            if not early and (known or name is None):
+                as_shown = None if name is None else shown(name)
+                new.setdefault((*by, as_shown), Lines()).add(call.line)
         uses[by] += not call.refused
         if result.decision is Decision.ALLOW:
             continue
@@ -240,6 +256,8 @@ def summary(log: Log, cfg: EngineConfig, hints: Mapping[str, ToolHint]) -> Summa
         g.sessions.add(call.session)
         if learned:
             g.learned.add(call.line)
+    for i, a in enumerate(s.agents):
+        a.learning = _is_learning(engine, i)
     for rule in engine.learned_rules():
         s.agents[int(rule.agent_id)].rules.append(rule)
     s.groups = sorted(
@@ -273,14 +291,15 @@ def _in_full(d: DetectorScore, cfg: EngineConfig) -> DetectorScore:
 
 def _why(env: ActionEnvelope, result: DetectorResult, engine: Engine) -> Why:
     why = _leading(env, result, engine)
-    return why._replace(argument=shown(why.argument)) if why.argument else why
+    return why if why.argument is None else why._replace(argument=shown(why.argument))
 
 
 def _leading(env: ActionEnvelope, result: DetectorResult, engine: Engine) -> Why:
     """A broken rule that is usually kept leads, whatever else scored higher, and any other only
-    where nothing did; then the first use of a tool, whose place in the order is then a surprise as
-    well; then what the engine puts first. The argument has its name from the call. Where the line
-    is one that the engine learned, a call can be flagged that is hardly odd at all."""
+    where nothing did. Then what the engine puts first. Where that is the place of a tool in the
+    order and the tool is new to the agent, this is what is named: any new one is a surprise there.
+    The argument has its name from the call. Where the line is one that the engine learned, a call
+    can be flagged that is hardly odd at all."""
     if result.fused_score < _ODD:
         return Why("low")
     per, cfg = result.per_detector, engine.cfg
@@ -298,18 +317,20 @@ def _leading(env: ActionEnvelope, result: DetectorResult, engine: Engine) -> Why
     kept = isinstance(share, float) and share >= cfg.prereq_rate
     if step is not None and "supports" not in order and (kept or fired == "prereq"):
         ran = None if env.executed is None else env.executed.used
+        if ran is not None and not (cfg.forget_refused or cfg.strict_rules):
+            ran |= {c.tool_id for c in env.recent}  # a refused call is a step as well
         return Why("step" if ran is None or step in ran else "never", tool=str(step))
-    if any(d.evidence.get("asks") == "tool" for d in per):
-        return Why("tool")
-    name = top.field or ""
+    name = top.field
     if name == RESP_FIELD and "tool" in top.evidence:  # else an argument is called so
         return Why("answer", tool=str(top.evidence["tool"]))
     if "asks" in top.evidence:
         return Why(_ASKS[top.evidence["asks"]], name)
     if top.detector == "sequence":
-        return Why("order")
+        return Why("tool" if any(d.evidence.get("asks") == "tool" for d in per) else "order")
+    if name is None:
+        return Why("rate")
     if top.detector == "velocity":
-        return Why("sum", name) if name else Why("rate")
+        return Why("sum", name)
     base, _, part = name.rpartition(".")
     if part in _DERIVED:
         return Why(_DERIVED[part], base)

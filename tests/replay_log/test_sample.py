@@ -20,7 +20,7 @@ from agentfw.core.read_index import MAX_TOOLS, MAX_VALUES
 from agentfw.core.response import MAX_IDS
 from agentfw.core.trajectory.decide import ask_early_line
 from agentfw.replay_log.report import SAYS
-from tests.replay_log.logs import call, read, section
+from tests.replay_log.logs import LEARNING, call, read, section
 
 ROOT: Final = Path(__file__).parents[2]
 EXAMPLES: Final = ROOT / "examples"
@@ -43,7 +43,9 @@ def test_the_report_of_the_sample(capsys: pytest.CaptureFixture[str]) -> None:
     assert "| `outreach` | 46 | 8 | 1 | yes |" in learned
     assert "- The `charge_id` of `stripe.create_refund` was looked up earlier in" in learned
     assert "`stripe.create_refund` comes after `stripe.retrieve_charge`, at most 4 calls" in learned
-    late, early = section(text, "What it would have stopped or asked about").split("\n\nAmong ")
+    late, early = section(text, "What it would have stopped or asked about").split(
+        f"\n\n{LEARNING}"
+    )
     assert re.search(r"1\. .* value of `charge_id` was not looked up .* 1 blocked, .* 771\.", late)
     assert "3. `support-refunds`, `stripe.create_refund`: no call of `stripe.retrieve_ch" in late
     assert "`mail.send_email`: the mail domain in `to[]` is not one of the usual ones. 2" in late
@@ -83,7 +85,7 @@ def test_the_numbers_in_the_guide_are_those_of_the_engine() -> None:
     many = f"more than {1 - ask:.0%} of the latest {SESSIONS_MAX} sessions, and at least"
     three = IN_WORDS[c.hold_min_sessions]
     for words in (
-        f"where it comes first at least {c.gate_flow_rate:.0%} of the time, then a tool",
+        f"where it comes first at least {c.gate_flow_rate:.0%} of the time, then what is most",
         f"at least {c.prereq_rate:.0%} of those calls, counted over at least {c.prereq_min_n}, or",
         f"in at least {top:.0%} of at least {c.flow_min_obs} sessions. Said",
         f"at least {c.gate_flow_rate:.0%} of the sessions, counted over at least {c.prereq_min_n}",
@@ -120,7 +122,7 @@ def test_the_numbers_in_the_guide_are_those_of_the_engine() -> None:
         f"in its first {IN_WORDS[c.type_min_obs]} calls is not listed one by one",
         f"is missing that comes first at least {c.gate_flow_rate:.0%} of the time",
         f"for about the first {c.hold_warm_n} calls",
-        f"After an agent's first {c.hold_warm_n} calls none of that is learned: it takes {three}",
+        f"Once the firewall knows the agent none of that is learned: it takes {three}",
         f"in {IN_WORDS[c.hold_min_sessions]} sessions and on {IN_WORDS[c.hold_min_days]} days",
         f"in at least {c.hold_min_share:.0%} of the agent's sessions",
         f"about one of {c.freetext_min_len} characters or more every time",
