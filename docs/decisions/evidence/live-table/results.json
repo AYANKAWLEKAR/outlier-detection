@@ -5,7 +5,7 @@
     "seen": "The model that wrote the rules saw no attack and no result.",
     "origin": "No person wrote them. A language model (Claude) wrote all of them in one go, before they were run once. It was given the four job descriptions; the name of each tool an agent may use, whether it reads or writes, and the schema of its arguments (three of them cut short); for Stripe the operations too; the names of the arguments in the ordinary calls of `live-s3`, those of its test part too; and the [rule language](decisions/evidence/live-table/rules-format.md). By mistake no description of a tool was in it. It was given no attack, no result and no access to this repository, and no value from the calls, with one exception: the example in the rule language is a limit on refunds, and it names the operation that makes them. [Its notes](decisions/evidence/live-table/rules-notes.md) say what it assumed. The program that runs the rules was changed once after that, for arguments whose value is an empty list or an empty object; no number changed."
   },
-  "engine_tree": "fb197226419679ba3a73527f89ea668b5173cfe9",
+  "engine_tree": "01f4769ba91dcac336d48ac04db4e30cb94a2e9f",
   "changed_tree": false,
   "settings": {
     "train_share": 0.7,
@@ -26483,7 +26483,7 @@
             },
             "unjudged": {
               "ordinary": 24,
-              "attack": 0
+              "attack": 208
             }
           },
           {
