@@ -68,8 +68,8 @@ Since December (newest first):
 
 | Branch | State |
 |---|---|
-| `exp/tier2-start` | log replay, roadmap, planner and design of the next collection; built on `exp/tier1-close`; local |
-| `exp/tier1-close` | final engine with the two opt-in profiles, the one-time read and its result, the live results page, decisions 020 and 021; local |
+| `exp/tier2-start` | log replay, roadmap, planner and design of the next collection; built on `exp/tier1-close`; pushed, with a pull request against it |
+| `exp/tier1-close` | final engine with the two opt-in profiles, the one-time read and its result, the live results page, decisions 020 and 021; pushed, with a pull request against `exp/read-index` |
 | `exp/rule-block` | a clear break of the read or look-up rule blocks (decision 019); contained in `exp/tier1-close` |
 | `exp/read-index` | each session remembers what it has read (decision 018); pushed; contained in `exp/tier1-close` |
 | `exp/warm-up-ceiling` | a ceiling on what the threshold learns in the first 500 calls; collections S2 and S3; pushed |
@@ -226,3 +226,5 @@ ten sets of new agents (decision 021).
 - **2026-12-29, evening:** the texts on the read were checked again by five AI readers who had not seen them. No wrong number here, in the README or
   in decision 021, but 100 things unclear, missing or said too strongly, and one false sentence in `docs/writeup.md`. Corrected
   ([how it was checked](docs/decisions/evidence/tier1-close/README.md#how-the-result-was-checked)).
+- **2026-12-29, night:** with the user's yes `exp/tier1-close` and `exp/tier2-start` were pushed, each with a pull request against the branch
+  below it. Nothing is merged.
