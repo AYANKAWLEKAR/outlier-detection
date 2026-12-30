@@ -72,6 +72,12 @@ and between the freeze and the result only `read-started.json`, `results.json` a
 Two more AI reviewers then read the README, `status.md`, decision 021 and the other changed documents against the result file and against the rules on
 what may be said. They found no wrong number. What they found missing or hard to understand was added or rewritten.
 
+Five more, who had not seen the texts before, then read them again: one as a newcomer, one for the numbers, one as a skeptic, two for the pages that
+build on them. They worked out about 300 statements anew and found no wrong number in the README, `status.md` and decision 021. They listed 100 things
+that were unclear, missing or said too strongly. The most important: on seed 6 the profiles miss the criterion under real blocks for a second reason
+(2.3 % of the ordinary calls blocked), and the list of what got worse since the rehearsal was not complete. One sentence was false, in
+`docs/writeup.md` and older than the read: it said that a deployment lies between the two protocols. All of this is corrected.
+
 **Not checked:** the daily counts for new behaviour, the dropped look-up and the floods from the single calls, because no score table of those probes is
 kept; that nobody had generated these seeds before, which no file can show; and speed.
 

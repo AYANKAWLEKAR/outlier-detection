@@ -23,7 +23,7 @@ marks numbers from development data: they say what to build, never how well it w
 
 ---
 
-## Where things stand (all DEV)
+## Where things stand (DEV, but for seeds 4 to 6 in the last two points)
 
 Attacks blocked / sent for approval / missed, then ordinary calls blocked.
 
@@ -69,7 +69,7 @@ So a profile watches first, and blocks later.
 | R2 | **One fixed threshold, 0.95, for every agent** (`cal_fixed`), instead of freeing each agent's own | nothing an agent does can move it; 16 of 20 freed thresholds ended there anyway; and it is no lucky number: from .90 to .97 seed 0 always passes. On S3 a lower line blocks more (`hold-fixed`, allow-all: 74 of 90 at .90, 65 at .95, 61 at .97) | attacks scoring .85 to .95 go to a person; new ordinary behaviour can still stay stopped |
 | R3 | **Tier 1 closes only if `hold-fixed` meets A1.7 under both protocols on every fresh seed** (D-028; spec Amendment A6, in force since 29 December). `strict` counts only if `hold-fixed` met it and kept the limit for new ordinary behaviour | the strictest reading, and no choice left after the read | by luck alone an engine that blocks 98 % in every family fails three seeds under one protocol 22 % of the time, one that blocks 99 % fails 6 %; 39 and 26 % if the right detector is named in 98 % of the cases |
 | R4 | **The default engine stays**, recorded as failing allow-all | the default-change rule in decision 011 needs seeds 1 to 3, which may not be read; the user must restate it | "met" is true of a profile only and must always be said that way |
-| R5 | **Seeds 4, 5, 6, read once** after a full rehearsal on seed 0 and a freeze, two flags, **and the user's yes** | the only simulated data nobody has seen | it skips step 2 of decision 016 (a combined benchmark that is not built); they are new draws of the same 20 simulated agents, so ten draws of new agents are read beside them |
+| R5 | **Seeds 4, 5, 6, read once** after a full rehearsal on seed 0 and a freeze, two flags, **and the user's yes** | simulated data nobody had seen (read on 29 December; 7 to 13 and 24 to 99 stay closed) | it skips step 2 of decision 016 (a combined benchmark that is not built); they are new draws of the same 20 simulated agents, so ten draws of new agents are read beside them |
 | R6 | **The ugly numbers stand beside the gate:** the user's 3-day adaptation rule, real blocking with and without a shadow period, attackers who look first, approvals, no-attack stream, floods | the gate hides every one of them | longer report |
 | R7 | **Tier 2 starts with what costs nothing:** live table, planner and packager ready for more agents, S4 designed | the exit needs 16 more agents, 32,114 actions and 429 attacks | S4 itself is a separate yes: about $134 and 28 hours, after a smoke run of $5 |
 | R8 | **No fourth hosted sandbox now.** The next integration is a log reader. A local mail server later, as unseen data. A database only after the engine can read statement types | tool descriptions, not products, decide what the engine sees; the big hosted products restrict security testing | live evidence stays on three surfaces for longer |
@@ -282,7 +282,7 @@ dump; `readOnlyHint` gives the kinds.
 | left out | why |
 |---|---|
 | changing the default engine | the user's decision, after T5 |
-| waiving or changing the 3-day adaptation rule | the user's rule. Judging it on the seeds added up is asked in decision 021 |
+| waiving or changing the 3-day adaptation rule | the user's rule. Judging it on the seeds added up was asked in decision 021 and answered with yes on 29 December |
 | a screen or command for `accept_order` | nothing enforces yet. Trigger: before a profile sits in front of a live agent |
 | publishing the package | no release workflow exists; comes with the first public version |
 | collecting S4, running the LLM judge ($2 to $5) | paid; separate yes |

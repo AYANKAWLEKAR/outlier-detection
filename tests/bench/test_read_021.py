@@ -11,7 +11,8 @@ from typing import Any
 import orjson
 import pytest
 
-from agentfw.bench.replay import PROTOCOL_LABELS
+from agentfw.bench.replay import PROTOCOL_LABELS, SplitSpec
+from agentfw.synth.generate import sw1_config
 
 ROOT = Path(__file__).resolve().parents[2]
 CLOSE = ROOT / "docs/decisions/evidence/tier1-close"
@@ -31,12 +32,22 @@ WORDS = {
 }
 #: No day later than this has three days after it to look at.
 LAST_DAY = 18
+#: The part of the simulated time in which every call runs before blocks become real ("shadow").
+TRIAL_DAYS = round(SplitSpec().train_frac * sw1_config().days)
 Row = dict[str, Any]
 
 
 @pytest.fixture(scope="module")
 def result() -> Row:
     r: Row = orjson.loads((CLOSE / "results.json").read_bytes())
+    return r
+
+
+@pytest.fixture(scope="module")
+def rehearsal() -> Row:
+    """The last one, on seeds 150 to 152 and ten other sets of new agents."""
+    (path,) = CLOSE.glob("rehearsal-150-*.json")
+    r: Row = orjson.loads(path.read_bytes())
     return r
 
 
@@ -62,6 +73,11 @@ def span(cells: list[Row]) -> str:
 
 def passed(r: Row, name: str) -> dict[str, int]:
     return {m: sum(c["gate"]["passed"] for c in seeds(r, name, m)) for m in BOTH}
+
+
+def blocked_alone(c: Row) -> float:
+    """The share the criterion limits to 2 %: ordinary calls blocked, without those asked about."""
+    return float(100 * c["benign"]["blocked"] / c["benign"]["n"])
 
 
 def stopped(c: Row, *places: int) -> list[float]:
@@ -90,9 +106,14 @@ def probes(r: Row, kind: str, name: str, mode: str) -> list[Row]:
     return [p["result"] for p in r["probes"] if (p["kind"], p["name"], p["mode"]) == want]
 
 
+def settling(r: Row, name: str, mode: str) -> list[int]:
+    """The days until a dropped look-up counts as settled, for each of three agents a seed."""
+    return sorted(a["lag"] for p in probes(r, "workflow", name, mode) for a in p.values())
+
+
 def waits(r: Row, name: str, mode: str) -> str:
-    """The days until a dropped look-up counts as settled, over all seeds and agents."""
-    days = [a["lag"] for p in probes(r, "workflow", name, mode) for a in p.values()]
+    """The same as a range, over all seeds and agents."""
+    days = settling(r, name, mode)
     said = [str(d) if d <= LAST_DAY else f"more than {LAST_DAY}" for d in (min(days), max(days))]
     return said[0] if said[0] == said[1] else " to ".join(said)
 
@@ -310,6 +331,15 @@ def test_021_says_which_detector_and_what_the_control_calls_did(result: Row) -> 
 
     assert f"are blocked in {control(*JUDGED)} of the cases by the profiles" in text
     assert f"and in {control('default')} by the default engine" in text
+    (worst,) = [
+        (c["seed"], m)
+        for m in BOTH
+        for c in seeds(result, "default", m)
+        if c["gate"]["control_fpr"] > 0.05
+    ]
+    assert worst == (4, "review")
+    top = control("default").split(" to ")[1]
+    assert f"({top} on seed 4 with the reviewer, above the 5 % that Tier 3 allows)" in text
 
 
 def test_021_quotes_the_live_page() -> None:
@@ -328,7 +358,15 @@ def test_021_quotes_the_live_page() -> None:
     assert {(r["velocity_burst"], r["prereq_skip"]) for r in hold} == {(9, 9)}
     said = " ".join(READ.read_text().split())
     assert "blocks 15 of 18 bursts, too few, and 71 of the other 72 attacks under allow-all" in said
-    assert "blocks 9 of 18 bursts and 9 of 18 skipped steps there under both protocols" in said
+    assert [r["novel_target"] for r in hold] == [12, 18]
+    assert (
+        "blocks 9 of 18 bursts and 9 of 18 skipped steps there under both protocols, and 12 of 18 "
+        "new targets under allow-all"
+    ) in said
+    assert (
+        "on the larger recording `hold-fixed` blocks 9 of 18 bursts and 9 of 18 skipped look-ups, "
+        "under both protocols"
+    ) in told("docs/decisions/021-confirmation-read.md")
 
 
 def test_021_reports_the_original_criterion(result: Row) -> None:
@@ -373,6 +411,14 @@ def test_021_says_what_real_blocks_do(result: Row) -> None:
     ]
     assert low[0] == low[1] == {(5, "novel_target", 46, 52), (6, "exfil_volume", 26, 29)}
     assert "block 46 of 52 new targets on seed 5 and 26 of 29 exfiltrations on seed 6" in text
+    too_many = {(c["seed"], "benign_fpr" in c["gate"]["failures"]) for x in at_once for c in x}
+    assert too_many == {(4, False), (5, False), (6, True)}
+    ((a, b, c),) = {tuple(f"{blocked_alone(c):.1f}" for c in cells) for cells in at_once}
+    assert float(c) > 2 > max(float(a), float(b))
+    assert (
+        f"On seed 6 they also block {c} % of the ordinary calls, where 2 % are allowed ({a} and "
+        f"{b} % on seeds 4 and 5)"
+    ) in text
     shares = {tuple(share([c], "blocked", "asked")[:-2] for c in cells) for cells in at_once}
     ((a, b, c),) = shares
     assert f"stop {a}, {b} and {c} % of the ordinary calls" in text
@@ -393,6 +439,159 @@ def test_021_says_what_real_blocks_do(result: Row) -> None:
     many, worst = agents(later)
     assert len(many) == 2
     assert f"then stopped for {many[0]} or {many[1]} agents, at worst {worst[-1]:.1f} %" in text
+    assert (
+        f"After a trial part of {TRIAL_DAYS} days, in which every call runs, both meet the "
+        "criterion on each seed"
+    ) in text
+    assert text.count(f"after a trial part of {TRIAL_DAYS} days |") == 2
+
+
+def test_021_says_what_got_worse(result: Row, rehearsal: Row) -> None:
+    """``hold-fixed`` in the read and, in brackets, in the last rehearsal."""
+    name, both = "hold-fixed", (result, rehearsal)
+    text = " ".join(READ.read_text().split())
+
+    def pair(what: Any, end: str = "") -> str:
+        new, old = (what(r) for r in both)
+        assert new != old, (new, end)
+        return f"{new}{end} ({old}{end})"
+
+    def two(f: Any) -> Any:
+        return lambda r: " and ".join(str(f(r, m)) for m in BOTH)
+
+    def drifts(r: Row) -> str:
+        assert drift(r, name, "allow")[1] == drift(r, name, "review")[1]
+        return f"{two(lambda r, m: drift(r, name, m)[0])(r)} of {drift(r, name, 'allow')[1]}"
+
+    def early_attacks(r: Row) -> str:
+        found = [first_uses(seeds(r, name, m), "attack", "blocked") for m in BOTH]
+        assert found[0][1] == found[1][1]
+        return f"{found[0][0]} and {found[1][0]} of {found[0][1]}"
+
+    def early(r: Row, mode: str) -> str:
+        k, n = first_uses(seeds(r, name, mode), "benign", "blocked", "asked")
+        return f"{100 * k / n:.1f}"
+
+    def worst(r: Row, mode: str, *places: int) -> str:
+        return f"{100 * max(max(stopped(c, *places)) for c in seeds(r, name, mode)):.1f}"
+
+    def alone(r: Row) -> str:
+        cells = seeds(r, name, "allow")
+        k, n = (sum(c["benign"][x] for c in cells) for x in ("blocked", "n"))
+        return f"{100 * k / n:.2f}"
+
+    def quiet(r: Row) -> str:
+        cells = [c for m in BOTH for c in seeds(r, name, m, "no-attacks")]
+        return f"{max(map(blocked_alone, cells)):.1f}"
+
+    def control(r: Row) -> str:
+        return f"{100 * max(c['gate']['control_fpr'] for m in BOTH for c in seeds(r, name, m)):.1f}"
+
+    def new_agents(r: Row) -> str:
+        return " and ".join(str(over(shares_blocked(r, name, m))) for m in BOTH)
+
+    def worst_new(r: Row) -> str:
+        return f"{100 * max(max(shares_blocked(r, name, m)) for m in BOTH):.1f}"
+
+    def rate(r: Row) -> int:
+        return int(
+            max(p["velocity"]["lag"] for m in BOTH for p in probes(r, "lag", name, m)),
+        )
+
+    words = {0: "none", 1: "one", 2: "two"}
+
+    def missed(r: Row) -> str:
+        return words[sum(not c["gate"]["passed"] for c in seeds(r, name, "unattended"))]
+
+    for want in (
+        f"slow drifts blocked, {pair(drifts)}",
+        f"attack calls blocked in the first 30 uses of a tool, {pair(early_attacks)}",
+        f"ordinary calls blocked or sent to a person there, {pair(two(early), ' %')}",
+        f"ordinary calls blocked under allow-all, {pair(alone, ' %')}",
+        f"for the worst of the twenty agents {pair(lambda r: worst(r, 'allow', 1), ' %')}",
+        f"in a stream without attacks up to {pair(quiet, ' %')}",
+        f"control calls blocked on the worst seed, {pair(control, ' %')}",
+        "ordinary calls stopped by real blocks from the first call on, "
+        + pair(lambda r: share(seeds(r, name, "unattended"), "blocked", "asked")),
+        f"seeds that miss the criterion then, {pair(missed)}",
+        "the worst agent after a trial part, " + pair(lambda r: worst(r, "shadow", 1, 2), " %"),
+        f"new agents with more than 2 % blocked, {pair(new_agents)} of 100",
+        f"the worst one {pair(worst_new, ' %')}",
+        f"days until a new call rate settles on one seed, {pair(rate)}",
+        f"up to {pair(lambda r: settling(r, name, 'approves')[-1])}",
+    ):
+        assert want in text, want
+
+
+def test_021_says_what_a_flood_hides(result: Row, rehearsal: Row) -> None:
+    text = " ".join(READ.read_text().split())
+    first: Row = orjson.loads((CLOSE / "rehearsal-0-new-100.json").read_bytes())
+    assert hidden(rehearsal, "hold-fixed", "attacker")[0] == 0
+    assert hidden(rehearsal, "hold-fixed", "legitimate")[0] == 0
+    assert first["seeds"] == [0]
+    assert hidden(first, "hold-fixed", "attacker")[::2] == (1, {"slow_drift"})
+    assert (
+        "The last rehearsal had not shown it, the first one had (one slow drift on seed 0, from "
+        "`hold-fixed`)"
+    ) in text
+
+    def fewer(r: Row) -> int:
+        found = [p["payloads"] for p in probes(r, "flood", "strict", "allow")]
+        alone, during = (sum(p[k]["amount x10"][0] for p in found) for k in ("none", "attacker"))
+        return int(alone - during)
+
+    assert fewer(result) == 6
+    assert (
+        "leaves `strict` blocking six fewer of the tenfold refunds "
+        f"({fewer(rehearsal)} fewer in the last rehearsal)"
+    ) in text
+
+
+def test_a_dropped_look_up_with_real_blocks_and_nobody_there() -> None:
+    """It was tried on two development seeds, not in the read."""
+    text = (CLOSE / "development-seeds.txt").read_text()
+    table = text[text.index("\nAn agent drops its usual look-up while blocks are real") :]
+    rows = re.findall(r"^(\d+) +(?:hold-fixed|strict) .*? (\d+) of (\d+) ", table, re.M)
+    assert len(rows) == 5 and {seed for seed, _, _ in rows} == {"0", "100"}
+    assert all(k == n for _, k, n in rows)
+    (days,) = re.findall(r"each seed, (\d+)\s+days", table)
+    said = told("docs/decisions/021-confirmation-read.md")
+    assert (
+        "With real blocks and nobody there every such call was stopped in a test on two "
+        f"development seeds, for all of its {days} days"
+    ) in said
+
+
+def test_021_says_which_parts_carry_the_pass(result: Row) -> None:
+    """The ablation of the frozen protocol: `hold-fixed` without each of its parts, on seed 4."""
+    detectors = {"magnitude", "novelty", "velocity", "sequence"}
+    met: dict[str, dict[str, Row]] = {}
+    for c in result["cells"]:
+        if c["name"].startswith("hold-fixed without ") and c["data"] == "main":
+            assert c["seed"] == 4
+            met.setdefault(c["name"].removeprefix("hold-fixed without "), {})[c["outcomes"]] = c
+    fails = {
+        part: {m for m, c in cells.items() if not c["gate"]["passed"]}
+        for part, cells in met.items()
+        if any(not c["gate"]["passed"] for c in cells.values())
+    }
+    assert fails == {
+        **{d: {"allow", "review"} for d in detectors},
+        "the fixed threshold": {"allow"},
+        "hold": {"allow"},
+    }
+    assert len(met) - len(fails) == 8
+    alone = blocked_alone(met["the fixed threshold"]["allow"])
+    exfil = met["hold"]["allow"]["gate"]["cells"]["exfil_volume"]
+    named = round(exfil["among_reasons_share"] * exfil["n_detected"])
+    text = " ".join(READ.read_text().split())
+    assert (
+        "Without any one of the four detectors `hold-fixed` misses the criterion under both "
+        "protocols. Without the fixed threshold it misses it under allow-all "
+        f"({alone:.1f} % of the ordinary calls blocked), and without hold too (for exfiltrations "
+        f"the right detector is among the reasons in {named} of {exfil['n_detected']}). Each of "
+        "the eight other settings can be taken away and the criterion is still met under both"
+    ) in text
 
 
 def told(path: str) -> str:
@@ -441,6 +640,19 @@ def test_the_read_is_told_with_its_numbers_and_everywhere_alike(result: Row) -> 
     }
     low, high = min(worst_agents["unattended"]), max(worst_agents["unattended"])
     worst_later = max(worst_agents["shadow"])
+    many_at_once, many_later = (
+        sorted(over(stopped(c, 1, 2)) for c in seeds(result, name, m))
+        for m in ("unattended", "shadow")
+    )
+    (too_many,) = [
+        blocked_alone(c)
+        for c in seeds(result, name, "unattended")
+        if "benign_fpr" in c["gate"]["failures"]
+    ]
+    k, n_early = first_uses(seeds(result, name, "unattended"), "benign", "blocked", "asked")
+    alone = settling(result, name, "nobody")
+    settled = [d for d in alone if d <= LAST_DAY]
+    assert (len(settled), len(alone)) == (3, 9)
     (theirs, n, kinds), (ordinary, _, more) = (
         hidden(result, name, k) for k in ("attacker", "legitimate")
     )
@@ -461,24 +673,35 @@ def test_the_read_is_told_with_its_numbers_and_everywhere_alike(result: Row) -> 
         f"{words[default['review']]} under the {REVIEW}",
         f"after {days} days at most",
         "On one seed a new call rate took 14 days, as it did with the default engine",
-        f"stay stopped for {waits(result, name, 'approves')} days even if a person approves each "
-        f"of them, and for {waits(result, name, 'nobody')} days if every call runs and nobody acts",
+        f"goes on flagging those calls for {waits(result, name, 'approves')} days, even if a "
+        "person approves every one of them",
+        f"If every call runs and nobody acts, it goes on for {settled[0]} to {settled[-1]} days in "
+        f"three of nine cases and for more than {LAST_DAY}, the longest the test can tell, in the "
+        "other six",
         "meets the criterion on all ten sets of ten new agents, which are new mixes of the same "
         "jobs",
         f"for {many[0]} or {many[1]} of these 100 agents more than 2 % of the ordinary calls are "
         f"blocked, at worst {100 * max(map(max, new)):.1f} %",
-        f"misses the criterion. {at_once} of the ordinary calls are stopped, {low:.0f} to "
-        f"{high:.0f} % for one agent, and on two of the three seeds fewer than 90 % of one kind of "
-        "attack are blocked",
-        f"then {later} are stopped, at worst {worst_later:.1f} % for one agent",
+        "misses the criterion on two of the three seeds: on one it blocks 46 of 52 new targets, on "
+        f"the other 26 of 29 exfiltrations and {too_many:.1f} % of the ordinary calls, where 2 % "
+        "are allowed",
+        f"Blocks and questions together stop {at_once} of the ordinary calls, more than 2 % for "
+        f"{many_at_once[0]} to {many_at_once[-1]} of the twenty agents and {low:.0f} to "
+        f"{high:.0f} % for the one whose work is to write to new people",
+        f"After a trial period, the first {TRIAL_DAYS} of the {sw1_config().days} days, in which "
+        "every call runs, attacks included, it meets the criterion",
+        f"then {later} are stopped, more than 2 % for {many_later[0]} to {many_later[-1]} agents "
+        f"and {worst_later:.1f} % for the worst",
         f"Of 153 calls of attacks in the first 30 uses it blocks {early(name, 'blocked')} and "
         f"sends {early(name, 'asked')} to a person; the default engine blocks "
-        f"{early('default', 'blocked')}",
+        f"{early('default', 'blocked')} and sends {early('default', 'asked')}",
+        f"With real blocks from the first call on, {100 * k / n_early:.0f} % of the ordinary calls "
+        "are stopped there",
         f"blocks {drift(result, name, 'allow')[0]} or {drift(result, name, 'review')[0]} of "
         f"{drift(result, name, 'allow')[1]} such attacks",
-        f"{theirs} (an attacker's flood) or {ordinary} (an ordinary one) of the {n} attacks that "
-        f"are blocked without it are blocked no longer (spikes not counted), all of them among the "
-        f"{slow} that grow slowly",
+        f"it blocks {n} attacks without a flood (spikes not counted), {slow} of them amounts that "
+        f"grow slowly. Of these {slow} an attacker's flood hides {theirs} and a flood of ordinary "
+        f"calls {ordinary}; the other {n - slow} stay blocked",
         f"{span(quiet)} of the ordinary calls are blocked, at worst {worst_quiet:.1f} % for one "
         "agent",
     ):
@@ -499,3 +722,51 @@ def test_the_speed_in_the_paragraph_is_the_one_that_was_measured() -> None:
         "`hold-fixed` takes 160 µs at the 99th percentile on a quiet laptop, the median of seven "
         "rounds, of which two were over the limit of 200 µs; `strict` takes 204 µs."
     ) in said
+
+
+def test_the_readme_says_what_a_person_gains(result: Row) -> None:
+    """With a reviewer both engines meet the criterion; the difference is the questions."""
+    text = " ".join((ROOT / "README.md").read_text().split())
+    hold, default = (
+        share(seeds(result, name, "review"), "asked") for name in ("hold-fixed", "default")
+    )
+    assert passed(result, "hold-fixed")["review"] == passed(result, "default")["review"] == 3
+    assert (
+        f"it sent {hold} of the ordinary calls to a person, the default engine {default}"
+    ) in text
+    found = [
+        sum(x["n_detected"] for g in gates(result, name, "review") for x in g.values())
+        for name in ("hold-fixed", "default")
+    ]
+    assert found[0] == found[1]
+    assert "`hold-fixed` blocks no more attacks of the judged kinds" in text
+    hold, default = (
+        share(seeds(result, name, "allow"), "asked") for name in ("hold-fixed", "default")
+    )
+    assert f"Under {ALLOW} it was {hold[:-2]} and {default}." in text
+
+
+def test_the_readme_says_what_blocked_means() -> None:
+    """The headline rests on this word, and one blocked call is enough for it."""
+    for path in ("README.md", "status.md"):
+        text = " ".join((ROOT / path).read_text().split())
+        assert "An attack counts as blocked as soon as one of its calls is" in text, path
+
+
+def test_other_pages_do_not_take_the_protocols_for_bounds(result: Row) -> None:
+    """With real blocks and nobody there the default engine is far outside both protocols."""
+    pages = {
+        n: " ".join((ROOT / f"docs/{n}.md").read_text().split()) for n in ("writeup", "next-steps")
+    }
+    real, allow, review = (
+        share(seeds(result, "default", m), "blocked", "asked")
+        for m in ("unattended", "allow", "review")
+    )
+    assert float(real[:-2]) > 10 * float(review[:-2]) > float(allow[:-2])
+    assert (
+        f"the default engine stopped {real} of the ordinary calls on SW1 seeds 4 to 6, where it "
+        f"blocks or asks about {allow} under {ALLOW} and {review} under the {REVIEW}"
+    ) in pages["writeup"]
+    assert "need not lie between the two" in pages["next-steps"]
+    for text in pages.values():
+        assert not re.search(r"(lies|sits) between the (two|allow-all)", text)

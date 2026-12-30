@@ -50,7 +50,8 @@ What has been tried:
 - **Hold what the engine flags** (spec Amendment A2, [decision 011](decisions/011-a2-hold-flagged.md)):
   an opt-in switch, off by default. On the selection seed it lifts the weakest family at a cost in
   false positives and in adaptation; no candidate met every requirement set before the runs; it has
-  14 open failures; it has no held-out result; it is not claimed to be poisoning-safe.
+  14 open failures; it has no held-out result of its own (the two profiles that contain it have one
+  since 2026-12-29, decision 021); it is not claimed to be poisoning-safe.
 - **The trajectory switches** (decision 010): they were never measured on the gate metric, and no record shows one adding signal for a failing family (research report, section 6.3). Under spec
   §5.2 allow-all only `flow_ledger` and `seq_age_discount` move a per-call score at all.
 - **Hold together with the three allowed trajectory switches** (decision 014): the switches move no cell relative to hold alone, by construction and by measurement on seed 0. What it gives the triage is a clean comparison: hold alone against the
@@ -80,7 +81,7 @@ No design is proposed here. These are the questions, each with the record that b
    - no trusted signal separates persistent malicious repetition from legitimate drift (failure 6);
    - the session and table side effects of a held call (failure 7);
    - the cold period (failure 8);
-   - evidence: one seed, one agent, one flood of each kind, no held-out result (failures 9, 10);
+   - evidence: one seed, one agent, one flood of each kind, no held-out result of its own (failures 9, 10);
    - the day and share rule after an idle day, and its trust in the envelope's timestamp and
      session id (failures 11, 12);
    - calls that reach `update` without their own score (failure 13);
@@ -97,7 +98,7 @@ where it stands after decision 014 and the next step. "Measured" refers to `docs
 | # | not determined (report, section 9) | where it stands now | next step |
 |---|---|---|---|
 | 1 | Any size on SW1: how many calls fall in each disagreement class, how far warn and halt rates move under hold, how often a `vital` score tops the fused scores on a flagged call | Partly measured. With the three allowed switches there is no disagreement class: the decision is the band. Warn and halt counts with and without hold are in the evidence README. The `vital` part is not measured: when this was written `vital` was refused with hold; it runs with it since decision 015 | Measure `vital` under hold |
-| 2 | Whether isolation holds at SW1 size | Measured: it holds on seed 0 (M1, M2, M4) | One seed. Repeat on a fresh seed when one is generated for a confirmation |
+| 2 | Whether isolation holds at SW1 size | Measured: it holds on seed 0 (M1, M2, M4) | One seed. Repeat on a fresh seed when one is generated for a confirmation (seeds 4 to 6 were, on 2026-12-29, without this; they are used up) |
 | 3 | Whether loading schema hints changes any fused score for the frozen candidate | Measured: it changes nothing (M0) | None |
 | 4 | Whether declared `kind` hints change the frozen candidate's seed-0 numbers | Measured: scores, thresholds and decisions change; the hold counters and the gate-preview cells do not | Decide whether declared kinds become part of the benchmark (part 3, point 1). If so, every recorded number is measured again with them |
 | 5 | How often the tool-kind routes occur on SW1, and whether session ids are unique per agent in the traces | Partly measured: the learned kind disagrees with the catalog for 41 of 113 (agent, tool) pairs with hold on and 42 with it off, so held calls account for one pair. How often each route fires was not counted. Session-id uniqueness was not checked | Count the two routes per tool in a replay; check session ids per agent in the traces. Both are read-only on seed 0 |
@@ -137,7 +138,7 @@ current datasets cannot show about an engine that runs hold mode and trajectory 
 | One agent and one flood per poisoning scenario | Three single-agent scenarios (`tests/a2/test_poisoning.py`) | Says nothing about a flood spread over agents, a flood that also drives a session to halt, or an attacker who uses shadow halts as a signal |
 | Legitimate drift has one shape | The adaptation probes inject one shift per signal, on one agent each | One of hold mode's recorded costs is slow adaptation (decision 011, open failure 1). A benchmark needs drift that is labelled as legitimate, in several shapes (a new counterparty set, a seasonal volume step, a new workflow), to separate it from persistent malicious repetition as far as the inputs allow |
 | Session structure is unexamined for hold | Whether session ids are unique per agent in the traces was not determined, and how often an agent has a day without sessions was not counted | The day and share rule and the 16-session list are exercised at one operating point. Decision 011, open failures 11 and 12 |
-| Outcomes are all-or-nothing | spec §5.2 allow-all executes everything; the oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic) reviews every flagged call perfectly | A deployment sits between the two. This is a protocol question, not a dataset one, but it decides what a "combined protocol" benchmark must carry (below) |
+| Outcomes are all-or-nothing | spec §5.2 allow-all executes everything; the oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic) reviews every flagged call perfectly | A deployment is neither, and it need not lie between the two: with real blocks and nobody there to answer, the default engine stops far more ordinary calls than under either ([decision 021](decisions/021-confirmation-read.md#result)). This is a protocol question, not a dataset one, but it decides what a "combined protocol" benchmark must carry (below) |
 | Calls without their own score never occur | Every replayed call is scored, then updated, in order | Overlapping calls on a shared engine, restarts between score and update, and a second update are the cases hold mode learns in full (failure 13); the replay cannot measure how often they would occur |
 | No absolute false-halt requirement on a test population | The 1% limit belongs to a selection rule applied on the calibration partition (decision 010 did not adopt that rule's choice); the trajectory exit test reads bench seeds 0 and 1 and asserts the shape of the false-halt curve, not an absolute limit | A combined engine has no acceptance number for sessions it halts in error |
 
@@ -202,3 +203,5 @@ Recorded in `docs/decisions/016-combined-benchmark-scope.md`.
    engine the benchmark is designed for.
 5. **Triage through Tier 2** (decision 017, 2026-12-19): the allow-all triage starts now, on
    real-sandbox data, and is no longer preceded by the combined-engine benchmark.
+6. **Departed from on 2026-12-29:** seeds 4 to 6 were read for the opt-in profiles before points 1
+   and 2, with the user's yes (decision 021).

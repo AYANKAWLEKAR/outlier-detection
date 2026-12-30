@@ -1,13 +1,14 @@
 # Agent Action Firewall: engine v1 on a synthetic benchmark
 
-Status: Tier 2 build complete; **Tier-2 exit not reached** (the live sandbox dataset v1 has not
-been built). **Tier 1** (spec Amendment A1, criterion A1.7): the amended criterion passes under the
-oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic) and fails under
-spec §5.2 allow-all, on SW1 seeds 0, 1 and 2. One configuration has to pass under both to close
-Tier 1 (D-028, answered on 2026-12-29; spec Amendment A6). This page describes the default engine;
-how two opt-in profiles did on seeds nobody had seen is in
-[decision 021](decisions/021-confirmation-read.md). Every number on this page comes from the
-**synthetic benchmark (SW1)**, not from real or live agent traffic.
+Status: Tier 2 build complete; **Tier-2 exit not reached** (the live sandbox dataset v1 has not been
+built; on two smaller recordings of a real model in real sandboxes no engine, this one included,
+meets the criterion: [live results](live-results.md)). **Tier 1** (spec Amendment A1, criterion
+A1.7): the amended criterion passes under the oracle-reviewer approval loop (labels act as a perfect
+human reviewer → optimistic) and fails under spec §5.2 allow-all, on SW1 seeds 0, 1 and 2. One
+configuration has to pass under both to close Tier 1 (D-028, answered on 2026-12-29; spec Amendment
+A6). This page describes the default engine; how two opt-in profiles did on seeds nobody had seen is
+in [decision 021](decisions/021-confirmation-read.md). Every number on this page but the time per
+call comes from the **synthetic benchmark (SW1)**, and none from real or live agent traffic.
 
 ## 1. Problem
 
@@ -62,10 +63,8 @@ updates, and a blocked or denied call never updates a baseline.
 
 All constants live in `agentfw/core/config.py::EngineConfig`. The spec's original formulas stay
 selectable (`SPEC_SWITCHES`; the engine before Amendment A1 is `PRE_A1_SWITCHES`). The Tier-1 perf
-test asserts p99 < 200 µs per score on warm keys. After Amendment A1, `Engine.score` p99 was not
-measured on an idle machine: three runs of the warm-key perf test under load stayed below the
-budget, and the leaderboard replays (all rows, four runs in parallel) showed p99 of about 0.3 ms;
-neither is a latency result.
+test asserts p99 < 200 µs per score on warm keys. On a laptop at rest `Engine.score` takes 126 µs at
+the 99th percentile (§8).
 
 ## 3. Benchmark protocol (spec §5, Amendment A1.5)
 
@@ -109,7 +108,7 @@ FPR 0.5 %), and their recall is the Tier-1 gate (§6 below).
 | dataset | status | what it is |
 |---|---|---|
 | **SW1** (synthetic) | used for every number here | `sw1_config(0)` (spec A1.4): generator seed 0, all 20 personas, 90 days, all 8 attack families, attack rate 0.015, magnitude spikes in mode "far" plus a magnitude-only top-up pass at rate 0.015. 42,289 sessions, 174,878 envelopes, 808 attacks, of which 264 are magnitude spikes (53 first pass, 2 dropped, 211 top-up). Dataset sha256 `a455b10c705d…` (traces.jsonl). Rebuilt from a clean checkout by `scripts/build_leaderboard.py`. Seeds 1 (`e783c301bf21`) and 2 (`62645fcfd0b8`) and the sensitivity dataset (seed 0 with `magnitude_far_mult = 1.0`, `3fc612ce1fdb`) are used for the gate evidence only. The SW1 before Amendment A1 (`e7b3bc2a2f20`, 599 attacks) is superseded; its numbers are not compared with these. |
-| **sandbox dataset v1** | **not built** | LLM agents (one model) running ~70 task templates against sandboxed Stripe test mode, a Salesforce Developer org, a Slack sandbox channel, a local Zendesk-like server and Mailhog, with prompt- and action-level injections. Minimums: 20 agents, 2,000 sessions, 40,000 actions, 600 attacks. The README's "How to build dataset/v1" gives the commands; they call a paid LLM and live sandbox APIs and are run by hand. |
+| **sandbox dataset v1** | **not built** | LLM agents (one model) on live sandboxes, with prompt- and action-level injections. Planned first: ~70 task templates against Stripe test mode, a Salesforce Developer org, a Slack sandbox channel, a local Zendesk-like server and Mailhog. Since [decision 017](decisions/017-tier2-real-sandboxes.md) the sandboxes are Stripe test mode, a private GitHub repository and a file server; two smaller recordings of them exist ([live results](live-results.md)). Minimums: 20 agents, 2,000 sessions, 40,000 actions, 600 attacks. The README's "How to build dataset/v1" gives the commands of the first plan; they call a paid LLM and live sandbox APIs and are run by hand. |
 
 The eight families are `magnitude_spike`, `scope_blowup`, `exfil_volume`, `prereq_skip`,
 `novel_target`, `velocity_burst`, `slow_drift`, and the `benign_unusual` control set (benign but
@@ -339,10 +338,14 @@ are cells of `docs/decisions/evidence/a1-gate/matrix.json`, the per-agent FPR@95
   once, in the draft phase, when prototypes with a fixed count of 120 and a rate of 0.01 had
   already been replayed and their recalls were known. No other rate was generated, and nothing was
   retuned after the measurement.
-- **The oracle-reviewer loop is optimistic.** Its labels act as a perfect human reviewer. The
-  deployable behaviour lies between the allow-all and the oracle-reviewer numbers and depends on a
-  real reviewer's error rate, which is not measured. Allow-all measures detection without
-  enforcement, and that is what makes its live thresholds saturate.
+- **Neither protocol is a deployment.** The oracle-reviewer approval loop (labels act as a perfect
+  human reviewer → optimistic) has a reviewer who is never wrong; how one who makes mistakes would
+  do is not measured. The other, spec §5.2 allow-all, measures detection without enforcement, and
+  that is what makes its live thresholds saturate. Nor does a deployment have to lie between the
+  two: with real blocks from the first call on and nobody there to answer, the default engine
+  stopped 69.7 % of the ordinary calls on SW1 seeds 4 to 6, where it blocks or asks about 1.5 %
+  under spec §5.2 allow-all and 4.4 % under the oracle-reviewer approval loop (labels act as a
+  perfect human reviewer → optimistic) ([decision 021](decisions/021-confirmation-read.md#result)).
 - **Single model family.** The sandbox dataset (when built) uses one agent model; results may not
   transfer to other models, tools or organizations.
 - **Retimed clock.** Sandbox sessions are placed on a simulated calendar (D-015): session starts
@@ -362,10 +365,11 @@ are cells of `docs/decisions/evidence/a1-gate/matrix.json`, the per-agent FPR@95
   (labels act as a perfect human reviewer → optimistic) the share of benign velocity scores ≥ 0.5
   is 0.76 % on seed 0 (0.81 % under spec §5.2 allow-all; both above the 0.5 % prior) and reaches
   3.1 % on sales-ops-b (the same under both protocols).
-- **Latency after Amendment A1** was not measured on an idle machine (`latency_p99_us` is null in
-  `matrix.json`). Three runs of the warm-key perf test (`tests/perf/test_latency.py`) under load
-  stayed below the 200 µs budget, and the leaderboard replays (all rows, four runs in parallel)
-  showed p99 of about 0.3 ms (§5); neither is a latency result.
+- **Latency was measured on one laptop only.** With the default engine of 29 December `Engine.score`
+  takes 126 µs at the 99th percentile, the median of seven rounds, none of which was over the budget
+  of 200 µs ([timing](decisions/evidence/tier2-triage/opt-in-profiles/timing.txt)). The laptop was
+  at least 88 % idle right before and after each. The leaderboard replays (all rows, four runs in
+  parallel) showed p99 of about 0.3 ms (§5), which is not a latency result.
 - **Batch baseline caveat.** `isolation_forest` is fit offline on the train split, not online.
 - **LLM judge not evaluated.** It needs a live model; the code path is tested only with a scripted
   client, so no judge numbers exist.

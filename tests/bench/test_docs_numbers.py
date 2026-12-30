@@ -567,26 +567,29 @@ def test_writeup_review_run_numbers_carry_the_label() -> None:
 
 
 def test_latency_sentences_name_their_measurement() -> None:
-    """Ruling A1-32 docs-2: "stayed below the budget" is the three warm-key perf-test runs of
-    matrix.json's latency note; the leaderboard replays' p99 (the report block) is about
-    0.3 ms; neither is a latency result."""
+    """The write-up and the details file give the default engine's p99 on a laptop at rest, the
+    median of the rounds in timing.txt. The leaderboard replays' p99 (the report block), about
+    0.3 ms, is no latency result. Decision 008 keeps the three runs under load of matrix.json's
+    note (ruling A1-32 docs-2)."""
     note = _matrix()["latency_note"]
     p99s = [float(x) for x in re.findall(r"\d+\.\d", note.split("p99 =")[1].split("(")[0])]
     assert note.count("Three runs of") == 1 and len(p99s) == 3 and max(p99s) < 200
     p99 = float(readme_report_value(r"Latency: p50 [\d.]+ us, p99 ([\d.]+) us").group(1))
     assert round(p99 / 1000, 1) == 0.3
-    text = flat(DOCS["writeup"].read_text())
-    below = [m.start() for m in re.finditer("stayed below", text)]
-    assert len(below) == 2
-    for i in below:
-        assert "three runs of the warm-key perf test" in text[i - 120 : i].lower(), text[
-            i - 120 : i
-        ]
-    assert text.count("showed p99 of about 0.3 ms") == 2
-    assert (
-        text.count("neither is a latency result") + text.count("Neither is a latency result") == 2
-    )
     assert "three runs of the warm-key perf test" in flat(gate_scope("008"))
+    timing = ROOT / "docs/decisions/evidence/tier2-triage/opt-in-profiles/timing.txt"
+    row = re.search(r"^  default +(\d+) +[\d.]+ +([\d.]+)   (.+)$", timing.read_text(), re.M)
+    assert row
+    rounds = [float(x) for x in row.group(3).split()]
+    assert len(rounds) == int(row.group(1)) == 7 and max(rounds) < 200
+    text, details = flat(DOCS["writeup"].read_text()), flat(DETAILS.read_text())
+    said = f"takes {float(row.group(2)):.0f} µs at the 99th percentile"
+    assert (text.count(said), details.count(said)) == (2, 1)
+    assert "the median of seven rounds, none of which was over the budget of 200 µs" in text
+    assert text.count("showed p99 of about 0.3 ms") == 1
+    assert text.count("which is not a latency result") == 1
+    for page in (text, details):
+        assert not re.search(r"not (been )?measured on an idle machine", page)
 
 
 def test_writeup_top_up_is_a_fixed_rate_pass() -> None:

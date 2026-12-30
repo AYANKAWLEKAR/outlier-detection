@@ -17,6 +17,9 @@ These answer the four design questions of `docs/next-steps.md`, section 3.4.
 
    Benign realism, attack realism, an in-between protocol and real traffic (points 4 to 7) are
    not scheduled.
+
+   **Departed from on 2026-12-29:** seeds 4 to 6 were read for the opt-in profiles before points 1
+   and 2, with the user's yes (decision 021).
 3. **SW1 stays as it is.** The SW1 generator and its defaults are maintained and stay
    reproducible byte for byte. The new benchmark is a separate configuration beside it.
 4. **T-30 is decided** (decision 015), so `vital` can be part of the combined engine.

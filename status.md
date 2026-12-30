@@ -25,26 +25,33 @@ Last updated: 2026-12-29. The sections "Benchmarks", "Tests" and "Decisions" are
   (labels act as a perfect human reviewer → optimistic). What is measured and what counts as a pass was committed before the data existed, and the
   test ran once, on 2026-12-29 ([decision 021](docs/decisions/021-confirmation-read.md)). `strict`, the other opt-in profile, meets it as well. The
   default engine, which stays the default, meets it on none of the three seeds under spec §5.2 allow-all and on all three under the oracle-reviewer
-  approval loop (labels act as a perfect human reviewer → optimistic). The seeds are new random draws of the same twenty simulated agents, and on the
-  recorded live data no engine meets the criterion ([live results](docs/live-results.md)).<br>
-  What the criterion leaves out was measured too. This is how `hold-fixed` did there ("8 or 7" means 8 under the first protocol and 7 under the
-  second):<br>
-  **New ordinary behaviour.** A new value, amount or call rate that turns up in 30 % of an agent's sessions is not clearly more often flagged than its
-  other calls after 3 days at most, the three seeds added up. On one seed a new call rate took 14 days, as it did with the default engine.<br>
-  **A dropped look-up.** When an agent drops the look-up it used to make before acting, those calls stay stopped for 7 to 15 days even if a person
-  approves each of them, and for 12 to more than 18 days if every call runs and nobody acts. Accepting the new order ends it, which only Python code
-  can do today.<br>
+  approval loop (labels act as a perfect human reviewer → optimistic). The seeds are new random draws of the same twenty simulated agents on which
+  both profiles were built, and this project wrote the attacks, each kind to test one of its own detectors. On the recorded live data no engine meets
+  the criterion: on the larger recording `hold-fixed` blocks 9 of 18 bursts and 9 of 18 skipped look-ups, under both protocols
+  ([live results](docs/live-results.md)).<br>
+  Much of what the criterion leaves out was measured too, but not an attacker who looks the target up first, as the agent would. This is how
+  `hold-fixed` did ("8 or 7" means 8 under the first protocol and 7 under the second):<br>
+  **New ordinary behaviour.** A new value, amount or call rate that turns up in 30 % of an agent's sessions is, after 3 days at most, no longer
+  clearly more often flagged (blocked or sent to a person) than its other calls, the three seeds added up. On one seed a new call rate took 14 days,
+  as it did with the default engine.<br>
+  **A dropped look-up.** When an agent drops the look-up it used to make before acting, the engine goes on flagging those calls for 7 to 15 days, even
+  if a person approves every one of them. If every call runs and nobody acts, it goes on for 12 to 14 days in three of nine cases and for more than
+  18, the longest the test can tell, in the other six. With real blocks and nobody there every such call was stopped in a test on two development
+  seeds, for all of its 21 days. Accepting the new order ends it, which only Python code can do today.<br>
   **New agents.** `hold-fixed` meets the criterion on all ten sets of ten new agents, which are new mixes of the same jobs (spikes in amounts are not
   judged there). But for 8 or 7 of these 100 agents more than 2 % of the ordinary calls are blocked, at worst 5.3 %. Agents with new jobs, tools and
   habits were harder in earlier trials: it met the criterion on 9 or 10 of 14 such sets.<br>
-  **Real blocks.** From the first call on, with nobody there to answer, `hold-fixed` misses the criterion. 5.6 % of the ordinary calls are stopped,
-  42 to 44 % for one agent, and on two of the three seeds fewer than 90 % of one kind of attack are blocked. After a trial period it meets the
-  criterion; then 1.8 % are stopped, at worst 10.0 % for one agent.<br>
+  **Real blocks.** Here nobody answers, so a question stops a call too. From the first call on, `hold-fixed` misses the criterion on two of the three
+  seeds: on one it blocks 46 of 52 new targets, on the other 26 of 29 exfiltrations and 2.3 % of the ordinary calls, where 2 % are allowed. Blocks and
+  questions together stop 5.6 % of the ordinary calls, more than 2 % for 14 to 16 of the twenty agents and 42 to 44 % for the one whose work is to
+  write to new people. After a trial period, the first 63 of the 90 days, in which every call runs, attacks included, it meets the criterion; then
+  1.8 % are stopped, more than 2 % for 7 to 8 agents and 10.0 % for the worst.<br>
   **The first uses of a tool** are not judged. Of 153 calls of attacks in the first 30 uses it blocks 45 or 46 and sends 63 or 43 to a person; the
-  default engine blocks 64 or 66.<br>
-  **Amounts that grow slowly** are not judged either. It blocks 31 or 22 of 45 such attacks. In a flood of calls by one agent, 2 (an attacker's flood)
-  or 3 (an ordinary one) of the 100 attacks that are blocked without it are blocked no longer (spikes not counted), all of them among the 16 that grow
-  slowly.<br>
+  default engine blocks 64 or 66 and sends 8 or 6. With real blocks from the first call on, 21 % of the ordinary calls are stopped there.<br>
+  **Amounts that grow slowly** are not judged either. It blocks 31 or 22 of 45 such attacks.<br>
+  **A flood of calls** can hide attacks. This was tried on one refund agent, with every call run: it blocks 100 attacks without a flood (spikes not
+  counted), 16 of them amounts that grow slowly. Of these 16 an attacker's flood hides 2 and a flood of ordinary calls 3; the other 84 stay
+  blocked.<br>
   **A stream without attacks.** 0.5 to 1.1 % of the ordinary calls are blocked, at worst 3.7 % for one agent.<br>
   **Speed** is measured apart and is still open. Scoring a call with `hold-fixed` takes 160 µs at the 99th percentile on a quiet laptop, the median of
   seven rounds, of which two were over the limit of 200 µs; `strict` takes 204 µs.
@@ -52,7 +59,8 @@ Last updated: 2026-12-29. The sections "Benchmarks", "Tests" and "Decisions" are
   GitHub repository and a file server. [docs/live-results.md](docs/live-results.md) shows the default engine, the two profiles and simple
   baselines on them. No engine meets the Tier-1 criterion there, and on the larger recording fixed rules with simple limits block at least as
   many attacks as `hold-fixed`.
-- **Nothing blocks a real agent yet.** Every result comes from replaying recorded or simulated calls.
+- **Nothing blocks a real agent yet.** Every result comes from replaying recorded or simulated calls. An attack counts as blocked as soon as one of its
+  calls is; calls before that one may already have run.
 
 ## Branches and threads
 
@@ -85,6 +93,8 @@ November:
 - A2: the design is `docs/superpowers/specs/2026-11-12-allow-all-hold-flagged-design.md` and the plan is `docs/superpowers/plans/2026-11-24-a2-hold-flagged.md`. The ledger is `.superpowers/sdd/2026-11-24-a2-hold-flagged/progress.md`, inside the a2 worktree.
 
 ## Benchmarks: the Tier-1 streaming gate
+
+*Record of November: the default engine on seeds 0 to 2. What came after it is in the [Snapshot](#snapshot).*
 
 **What the gate checks** (spec §9, amended by A1.7):
 - recall of at least 0.90 per gated attack family;
@@ -136,6 +146,8 @@ This is the first configuration that meets the gate criterion under allow-all. I
 
 ## Tests
 
+*Record of November. The latest runs are in the [Log](#log).*
+
 - **Last full run** (`feat/trajectory-monitoring`, 2026-11-24): 1,370 passed.
   - `test_tier1_exit[allow]`: a strict xfail, as expected.
   - Tier-2 acceptance: skipped, because there's no live dataset.
@@ -143,6 +155,8 @@ This is the first configuration that meets the gate criterion under allow-all. I
 - **`test_tier1_score_latency_p99`:** flaky under machine load on the A2 branch. HEAD is equally slow in an A/B run. Recorded as a process note, not a code finding.
 
 ## Decisions
+
+*Record of November. The later decisions, from 011 on, are files in `docs/decisions/`. Seeds 1 to 3 are closed (decision 021).*
 
 All decisions are in `docs/decisions/`. Numbers 009 and 010 are used on two branches: `feat/tiers-0-2` has 009-a1, and the trajectory branch has 009-trajectory and 010. A2 takes 011.
 
@@ -209,3 +223,6 @@ ten sets of new agents (decision 021).
   in full on seeds 150, 151 and 152.
 - **2026-12-29:** the user said yes to the one-time read. It ran once, on SW1 seeds 4, 5 and 6 and on ten sets of new agents, and spec Amendment A6 is in
   force. What came out is at the top of this page and in decision 021. No default changed.
+- **2026-12-29, evening:** the texts on the read were checked again by five AI readers who had not seen them. No wrong number here, in the README or
+  in decision 021, but 100 things unclear, missing or said too strongly, and one false sentence in `docs/writeup.md`. Corrected
+  ([how it was checked](docs/decisions/evidence/tier1-close/README.md#how-the-result-was-checked)).

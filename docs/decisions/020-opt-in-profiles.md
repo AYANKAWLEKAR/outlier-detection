@@ -45,9 +45,10 @@ Decision 011, item 8, asks for the user's approval of each engine mechanism. The
 ## Before anybody switches one on
 
 - **Let it watch first.** With real blocks from the first call on and nobody to answer a question, `hold-fixed` stops 61 of the 1,394 ordinary calls
-  of S3 (4.4 %; the default engine 540). After a trial part in which every call ran it stops 10 (the default engine 148). On simulated data it is
-  3.8 % and 1.5 % on seed 0 (default 73.1 % and 1.0 %) and 5.1 % and 1.7 % on seeds 150 to 152 (default 66.9 % and 1.8 %). One agent there, whose work
-  is to write to new people, has 42 to 54 % stopped from the first call on.
+  of S3 (4.4 %; the default engine 540). After a trial part in which every call ran, the first 70 % of the time, it stops 10 (the default engine 148).
+  On simulated data, where the trial part is 63 of 90 days, it is 3.8 % and 1.5 % on seed 0 (default 73.1 % and 1.0 %) and 5.1 % and 1.7 % on
+  seeds 150 to 152 (default 66.9 % and 1.8 %). One agent there, whose work is to write to new people, has 42 to 54 % stopped from the first call on.
+  No shorter trial was tested.
 - **Keep the store when blocks become real.** The numbers after a trial part were measured with everything the profile had learned while it watched;
   with an empty store it starts from the first call again. Only after a try-out on test projects begin the real work with an empty store: what was
   usual there stays usual for long. An agent that gets another job gets a new id.
