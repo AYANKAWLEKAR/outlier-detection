@@ -148,7 +148,9 @@ agent.<br>
 - **Before you rely on this result.** The pass is narrow: on every seed the tightest kind of attack
   could have taken one more miss, not two. And the sudden large amounts in this data are easy to
   find. More on both:
-  [decision 021](docs/decisions/021-confirmation-read.md#how-much-the-pass-rests-on).
+  [decision 021](docs/decisions/021-confirmation-read.md#how-much-the-pass-rests-on). What gets
+  through, each with its number, is in the
+  [roadmap](docs/roadmap.md#what-does-not-work-with-its-number).
 - **The default engine on the older seeds.** On SW1 seeds 0, 1 and 2 the amended criterion passes
   under the oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic) and
   fails under spec §5.2 allow-all (seed 0: exfil_volume, prereq_skip, novel_target and
@@ -162,7 +164,8 @@ agent.<br>
   a tool is new: [decision 020](docs/decisions/020-opt-in-profiles.md), point 4). All agents have
   one threshold, and a person is asked about a tool or an argument used for the first time. `strict`
   is the same and also blocks a write to something nobody looked up, where the agent has nearly
-  always looked first.
+  always looked first. The one exception is `agentfw replay`, which stops nothing: it uses
+  `hold-fixed` unless you pass `--profile default`.
 - **Where a person reviews, the gain is fewer questions.** Under the oracle-reviewer approval loop
   (labels act as a perfect human reviewer → optimistic) the default engine meets the criterion too,
   and `hold-fixed` blocks no more attacks of the judged kinds. But it sent 0.6 % of the ordinary
