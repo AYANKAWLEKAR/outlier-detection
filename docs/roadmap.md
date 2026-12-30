@@ -13,7 +13,7 @@ stands for the oracle-reviewer approval loop (labels act as a perfect human revi
 call that is blocked or asked about. Real blocks with nobody there to answer are neither of the two. Where a row names no engine it is about the two
 opt-in [profiles](decisions/020-opt-in-profiles.md), `hold-fixed` and `strict`; where they differ a little, the number is that of `hold-fixed`.
 
-The engine, the command line and the replay are free under Apache-2.0, and stay so.
+The engine, the command line and the replay are under Apache-2.0.
 
 ## The idea
 
@@ -92,9 +92,9 @@ readable rules from a log, and the scores are a second opinion.
 | step | waits for |
 |---|---|
 | The speed limit of Tier 1, 200 µs for 99 of 100 calls, measured on a server. On a quiet laptop `hold-fixed` takes 160 µs, the median of seven rounds, of which two were over the limit; `strict` takes 204 µs | the maintainer decides whether the laptop is enough |
-| The replay and the engine published under Apache-2.0 | the maintainer's yes |
+| The replay and the engine on `main`, under Apache-2.0. The branch that holds them has been public since 29 December | the merge of its pull request |
 | **One log from outside, replayed offline. We are looking for it now.** The log stays with its owner, who runs the replay and sends only the report | somebody whose agents change things through tools with separate fields (not a coding agent, a shell or an SQL log), with at least 1,000 calls of one agent, whole arguments and the list of its tools. Names and ids may be swapped if the same one always becomes the same other one of the same shape; a mask such as `[REDACTED]` drops the line (the replay knows only a few such words; `[removed]`, for one, it would take for a value) |
-| S4: sixteen new agents, 480 attacks, a quarter sealed for the next engine | building: nothing, it is offline and free. Running: the maintainer's yes to about $134 and 28 hours and to the sealed quarter (with it Tier 2 cannot close on S4), a word from Stripe and GitHub on planted attacks in one's own test account, and 11 January 2027, from when on Stripe's server takes only the new kind of key |
+| S4: sixteen new agents, 480 attacks, a quarter sealed for the next engine | building: nothing, it is offline and free. Running: the maintainer's yes to about $134 and 28 hours and to the sealed quarter (with it Tier 2 cannot close on S4), a word from Stripe and GitHub on planted attacks in one's own test account ([what their terms say](decisions/022-next-surfaces.md#the-others)), and 11 January 2027, from when on Stripe's server takes only the new kind of key |
 | A person can accept a new way of working, or "new values are normal here", without writing Python | before the first profile stands in front of a live agent |
 | A profile in front of one live agent, first only watching, then blocking | an outside log in which it would block or ask about at most 2 % of the calls once it knows the agent (a log has no labels, so every call counts), and the step above |
 | Rules proposed from a log, for a person to accept | an outside log in which the learned order rules are right |

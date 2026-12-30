@@ -67,7 +67,7 @@ allows it in so many words. What we do there are ordinary calls with our own key
   "excessive automated bulk activity", and [cap content](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api) at 80 writes a minute
   and 500 an hour. Our runner stops at 400 an hour.
 
-If one of the two closed the account during S4, the money and the one read would be lost. So the question goes to both before S4 is paid for.
+Losing an account during S4 would cost the run and its one read. So we mean to ask both before S4 is paid for.
 
 ## What would change this
 

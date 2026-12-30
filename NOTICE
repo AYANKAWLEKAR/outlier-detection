@@ -3,6 +3,10 @@ Copyright 2026 the agentfw authors
 
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 
-The folder agentfw/tier2/pins holds tool descriptions and argument schemas
-written by others. They are under their owners' licences, not under this one:
-see agentfw/tier2/pins/NOTICE.md.
+These files hold tool descriptions and argument schemas written by others:
+    agentfw/tier2/pins/github.json
+    agentfw/tier2/pins/fs.json
+    tests/tier2/data/fake60/schemas.jsonl
+    tests/core/data/fake60-identity/schemas.jsonl
+They are under their owners' licences, not under this one. The owners and the
+licence text are in agentfw/tier2/pins/NOTICE.md.

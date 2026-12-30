@@ -314,5 +314,6 @@ uv run pytest -m slow tests/acceptance/test_tier2_exit.py   # skips while datase
 ## License
 
 The code is under the [Apache License 2.0](LICENSE). The tool descriptions in `agentfw/tier2/pins`
-belong to their authors and stay under their licences ([notice](agentfw/tier2/pins/NOTICE.md)). The
-recordings of live agents are not published. A dataset that is published gets a licence of its own.
+and in two test files belong to their authors and stay under their licences ([which files](NOTICE),
+[whose they are](agentfw/tier2/pins/NOTICE.md)). The recordings of live agents are not published. A
+dataset that is published gets a licence of its own.
