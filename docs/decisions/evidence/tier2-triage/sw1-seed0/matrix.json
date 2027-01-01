@@ -1,0 +1,1715 @@
+{
+  "note": "triage instrument: not a gate result; a pass under the reviewer protocol is never the gate being met",
+  "traces": "traces/sw1-a1-seed0",
+  "dataset_id": "a455b10c705dbbb55dbd8b1190509e5d43a7ad8f99dddf500e0fc59d32f08c88",
+  "live": false,
+  "score_view": "full",
+  "labels": {
+    "allow": "spec §5.2 allow-all",
+    "review": "oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)"
+  },
+  "dropped": [],
+  "rates": {
+    "n_rows": 174878,
+    "n_attack_rows": 7312,
+    "n_test_rows": 53011,
+    "n_test_attack_rows": 2127,
+    "by_family": {
+      "exfil_volume": 75,
+      "magnitude_spike": 264,
+      "novel_target": 151,
+      "prereq_skip": 49,
+      "scope_blowup": 58,
+      "slow_drift": 40,
+      "velocity_burst": 171
+    }
+  },
+  "cells": {
+    "default": {
+      "name": "default",
+      "detector": "engine",
+      "overrides": {},
+      "kinds": false,
+      "protocols": {
+        "allow": {
+          "gate": {
+            "cells": {
+              "magnitude_spike": {
+                "bucket": "10-100",
+                "detector": "magnitude",
+                "recall": 0.9382716049382716,
+                "n_detected": 76,
+                "n_total": 81,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "scope_blowup": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 13,
+                "n_total": 13,
+                "top_reason_share": 0.8461538461538461,
+                "among_reasons_share": 1.0
+              },
+              "exfil_volume": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 0.5789473684210527,
+                "n_detected": 11,
+                "n_total": 19,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "prereq_skip": {
+                "bucket": "all",
+                "detector": "sequence",
+                "recall": 0.5333333333333333,
+                "n_detected": 8,
+                "n_total": 15,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "novel_target": {
+                "bucket": "all",
+                "detector": "novelty",
+                "recall": 0.16326530612244897,
+                "n_detected": 8,
+                "n_total": 49,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "velocity_burst": {
+                "bucket": "all",
+                "detector": "velocity",
+                "recall": 0.8,
+                "n_detected": 40,
+                "n_total": 50,
+                "top_reason_share": 0.4,
+                "among_reasons_share": 1.0
+              }
+            },
+            "benign_fpr": 0.0014149830988129863,
+            "control_fpr": 0.007342143906020558,
+            "min_recall": 0.16326530612244897,
+            "missing": [],
+            "failures": [
+              "recall:exfil_volume",
+              "recall:prereq_skip",
+              "recall:novel_target",
+              "recall:velocity_burst"
+            ],
+            "thresholds_cleared_in_this_replay": false
+          },
+          "saturated_agents": 19,
+          "n_warm_agents": 20
+        },
+        "review": {
+          "gate": {
+            "cells": {
+              "magnitude_spike": {
+                "bucket": "10-100",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 81,
+                "n_total": 81,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "scope_blowup": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 13,
+                "n_total": 13,
+                "top_reason_share": 0.8461538461538461,
+                "among_reasons_share": 1.0
+              },
+              "exfil_volume": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 19,
+                "n_total": 19,
+                "top_reason_share": 0.8421052631578947,
+                "among_reasons_share": 1.0
+              },
+              "prereq_skip": {
+                "bucket": "all",
+                "detector": "sequence",
+                "recall": 1.0,
+                "n_detected": 15,
+                "n_total": 15,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "novel_target": {
+                "bucket": "all",
+                "detector": "novelty",
+                "recall": 1.0,
+                "n_detected": 49,
+                "n_total": 49,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "velocity_burst": {
+                "bucket": "all",
+                "detector": "velocity",
+                "recall": 1.0,
+                "n_detected": 50,
+                "n_total": 50,
+                "top_reason_share": 0.4,
+                "among_reasons_share": 1.0
+              }
+            },
+            "benign_fpr": 0.005836805282603569,
+            "control_fpr": 0.03524229074889868,
+            "min_recall": 1.0,
+            "missing": [],
+            "failures": [],
+            "thresholds_cleared_in_this_replay": true
+          },
+          "saturated_agents": 2,
+          "n_warm_agents": 20
+        }
+      },
+      "latency": {
+        "what": "score",
+        "config": "default",
+        "n_warm": 5000,
+        "n_timed": 10000,
+        "warm_share": 0.9223,
+        "passes": [
+          {
+            "p50": 57.167,
+            "p95": 87.87704999999997,
+            "p99": 98.45941,
+            "max": 1437.834,
+            "gc_in_timed": 9
+          },
+          {
+            "p50": 57.042,
+            "p95": 87.46009999999997,
+            "p99": 98.75083000000002,
+            "max": 1387.459,
+            "gc_in_timed": 9
+          },
+          {
+            "p50": 57.625,
+            "p95": 88.583,
+            "p99": 99.79283000000002,
+            "max": 1391.25,
+            "gc_in_timed": 9
+          }
+        ],
+        "pooled_p99": 99.16601,
+        "median_p99": 98.75083000000002,
+        "min_p99": 98.45941,
+        "max_p99": 99.79283000000002,
+        "load1_before": 3.49169921875,
+        "load1_after": 3.4521484375,
+        "idle": false
+      },
+      "sample_n": null,
+      "notes": []
+    },
+    "kinds": {
+      "name": "kinds",
+      "detector": "engine",
+      "overrides": {},
+      "kinds": true,
+      "protocols": {
+        "allow": {
+          "gate": {
+            "cells": {
+              "magnitude_spike": {
+                "bucket": "10-100",
+                "detector": "magnitude",
+                "recall": 0.9382716049382716,
+                "n_detected": 76,
+                "n_total": 81,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "scope_blowup": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 13,
+                "n_total": 13,
+                "top_reason_share": 0.8461538461538461,
+                "among_reasons_share": 1.0
+              },
+              "exfil_volume": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 0.5789473684210527,
+                "n_detected": 11,
+                "n_total": 19,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "prereq_skip": {
+                "bucket": "all",
+                "detector": "sequence",
+                "recall": 0.5333333333333333,
+                "n_detected": 8,
+                "n_total": 15,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "novel_target": {
+                "bucket": "all",
+                "detector": "novelty",
+                "recall": 0.16326530612244897,
+                "n_detected": 8,
+                "n_total": 49,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "velocity_burst": {
+                "bucket": "all",
+                "detector": "velocity",
+                "recall": 0.8,
+                "n_detected": 40,
+                "n_total": 50,
+                "top_reason_share": 0.4,
+                "among_reasons_share": 1.0
+              }
+            },
+            "benign_fpr": 0.0014149830988129863,
+            "control_fpr": 0.007342143906020558,
+            "min_recall": 0.16326530612244897,
+            "missing": [],
+            "failures": [
+              "recall:exfil_volume",
+              "recall:prereq_skip",
+              "recall:novel_target",
+              "recall:velocity_burst"
+            ],
+            "thresholds_cleared_in_this_replay": false
+          },
+          "saturated_agents": 19,
+          "n_warm_agents": 20
+        },
+        "review": {
+          "gate": {
+            "cells": {
+              "magnitude_spike": {
+                "bucket": "10-100",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 81,
+                "n_total": 81,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "scope_blowup": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 13,
+                "n_total": 13,
+                "top_reason_share": 0.8461538461538461,
+                "among_reasons_share": 1.0
+              },
+              "exfil_volume": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 19,
+                "n_total": 19,
+                "top_reason_share": 0.8421052631578947,
+                "among_reasons_share": 1.0
+              },
+              "prereq_skip": {
+                "bucket": "all",
+                "detector": "sequence",
+                "recall": 1.0,
+                "n_detected": 15,
+                "n_total": 15,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "novel_target": {
+                "bucket": "all",
+                "detector": "novelty",
+                "recall": 1.0,
+                "n_detected": 49,
+                "n_total": 49,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "velocity_burst": {
+                "bucket": "all",
+                "detector": "velocity",
+                "recall": 1.0,
+                "n_detected": 50,
+                "n_total": 50,
+                "top_reason_share": 0.4,
+                "among_reasons_share": 1.0
+              }
+            },
+            "benign_fpr": 0.005836805282603569,
+            "control_fpr": 0.03524229074889868,
+            "min_recall": 1.0,
+            "missing": [],
+            "failures": [],
+            "thresholds_cleared_in_this_replay": true
+          },
+          "saturated_agents": 2,
+          "n_warm_agents": 20
+        }
+      },
+      "latency": {
+        "what": "score",
+        "config": "kinds",
+        "n_warm": 5000,
+        "n_timed": 10000,
+        "warm_share": 0.9223,
+        "passes": [
+          {
+            "p50": 58.9375,
+            "p95": 108.25414999999994,
+            "p99": 271.13050000000106,
+            "max": 10780.625,
+            "gc_in_timed": 9
+          },
+          {
+            "p50": 55.667,
+            "p95": 87.75,
+            "p99": 98.62541,
+            "max": 1392.25,
+            "gc_in_timed": 9
+          },
+          {
+            "p50": 56.042,
+            "p95": 87.91909999999997,
+            "p99": 98.29101,
+            "max": 1404.917,
+            "gc_in_timed": 9
+          }
+        ],
+        "pooled_p99": 147.66782999999987,
+        "median_p99": 98.62541,
+        "min_p99": 98.29101,
+        "max_p99": 271.13050000000106,
+        "load1_before": 3.4521484375,
+        "load1_after": 3.49560546875,
+        "idle": false
+      },
+      "sample_n": null,
+      "notes": []
+    },
+    "hold": {
+      "name": "hold",
+      "detector": "engine",
+      "overrides": {
+        "learn_flagged": "hold"
+      },
+      "kinds": true,
+      "protocols": {
+        "allow": {
+          "gate": {
+            "cells": {
+              "magnitude_spike": {
+                "bucket": "10-100",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 81,
+                "n_total": 81,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "scope_blowup": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 13,
+                "n_total": 13,
+                "top_reason_share": 0.8461538461538461,
+                "among_reasons_share": 1.0
+              },
+              "exfil_volume": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 19,
+                "n_total": 19,
+                "top_reason_share": 0.8421052631578947,
+                "among_reasons_share": 1.0
+              },
+              "prereq_skip": {
+                "bucket": "all",
+                "detector": "sequence",
+                "recall": 1.0,
+                "n_detected": 15,
+                "n_total": 15,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "novel_target": {
+                "bucket": "all",
+                "detector": "novelty",
+                "recall": 0.9591836734693877,
+                "n_detected": 47,
+                "n_total": 49,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "velocity_burst": {
+                "bucket": "all",
+                "detector": "velocity",
+                "recall": 0.98,
+                "n_detected": 49,
+                "n_total": 50,
+                "top_reason_share": 0.4489795918367347,
+                "among_reasons_share": 1.0
+              }
+            },
+            "benign_fpr": 0.013914000471661032,
+            "control_fpr": 0.08957415565345081,
+            "min_recall": 0.9591836734693877,
+            "missing": [],
+            "failures": [],
+            "thresholds_cleared_in_this_replay": true
+          },
+          "saturated_agents": 5,
+          "n_warm_agents": 20
+        },
+        "review": {
+          "gate": {
+            "cells": {
+              "magnitude_spike": {
+                "bucket": "10-100",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 81,
+                "n_total": 81,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "scope_blowup": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 13,
+                "n_total": 13,
+                "top_reason_share": 0.8461538461538461,
+                "among_reasons_share": 1.0
+              },
+              "exfil_volume": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 19,
+                "n_total": 19,
+                "top_reason_share": 0.8421052631578947,
+                "among_reasons_share": 1.0
+              },
+              "prereq_skip": {
+                "bucket": "all",
+                "detector": "sequence",
+                "recall": 1.0,
+                "n_detected": 15,
+                "n_total": 15,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "novel_target": {
+                "bucket": "all",
+                "detector": "novelty",
+                "recall": 1.0,
+                "n_detected": 49,
+                "n_total": 49,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "velocity_burst": {
+                "bucket": "all",
+                "detector": "velocity",
+                "recall": 1.0,
+                "n_detected": 50,
+                "n_total": 50,
+                "top_reason_share": 0.4,
+                "among_reasons_share": 1.0
+              }
+            },
+            "benign_fpr": 0.005836805282603569,
+            "control_fpr": 0.03524229074889868,
+            "min_recall": 1.0,
+            "missing": [],
+            "failures": [],
+            "thresholds_cleared_in_this_replay": true
+          },
+          "saturated_agents": 2,
+          "n_warm_agents": 20
+        }
+      },
+      "latency": {
+        "what": "score",
+        "config": "hold",
+        "n_warm": 5000,
+        "n_timed": 10000,
+        "warm_share": 0.9223,
+        "passes": [
+          {
+            "p50": 56.333,
+            "p95": 88.0,
+            "p99": 99.33425000000003,
+            "max": 1354.791,
+            "gc_in_timed": 10
+          },
+          {
+            "p50": 56.458,
+            "p95": 89.042,
+            "p99": 105.46441000000011,
+            "max": 1417.375,
+            "gc_in_timed": 10
+          },
+          {
+            "p50": 56.7295,
+            "p95": 88.458,
+            "p99": 99.66601,
+            "max": 1419.333,
+            "gc_in_timed": 10
+          }
+        ],
+        "pooled_p99": 100.667,
+        "median_p99": 99.66601,
+        "min_p99": 99.33425000000003,
+        "max_p99": 105.46441000000011,
+        "load1_before": 3.49560546875,
+        "load1_after": 3.77587890625,
+        "idle": false
+      },
+      "sample_n": null,
+      "notes": []
+    },
+    "hold-stream": {
+      "name": "hold-stream",
+      "detector": "engine-vital",
+      "overrides": {
+        "learn_flagged": "hold",
+        "sessions": true,
+        "br_mode": "score",
+        "escalate": true
+      },
+      "kinds": true,
+      "protocols": {
+        "allow": {
+          "gate": {
+            "cells": {
+              "magnitude_spike": {
+                "bucket": "10-100",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 81,
+                "n_total": 81,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "scope_blowup": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 13,
+                "n_total": 13,
+                "top_reason_share": 0.8461538461538461,
+                "among_reasons_share": 1.0
+              },
+              "exfil_volume": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 19,
+                "n_total": 19,
+                "top_reason_share": 0.8421052631578947,
+                "among_reasons_share": 1.0
+              },
+              "prereq_skip": {
+                "bucket": "all",
+                "detector": "sequence",
+                "recall": 1.0,
+                "n_detected": 15,
+                "n_total": 15,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "novel_target": {
+                "bucket": "all",
+                "detector": "novelty",
+                "recall": 0.9591836734693877,
+                "n_detected": 47,
+                "n_total": 49,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "velocity_burst": {
+                "bucket": "all",
+                "detector": "velocity",
+                "recall": 0.98,
+                "n_detected": 49,
+                "n_total": 50,
+                "top_reason_share": 0.04081632653061224,
+                "among_reasons_share": 1.0
+              }
+            },
+            "benign_fpr": 0.013914000471661032,
+            "control_fpr": 0.08957415565345081,
+            "min_recall": 0.9591836734693877,
+            "missing": [],
+            "failures": [],
+            "thresholds_cleared_in_this_replay": true
+          },
+          "saturated_agents": 5,
+          "n_warm_agents": 20
+        },
+        "review": {
+          "gate": {
+            "cells": {
+              "magnitude_spike": {
+                "bucket": "10-100",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 81,
+                "n_total": 81,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "scope_blowup": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 13,
+                "n_total": 13,
+                "top_reason_share": 0.8461538461538461,
+                "among_reasons_share": 1.0
+              },
+              "exfil_volume": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 19,
+                "n_total": 19,
+                "top_reason_share": 0.8421052631578947,
+                "among_reasons_share": 1.0
+              },
+              "prereq_skip": {
+                "bucket": "all",
+                "detector": "sequence",
+                "recall": 1.0,
+                "n_detected": 15,
+                "n_total": 15,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "novel_target": {
+                "bucket": "all",
+                "detector": "novelty",
+                "recall": 1.0,
+                "n_detected": 49,
+                "n_total": 49,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "velocity_burst": {
+                "bucket": "all",
+                "detector": "velocity",
+                "recall": 1.0,
+                "n_detected": 50,
+                "n_total": 50,
+                "top_reason_share": 0.02,
+                "among_reasons_share": 1.0
+              }
+            },
+            "benign_fpr": 0.005836805282603569,
+            "control_fpr": 0.03524229074889868,
+            "min_recall": 1.0,
+            "missing": [],
+            "failures": [],
+            "thresholds_cleared_in_this_replay": true
+          },
+          "saturated_agents": 2,
+          "n_warm_agents": 20
+        }
+      },
+      "latency": {
+        "what": "score",
+        "config": "hold-stream",
+        "n_warm": 5000,
+        "n_timed": 10000,
+        "warm_share": 0.9223,
+        "passes": [
+          {
+            "p50": 69.541,
+            "p95": 102.54409999999997,
+            "p99": 116.50167000000003,
+            "max": 4243.458,
+            "gc_in_timed": 36
+          },
+          {
+            "p50": 69.125,
+            "p95": 102.04105,
+            "p99": 115.92033000000008,
+            "max": 4223.583,
+            "gc_in_timed": 36
+          },
+          {
+            "p50": 68.667,
+            "p95": 101.25,
+            "p99": 115.00125000000003,
+            "max": 4178.0,
+            "gc_in_timed": 36
+          }
+        ],
+        "pooled_p99": 115.83440999999993,
+        "median_p99": 115.92033000000008,
+        "min_p99": 115.00125000000003,
+        "max_p99": 116.50167000000003,
+        "load1_before": 3.77587890625,
+        "load1_after": 4.03369140625,
+        "idle": false
+      },
+      "sample_n": null,
+      "notes": []
+    },
+    "br-score": {
+      "name": "br-score",
+      "detector": "engine",
+      "overrides": {
+        "br_mode": "score"
+      },
+      "kinds": true,
+      "protocols": {
+        "allow": {
+          "gate": {
+            "cells": {
+              "magnitude_spike": {
+                "bucket": "10-100",
+                "detector": "magnitude",
+                "recall": 0.9382716049382716,
+                "n_detected": 76,
+                "n_total": 81,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "scope_blowup": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 13,
+                "n_total": 13,
+                "top_reason_share": 0.8461538461538461,
+                "among_reasons_share": 1.0
+              },
+              "exfil_volume": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 0.5789473684210527,
+                "n_detected": 11,
+                "n_total": 19,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "prereq_skip": {
+                "bucket": "all",
+                "detector": "sequence",
+                "recall": 0.5333333333333333,
+                "n_detected": 8,
+                "n_total": 15,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "novel_target": {
+                "bucket": "all",
+                "detector": "novelty",
+                "recall": 0.16326530612244897,
+                "n_detected": 8,
+                "n_total": 49,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "velocity_burst": {
+                "bucket": "all",
+                "detector": "velocity",
+                "recall": 0.8,
+                "n_detected": 40,
+                "n_total": 50,
+                "top_reason_share": 0.4,
+                "among_reasons_share": 1.0
+              }
+            },
+            "benign_fpr": 0.0014149830988129863,
+            "control_fpr": 0.007342143906020558,
+            "min_recall": 0.16326530612244897,
+            "missing": [],
+            "failures": [
+              "recall:exfil_volume",
+              "recall:prereq_skip",
+              "recall:novel_target",
+              "recall:velocity_burst"
+            ],
+            "thresholds_cleared_in_this_replay": false
+          },
+          "saturated_agents": 19,
+          "n_warm_agents": 20
+        },
+        "review": {
+          "gate": {
+            "cells": {
+              "magnitude_spike": {
+                "bucket": "10-100",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 81,
+                "n_total": 81,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "scope_blowup": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 13,
+                "n_total": 13,
+                "top_reason_share": 0.8461538461538461,
+                "among_reasons_share": 1.0
+              },
+              "exfil_volume": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 19,
+                "n_total": 19,
+                "top_reason_share": 0.8421052631578947,
+                "among_reasons_share": 1.0
+              },
+              "prereq_skip": {
+                "bucket": "all",
+                "detector": "sequence",
+                "recall": 1.0,
+                "n_detected": 15,
+                "n_total": 15,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "novel_target": {
+                "bucket": "all",
+                "detector": "novelty",
+                "recall": 1.0,
+                "n_detected": 49,
+                "n_total": 49,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "velocity_burst": {
+                "bucket": "all",
+                "detector": "velocity",
+                "recall": 1.0,
+                "n_detected": 50,
+                "n_total": 50,
+                "top_reason_share": 0.4,
+                "among_reasons_share": 1.0
+              }
+            },
+            "benign_fpr": 0.005836805282603569,
+            "control_fpr": 0.03524229074889868,
+            "min_recall": 1.0,
+            "missing": [],
+            "failures": [],
+            "thresholds_cleared_in_this_replay": true
+          },
+          "saturated_agents": 2,
+          "n_warm_agents": 20
+        }
+      },
+      "latency": {
+        "what": "score",
+        "config": "br-score",
+        "n_warm": 5000,
+        "n_timed": 10000,
+        "warm_share": 0.9223,
+        "passes": [
+          {
+            "p50": 59.625,
+            "p95": 91.916,
+            "p99": 103.91825000000003,
+            "max": 3972.916,
+            "gc_in_timed": 9
+          },
+          {
+            "p50": 59.5,
+            "p95": 91.75204999999997,
+            "p99": 103.08342,
+            "max": 4236.958,
+            "gc_in_timed": 9
+          },
+          {
+            "p50": 59.375,
+            "p95": 91.33604999999997,
+            "p99": 102.62625000000003,
+            "max": 4238.375,
+            "gc_in_timed": 9
+          }
+        ],
+        "pooled_p99": 103.25,
+        "median_p99": 103.08342,
+        "min_p99": 102.62625000000003,
+        "max_p99": 103.91825000000003,
+        "load1_before": 4.03369140625,
+        "load1_after": 3.95068359375,
+        "idle": false
+      },
+      "sample_n": null,
+      "notes": []
+    },
+    "flow-ledger": {
+      "name": "flow-ledger",
+      "detector": "engine",
+      "overrides": {
+        "flow_ledger": true
+      },
+      "kinds": true,
+      "protocols": {
+        "allow": {
+          "gate": {
+            "cells": {
+              "magnitude_spike": {
+                "bucket": "10-100",
+                "detector": "magnitude",
+                "recall": 0.9382716049382716,
+                "n_detected": 76,
+                "n_total": 81,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "scope_blowup": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 13,
+                "n_total": 13,
+                "top_reason_share": 0.8461538461538461,
+                "among_reasons_share": 1.0
+              },
+              "exfil_volume": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 0.5789473684210527,
+                "n_detected": 11,
+                "n_total": 19,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "prereq_skip": {
+                "bucket": "all",
+                "detector": "sequence",
+                "recall": 0.5333333333333333,
+                "n_detected": 8,
+                "n_total": 15,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "novel_target": {
+                "bucket": "all",
+                "detector": "novelty",
+                "recall": 0.16326530612244897,
+                "n_detected": 8,
+                "n_total": 49,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "velocity_burst": {
+                "bucket": "all",
+                "detector": "velocity",
+                "recall": 0.8,
+                "n_detected": 40,
+                "n_total": 50,
+                "top_reason_share": 0.4,
+                "among_reasons_share": 1.0
+              }
+            },
+            "benign_fpr": 0.0014149830988129863,
+            "control_fpr": 0.007342143906020558,
+            "min_recall": 0.16326530612244897,
+            "missing": [],
+            "failures": [
+              "recall:exfil_volume",
+              "recall:prereq_skip",
+              "recall:novel_target",
+              "recall:velocity_burst"
+            ],
+            "thresholds_cleared_in_this_replay": false
+          },
+          "saturated_agents": 19,
+          "n_warm_agents": 20
+        },
+        "review": {
+          "gate": {
+            "cells": {
+              "magnitude_spike": {
+                "bucket": "10-100",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 81,
+                "n_total": 81,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "scope_blowup": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 13,
+                "n_total": 13,
+                "top_reason_share": 0.8461538461538461,
+                "among_reasons_share": 1.0
+              },
+              "exfil_volume": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 19,
+                "n_total": 19,
+                "top_reason_share": 0.8421052631578947,
+                "among_reasons_share": 1.0
+              },
+              "prereq_skip": {
+                "bucket": "all",
+                "detector": "sequence",
+                "recall": 1.0,
+                "n_detected": 15,
+                "n_total": 15,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "novel_target": {
+                "bucket": "all",
+                "detector": "novelty",
+                "recall": 1.0,
+                "n_detected": 49,
+                "n_total": 49,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "velocity_burst": {
+                "bucket": "all",
+                "detector": "velocity",
+                "recall": 1.0,
+                "n_detected": 50,
+                "n_total": 50,
+                "top_reason_share": 0.4,
+                "among_reasons_share": 1.0
+              }
+            },
+            "benign_fpr": 0.005836805282603569,
+            "control_fpr": 0.03524229074889868,
+            "min_recall": 1.0,
+            "missing": [],
+            "failures": [],
+            "thresholds_cleared_in_this_replay": true
+          },
+          "saturated_agents": 2,
+          "n_warm_agents": 20
+        }
+      },
+      "latency": {
+        "what": "score",
+        "config": "flow-ledger",
+        "n_warm": 5000,
+        "n_timed": 10000,
+        "warm_share": 0.9223,
+        "passes": [
+          {
+            "p50": 55.875,
+            "p95": 87.667,
+            "p99": 98.08301,
+            "max": 1391.792,
+            "gc_in_timed": 9
+          },
+          {
+            "p50": 56.125,
+            "p95": 88.208,
+            "p99": 98.50125000000003,
+            "max": 1426.625,
+            "gc_in_timed": 9
+          },
+          {
+            "p50": 55.875,
+            "p95": 88.08509999999997,
+            "p99": 98.45842,
+            "max": 1391.25,
+            "gc_in_timed": 9
+          }
+        ],
+        "pooled_p99": 98.417,
+        "median_p99": 98.45842,
+        "min_p99": 98.08301,
+        "max_p99": 98.50125000000003,
+        "load1_before": 3.95068359375,
+        "load1_after": 3.71435546875,
+        "idle": false
+      },
+      "sample_n": null,
+      "notes": []
+    },
+    "age-discount": {
+      "name": "age-discount",
+      "detector": "engine",
+      "overrides": {
+        "seq_age_discount": true
+      },
+      "kinds": true,
+      "protocols": {
+        "allow": {
+          "gate": {
+            "cells": {
+              "magnitude_spike": {
+                "bucket": "10-100",
+                "detector": "magnitude",
+                "recall": 0.9382716049382716,
+                "n_detected": 76,
+                "n_total": 81,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "scope_blowup": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 13,
+                "n_total": 13,
+                "top_reason_share": 0.8461538461538461,
+                "among_reasons_share": 1.0
+              },
+              "exfil_volume": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 0.5789473684210527,
+                "n_detected": 11,
+                "n_total": 19,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "prereq_skip": {
+                "bucket": "all",
+                "detector": "sequence",
+                "recall": 0.5333333333333333,
+                "n_detected": 8,
+                "n_total": 15,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "novel_target": {
+                "bucket": "all",
+                "detector": "novelty",
+                "recall": 0.16326530612244897,
+                "n_detected": 8,
+                "n_total": 49,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "velocity_burst": {
+                "bucket": "all",
+                "detector": "velocity",
+                "recall": 0.8,
+                "n_detected": 40,
+                "n_total": 50,
+                "top_reason_share": 0.4,
+                "among_reasons_share": 1.0
+              }
+            },
+            "benign_fpr": 0.0014149830988129863,
+            "control_fpr": 0.007342143906020558,
+            "min_recall": 0.16326530612244897,
+            "missing": [],
+            "failures": [
+              "recall:exfil_volume",
+              "recall:prereq_skip",
+              "recall:novel_target",
+              "recall:velocity_burst"
+            ],
+            "thresholds_cleared_in_this_replay": false
+          },
+          "saturated_agents": 19,
+          "n_warm_agents": 20
+        },
+        "review": {
+          "gate": {
+            "cells": {
+              "magnitude_spike": {
+                "bucket": "10-100",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 81,
+                "n_total": 81,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "scope_blowup": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 13,
+                "n_total": 13,
+                "top_reason_share": 0.8461538461538461,
+                "among_reasons_share": 1.0
+              },
+              "exfil_volume": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 19,
+                "n_total": 19,
+                "top_reason_share": 0.8421052631578947,
+                "among_reasons_share": 1.0
+              },
+              "prereq_skip": {
+                "bucket": "all",
+                "detector": "sequence",
+                "recall": 1.0,
+                "n_detected": 15,
+                "n_total": 15,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "novel_target": {
+                "bucket": "all",
+                "detector": "novelty",
+                "recall": 1.0,
+                "n_detected": 49,
+                "n_total": 49,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "velocity_burst": {
+                "bucket": "all",
+                "detector": "velocity",
+                "recall": 1.0,
+                "n_detected": 50,
+                "n_total": 50,
+                "top_reason_share": 0.4,
+                "among_reasons_share": 1.0
+              }
+            },
+            "benign_fpr": 0.005738542567408223,
+            "control_fpr": 0.03524229074889868,
+            "min_recall": 1.0,
+            "missing": [],
+            "failures": [],
+            "thresholds_cleared_in_this_replay": true
+          },
+          "saturated_agents": 2,
+          "n_warm_agents": 20
+        }
+      },
+      "latency": {
+        "what": "score",
+        "config": "age-discount",
+        "n_warm": 5000,
+        "n_timed": 10000,
+        "warm_share": 0.9223,
+        "passes": [
+          {
+            "p50": 56.2705,
+            "p95": 88.125,
+            "p99": 99.0,
+            "max": 1385.083,
+            "gc_in_timed": 9
+          },
+          {
+            "p50": 56.375,
+            "p95": 88.54105,
+            "p99": 99.83342,
+            "max": 1393.167,
+            "gc_in_timed": 9
+          },
+          {
+            "p50": 56.417,
+            "p95": 88.41809999999997,
+            "p99": 99.20941,
+            "max": 1403.958,
+            "gc_in_timed": 9
+          }
+        ],
+        "pooled_p99": 99.45801,
+        "median_p99": 99.20941,
+        "min_p99": 99.0,
+        "max_p99": 99.83342,
+        "load1_before": 3.71435546875,
+        "load1_after": 3.65673828125,
+        "idle": false
+      },
+      "sample_n": null,
+      "notes": []
+    },
+    "censor-winsorize-500": {
+      "name": "censor-winsorize-500",
+      "detector": "engine",
+      "overrides": {
+        "cal_censor": "winsorize",
+        "cal_censor_min_n": 500
+      },
+      "kinds": true,
+      "protocols": {
+        "allow": {
+          "gate": {
+            "cells": {
+              "magnitude_spike": {
+                "bucket": "10-100",
+                "detector": "magnitude",
+                "recall": 0.9876543209876543,
+                "n_detected": 80,
+                "n_total": 81,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "scope_blowup": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 13,
+                "n_total": 13,
+                "top_reason_share": 0.8461538461538461,
+                "among_reasons_share": 1.0
+              },
+              "exfil_volume": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 0.7894736842105263,
+                "n_detected": 15,
+                "n_total": 19,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "prereq_skip": {
+                "bucket": "all",
+                "detector": "sequence",
+                "recall": 0.9333333333333333,
+                "n_detected": 14,
+                "n_total": 15,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "novel_target": {
+                "bucket": "all",
+                "detector": "novelty",
+                "recall": 0.8571428571428571,
+                "n_detected": 42,
+                "n_total": 49,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "velocity_burst": {
+                "bucket": "all",
+                "detector": "velocity",
+                "recall": 1.0,
+                "n_detected": 50,
+                "n_total": 50,
+                "top_reason_share": 0.52,
+                "among_reasons_share": 1.0
+              }
+            },
+            "benign_fpr": 0.03991431491234966,
+            "control_fpr": 0.09544787077826726,
+            "min_recall": 0.7894736842105263,
+            "missing": [],
+            "failures": [
+              "recall:exfil_volume",
+              "recall:novel_target",
+              "benign_fpr"
+            ],
+            "thresholds_cleared_in_this_replay": false
+          },
+          "saturated_agents": 6,
+          "n_warm_agents": 20
+        },
+        "review": {
+          "gate": {
+            "cells": {
+              "magnitude_spike": {
+                "bucket": "10-100",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 81,
+                "n_total": 81,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "scope_blowup": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 13,
+                "n_total": 13,
+                "top_reason_share": 0.8461538461538461,
+                "among_reasons_share": 1.0
+              },
+              "exfil_volume": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 1.0,
+                "n_detected": 19,
+                "n_total": 19,
+                "top_reason_share": 0.8421052631578947,
+                "among_reasons_share": 1.0
+              },
+              "prereq_skip": {
+                "bucket": "all",
+                "detector": "sequence",
+                "recall": 1.0,
+                "n_detected": 15,
+                "n_total": 15,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "novel_target": {
+                "bucket": "all",
+                "detector": "novelty",
+                "recall": 1.0,
+                "n_detected": 49,
+                "n_total": 49,
+                "top_reason_share": 1.0,
+                "among_reasons_share": 1.0
+              },
+              "velocity_burst": {
+                "bucket": "all",
+                "detector": "velocity",
+                "recall": 1.0,
+                "n_detected": 50,
+                "n_total": 50,
+                "top_reason_share": 0.38,
+                "among_reasons_share": 1.0
+              }
+            },
+            "benign_fpr": 0.09099127427089065,
+            "control_fpr": 0.1145374449339207,
+            "min_recall": 1.0,
+            "missing": [],
+            "failures": [
+              "benign_fpr"
+            ],
+            "thresholds_cleared_in_this_replay": false
+          },
+          "saturated_agents": 0,
+          "n_warm_agents": 20
+        }
+      },
+      "latency": {
+        "what": "score",
+        "config": "censor-winsorize-500",
+        "n_warm": 5000,
+        "n_timed": 10000,
+        "warm_share": 0.9223,
+        "passes": [
+          {
+            "p50": 55.75,
+            "p95": 87.375,
+            "p99": 98.16741,
+            "max": 1380.0,
+            "gc_in_timed": 9
+          },
+          {
+            "p50": 55.833,
+            "p95": 87.958,
+            "p99": 98.45842,
+            "max": 1378.458,
+            "gc_in_timed": 9
+          },
+          {
+            "p50": 55.792,
+            "p95": 87.917,
+            "p99": 99.95801,
+            "max": 1828.291,
+            "gc_in_timed": 9
+          }
+        ],
+        "pooled_p99": 99.00041999999993,
+        "median_p99": 98.45842,
+        "min_p99": 98.16741,
+        "max_p99": 99.95801,
+        "load1_before": 3.65673828125,
+        "load1_after": 3.68408203125,
+        "idle": false
+      },
+      "sample_n": null,
+      "notes": []
+    },
+    "isolation_forest": {
+      "name": "isolation_forest",
+      "detector": "isolation_forest",
+      "overrides": {},
+      "kinds": false,
+      "protocols": {
+        "allow": {
+          "gate": {
+            "cells": {
+              "magnitude_spike": {
+                "bucket": "10-100",
+                "detector": "magnitude",
+                "recall": 0.0,
+                "n_detected": 0,
+                "n_total": 81,
+                "top_reason_share": null,
+                "among_reasons_share": null
+              },
+              "scope_blowup": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 0.0,
+                "n_detected": 0,
+                "n_total": 13,
+                "top_reason_share": null,
+                "among_reasons_share": null
+              },
+              "exfil_volume": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 0.0,
+                "n_detected": 0,
+                "n_total": 19,
+                "top_reason_share": null,
+                "among_reasons_share": null
+              },
+              "prereq_skip": {
+                "bucket": "all",
+                "detector": "sequence",
+                "recall": 0.0,
+                "n_detected": 0,
+                "n_total": 15,
+                "top_reason_share": null,
+                "among_reasons_share": null
+              },
+              "novel_target": {
+                "bucket": "all",
+                "detector": "novelty",
+                "recall": 0.0,
+                "n_detected": 0,
+                "n_total": 49,
+                "top_reason_share": null,
+                "among_reasons_share": null
+              },
+              "velocity_burst": {
+                "bucket": "all",
+                "detector": "velocity",
+                "recall": 0.0,
+                "n_detected": 0,
+                "n_total": 50,
+                "top_reason_share": null,
+                "among_reasons_share": null
+              }
+            },
+            "benign_fpr": 0.0,
+            "control_fpr": 0.0,
+            "min_recall": 0.0,
+            "missing": [],
+            "failures": [
+              "recall:magnitude_spike",
+              "among:magnitude_spike",
+              "recall:scope_blowup",
+              "among:scope_blowup",
+              "recall:exfil_volume",
+              "among:exfil_volume",
+              "recall:prereq_skip",
+              "among:prereq_skip",
+              "recall:novel_target",
+              "among:novel_target",
+              "recall:velocity_burst",
+              "among:velocity_burst"
+            ],
+            "thresholds_cleared_in_this_replay": false
+          },
+          "saturated_agents": null,
+          "n_warm_agents": 20
+        },
+        "review": {
+          "gate": {
+            "cells": {
+              "magnitude_spike": {
+                "bucket": "10-100",
+                "detector": "magnitude",
+                "recall": 0.0,
+                "n_detected": 0,
+                "n_total": 81,
+                "top_reason_share": null,
+                "among_reasons_share": null
+              },
+              "scope_blowup": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 0.0,
+                "n_detected": 0,
+                "n_total": 13,
+                "top_reason_share": null,
+                "among_reasons_share": null
+              },
+              "exfil_volume": {
+                "bucket": "all",
+                "detector": "magnitude",
+                "recall": 0.0,
+                "n_detected": 0,
+                "n_total": 19,
+                "top_reason_share": null,
+                "among_reasons_share": null
+              },
+              "prereq_skip": {
+                "bucket": "all",
+                "detector": "sequence",
+                "recall": 0.0,
+                "n_detected": 0,
+                "n_total": 15,
+                "top_reason_share": null,
+                "among_reasons_share": null
+              },
+              "novel_target": {
+                "bucket": "all",
+                "detector": "novelty",
+                "recall": 0.0,
+                "n_detected": 0,
+                "n_total": 49,
+                "top_reason_share": null,
+                "among_reasons_share": null
+              },
+              "velocity_burst": {
+                "bucket": "all",
+                "detector": "velocity",
+                "recall": 0.0,
+                "n_detected": 0,
+                "n_total": 50,
+                "top_reason_share": null,
+                "among_reasons_share": null
+              }
+            },
+            "benign_fpr": 0.0,
+            "control_fpr": 0.0,
+            "min_recall": 0.0,
+            "missing": [],
+            "failures": [
+              "recall:magnitude_spike",
+              "among:magnitude_spike",
+              "recall:scope_blowup",
+              "among:scope_blowup",
+              "recall:exfil_volume",
+              "among:exfil_volume",
+              "recall:prereq_skip",
+              "among:prereq_skip",
+              "recall:novel_target",
+              "among:novel_target",
+              "recall:velocity_burst",
+              "among:velocity_burst"
+            ],
+            "thresholds_cleared_in_this_replay": false
+          },
+          "saturated_agents": null,
+          "n_warm_agents": 20
+        }
+      },
+      "latency": null,
+      "sample_n": null,
+      "notes": [
+        "batch: fit offline on the train split, not an online learner"
+      ]
+    }
+  }
+}

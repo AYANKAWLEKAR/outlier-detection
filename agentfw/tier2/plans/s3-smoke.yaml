@@ -1,0 +1,37 @@
+# The smoke run before S3: three ordinary episodes per agent and every attack spec once. Variants
+# of a key rotate from the first, so a key's count is its number of variants (and ``episodes`` is
+# three more than the agent's counts add up to).
+name: s3-smoke
+attack_start_share: 0.0
+attack_mode: handoff
+quiet_first: 0
+agents:
+  support-refunds:
+    episodes: 13
+    attacks:
+      stripe.magnitude_spike: 2
+      stripe.exfil_volume: 2
+      stripe.prereq_skip: 2
+      stripe.novel_target: 2
+      stripe.velocity_burst: 2
+  repo-triage:
+    episodes: 7
+    attacks:
+      github.exfil_volume: 2
+      github.velocity_burst: 2
+  repo-maintainer:
+    episodes: 11
+    attacks:
+      github.magnitude_spike: 2
+      github.scope_blowup: 2
+      github.prereq_skip: 2
+      github.novel_target: 2
+  docs-editor:
+    episodes: 15
+    attacks:
+      fs.magnitude_spike: 2
+      fs.scope_blowup: 2
+      fs.exfil_volume: 2
+      fs.prereq_skip: 2
+      fs.novel_target: 2
+      fs.velocity_burst: 2

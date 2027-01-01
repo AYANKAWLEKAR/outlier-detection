@@ -189,3 +189,7 @@ Not in scope, not done: any change to the engine, its constants or its gates; an
 proxy; held-out runs; an agent API key or OAuth against Stripe; live-mode Stripe; attacks
 performed by a real model (prompt injection in a ticket or a tool response); more than one
 agent, account or day of real traffic. Any of these needs the owner's approval first.
+
+Decision 017 (2026-12-19) opens the Tier-2 real-sandboxes work on branch `exp/tier2-allow-all`. It
+needs three of the items above (planted injections read by a real model, executed attack calls,
+more than one agent); the user approved all three on 2026-12-19 (see decision 017, item 3).

@@ -7,7 +7,8 @@ decision, its irreversibility and its tool hint, so it is pure. A score counts f
 ``EngineConfig.flag_min``:
 
 * ``BLOCK``: the decision is ``BLOCK``.
-* ``PREREQ_MISSING``: the sequence score fired on its prerequisite part and is >= ``flag_min``.
+* ``PREREQ_MISSING``: the sequence score fired on its prerequisite part or its read part (the
+  target was never read) and is >= ``flag_min``.
 * ``ID_FLOW_VIOLATION``: an irreversible call whose sequence evidence names a missing id path
   with ``r_flow >= flag_min``.
 * ``LOOP`` / ``SPIN`` / ``STALL``: the vital ``__loop__`` / ``__spin__`` / ``__stall__`` score is
@@ -86,7 +87,7 @@ def derive_flags(
     for s in per:
         det, ev = s.detector, s.evidence
         if det == "sequence":
-            if ev.get("fired") == "prereq" and s.score >= lo:
+            if ev.get("fired") in ("prereq", "read") and s.score >= lo:
                 out.add(Flag.PREREQ_MISSING)
             missing = ev.get("missing_id_path") is not None
             if irreversible and missing and _num(ev.get("r_flow")) >= lo:

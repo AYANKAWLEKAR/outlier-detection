@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -208,6 +209,14 @@ class ActionEnvelope:
     # the loop near-duplicate check and ``SessionTracker.observe`` read it. ``None`` (an
     # envelope built without ``normalize``): both compute it from ``flat_args``, same value.
     arg_tokens: frozenset[int] | None = None
+    # Read index (``core.read_index``), never written to traces. ``arg_hashes``: the value hashes
+    # of the raw ``args`` per path, computed once by ``normalize`` (``None``: built without it,
+    # ``SessionTracker.observe`` computes them). ``named_by``: per path, for each value in order,
+    # the tools whose earlier successful calls in the session named it. ``index_truncated``: the
+    # session's index has lost, refused or never had some values.
+    arg_hashes: Mapping[str, tuple[int, ...]] | None = None
+    named_by: Mapping[str, tuple[frozenset[str], ...]] = field(default_factory=dict)
+    index_truncated: bool = False
 
 
 class Label(BaseModel):
@@ -260,6 +269,11 @@ class Reason:
     #: The call's maturity and regime (F8, T-44): set by the engine on every reason it emits.
     maturity: Maturity | None = None
     regime: Regime | None = None
+    #: The argument path the read index did not find, set only when that part of the sequence
+    #: score fired. Left out of ``repr`` always and of the verdict sink's output while ``None``,
+    #: so both keep their bytes with ``seq_read_index`` off. (``dataclasses.field``: the
+    #: attribute ``field`` above hides the function here.)
+    unread_path: str | None = dataclasses.field(default=None, repr=False)
 
 
 @dataclass(slots=True, frozen=True)

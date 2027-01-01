@@ -65,6 +65,8 @@ def _what(r: Reason) -> str:
         count = "" if observed is None else f": {observed} calls in the short window"
         return f"{field} total burst{count}" if field else f"call burst{count}"
     if r.detector == "sequence":
+        if r.unread_path is not None:  # first: ``prereq_missing`` can be set beside it
+            return f"{r.unread_path} not read earlier in this session"
         if r.prereq_missing is not None:
             return f"no prior {r.prereq_missing}"
         return "unusual tool sequence"

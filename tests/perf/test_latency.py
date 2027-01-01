@@ -17,6 +17,7 @@ from agentfw.bench.dataset import load_dir, load_schema_hints
 from agentfw.bench.registry import make_detector
 from agentfw.bench.trajectory import bench_config
 from agentfw.core.config import EngineConfig
+from agentfw.core.detectors.sequence import ReadRecord
 from agentfw.core.engine import Engine
 from agentfw.core.envelope import (
     ActionEnvelope,
@@ -29,6 +30,7 @@ from agentfw.core.envelope import (
 from agentfw.core.hints import ToolAnnotations, ToolHint
 from agentfw.core.ids import ulid_from
 from agentfw.core.normalize import SessionTracker, normalize
+from agentfw.core.read_index import MAX_VALUES
 from agentfw.core.trajectory.flags import Flag
 from agentfw.core.trajectory.session import SessionRecord, SessionVerdict
 from agentfw.synth.generate import generate
@@ -90,13 +92,19 @@ def _stream(
     return out
 
 
-def _p99(eng: Engine, seen: Callable[[DetectorResult], None] | None = None) -> tuple[float, float]:
+def _p99(
+    eng: Engine,
+    seen: Callable[[DetectorResult], None] | None = None,
+    stream: Callable[[int, int, np.random.Generator, SessionTracker], list[ActionEnvelope]] = (
+        _stream
+    ),
+) -> tuple[float, float]:
     """(p50, p99) of ``eng.score`` over the scored stream, after the warm-up stream. ``seen`` is
     shown every timed result, outside the timed region."""
     rng = np.random.default_rng(0)
     tracker = SessionTracker()
-    warm = _stream(N_WARM, 0, rng, tracker)
-    scored = _stream(N_SCORED, N_WARM, rng, tracker)
+    warm = stream(N_WARM, 0, rng, tracker)
+    scored = stream(N_SCORED, N_WARM, rng, tracker)
     assert max(len(e.flat_args) + len(e.derived) for e in scored) <= 20
 
     for e in warm:
@@ -158,6 +166,104 @@ def test_score_p99_under_budget_with_hold_and_the_lifted_switches() -> None:
     )
     assert n["flagged"] > 0 and n["escalated"] > 0 and n["dense"] > 0
     assert held > 0 and sessions > 0
+    assert p99 < P99_BUDGET_US, f"p99={p99:.1f} us (p50={p50:.1f} us)"
+
+
+# -- the read index (read-index design, check R3) -------------------------------------------------
+
+#: Hold with the 0.95 warm-up ceiling and the read rule: the ``hold-ceiling-95-read`` matrix row.
+READ_INDEX = EngineConfig().replace(
+    learn_flagged="hold", cal_warm_ceiling=0.95, seq_read_index=True
+)
+READ_TOOL, WRITE_TOOL = "repo.get_file", "repo.update_file"
+READ_HINTS = {READ_TOOL: ToolHint(kind="read"), WRITE_TOOL: ToolHint(kind="write")}
+PATH_CHARS = 60
+UNREAD_EVERY = 100  # one write in this many names a path the session never read
+#: What a write takes over from the read before it: it acts on the record that was read.
+SAME_RECORD = ("customer_id", "charge_id", "email", "region", "lang")
+LONG_EVERY = 3  # one read-write pair in this many goes to the agent's one long session
+
+
+def _path(kind: str, i: int) -> str:
+    return f"services/{kind}/{i:06d}/".ljust(PATH_CHARS - 3, "m") + ".py"
+
+
+def _read_write_stream(
+    n: int, start: int, rng: np.random.Generator, tracker: SessionTracker
+) -> list[ActionEnvelope]:
+    """Each agent reads a path, then writes it. One pair in ``LONG_EVERY`` goes to the agent's long
+    session, the others fill sessions of 20 calls."""
+    out: list[ActionEnvelope] = []
+    read: dict[str, dict[str, Any]] = {}
+    for i in range(start, start + n):
+        agent = AGENTS[i % len(AGENTS)]
+        pair, write = divmod(i // len(AGENTS), 2)
+        long = pair % LONG_EVERY == 0
+        unread = bool(write) and pair % UNREAD_EVERY == UNREAD_EVERY - 1
+        args = _args(rng, i)
+        del args["source"]  # the path adds one field: still 20
+        args["path"] = _path("new" if unread else "src", pair)
+        if write:
+            args.update({k: read[agent][k] for k in SAME_RECORD})
+        else:
+            read[agent] = args
+        raw = RawCall(
+            envelope_id=ulid_from(T0 + i * 7_000, i),
+            session_id=f"{agent}-long" if long else f"{agent}-s{pair // 15}",
+            agent_id=agent,
+            principal_id="p1",
+            seq_no=i // len(AGENTS),
+            ts_unix_ms=T0 + i * 7_000,
+            tool_id=WRITE_TOOL if write else READ_TOOL,
+            args=args,
+            response_meta=ResponseMeta(item_count=None if write else 1),
+        )
+        e = normalize(raw, tracker)
+        tracker.observe(e)
+        out.append(e)
+    if start:  # the timed part: the long sessions were full before it began
+        assert all(e.index_truncated for e in out if e.session_id.endswith("-long"))
+        for agent in AGENTS:
+            index = tracker.index(f"{agent}-long")
+            assert index is not None and len(index) == MAX_VALUES
+    return out
+
+
+@pytest.mark.skipif(os.environ.get("AFW_SKIP_PERF") == "1", reason="AFW_SKIP_PERF=1 set")
+def test_score_p99_under_budget_with_the_read_index() -> None:
+    """The same bound with the read rule really running: declared kinds, reads before writes, a
+    60-character path, learned records past ``prereq_min_n`` and, among the timed calls, one
+    session per agent at the index's value cap."""
+    timed: list[ActionEnvelope] = []
+
+    def stream(
+        n: int, start: int, rng: np.random.Generator, tracker: SessionTracker
+    ) -> list[ActionEnvelope]:
+        timed[:] = _read_write_stream(n, start, rng, tracker)
+        return list(timed)
+
+    eng = Engine(READ_INDEX, hints=READ_HINTS)
+    fired = 0
+
+    def seen(res: DetectorResult) -> None:
+        nonlocal fired
+        fired += any(
+            d.detector == "sequence"
+            and d.evidence.get("fired") == "read"
+            and d.evidence["unread_path"] == "path"
+            for d in res.per_detector
+        )
+
+    p50, p99 = _p99(eng, seen, stream)
+    truncated = sum(e.index_truncated for e in timed)
+    learned = max((r.total for _, r in eng.store.items() if isinstance(r, ReadRecord)), default=0)
+    print(
+        f"read index Engine.score latency: p50={p50:.1f} us p99={p99:.1f} us (n={N_SCORED}); "
+        f"timed calls: read fired on the path {fired}, in a truncated session {truncated}; "
+        f"most calls learned by one read record {learned}"
+    )
+    assert fired > 0 and truncated > 0
+    assert learned >= READ_INDEX.prereq_min_n
     assert p99 < P99_BUDGET_US, f"p99={p99:.1f} us (p50={p50:.1f} us)"
 
 

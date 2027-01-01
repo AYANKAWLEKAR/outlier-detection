@@ -1,0 +1,120 @@
+{
+  "case": "fake60",
+  "dataset_id": "62c9d41abaa0410513c8952d5e339c5c18c18dd26afa2cb4b4fddeb12a2262b5",
+  "n_full_windows": 138,
+  "n_types_changed": 0,
+  "runs": {
+    "all/default/allow/full": {
+      "n_scored": 350,
+      "n_updates": 350,
+      "seq_sha256": "7f7d1ea1805cfad6834725026aee7fdb9076c21a6d0779b0956015884af5c4e3",
+      "state_bytes": 106452,
+      "store_sha256": "2325bf9c6f0318c824227ca5b5af5410b2f9d492fbb74bf55144dc58d79bcee2"
+    },
+    "all/default/allow/pre_response": {
+      "n_scored": 350,
+      "n_updates": 350,
+      "seq_sha256": "7f7d1ea1805cfad6834725026aee7fdb9076c21a6d0779b0956015884af5c4e3",
+      "state_bytes": 106452,
+      "store_sha256": "2325bf9c6f0318c824227ca5b5af5410b2f9d492fbb74bf55144dc58d79bcee2"
+    },
+    "all/default/review/full": {
+      "n_scored": 350,
+      "n_updates": 350,
+      "seq_sha256": "34cb5dce76b1c8cad11e325795dba845eb2ee0dbdf5af3c2bb925543448c84e0",
+      "state_bytes": 102880,
+      "store_sha256": "7b578d1724379c2b8594ed1b697e95ddce7999513461d889088224d4474fb77f"
+    },
+    "all/default/w10/allow/full": {
+      "n_scored": 350,
+      "n_updates": 350,
+      "seq_sha256": "7f7d1ea1805cfad6834725026aee7fdb9076c21a6d0779b0956015884af5c4e3",
+      "state_bytes": 88568,
+      "store_sha256": "aa6c8cdc76e201eea7ae6036cb65be3b50063af917c0ffa59da51496f82af72f"
+    },
+    "all/default/w10/allow/pre_response": {
+      "n_scored": 350,
+      "n_updates": 350,
+      "seq_sha256": "7f7d1ea1805cfad6834725026aee7fdb9076c21a6d0779b0956015884af5c4e3",
+      "state_bytes": 88568,
+      "store_sha256": "aa6c8cdc76e201eea7ae6036cb65be3b50063af917c0ffa59da51496f82af72f"
+    },
+    "all/default/w10/review/full": {
+      "n_scored": 350,
+      "n_updates": 350,
+      "seq_sha256": "34cb5dce76b1c8cad11e325795dba845eb2ee0dbdf5af3c2bb925543448c84e0",
+      "state_bytes": 87668,
+      "store_sha256": "764f59257a4d2a7706a3eda2e7a69ce072c934cd4d003e94d05670fd6773f6a7"
+    },
+    "all/hold-stream/allow/full": {
+      "hold_route_counts": {
+        "None": 290,
+        "learned_cold": 60
+      },
+      "hold_routes_sha256": "90c33d9964240385098e19b82eafbba2b3c0af0cad4d5e3eb4802fa9dd8ecac6",
+      "n_scored": 350,
+      "n_updates": 350,
+      "seq_sha256": "6f8a9a4d471a0c417876770293fcd6f69827c7e107c1f1c080a3b9aa2eca7f5c",
+      "state_bytes": 120709,
+      "store_sha256": "fd00a9b6bf858c2e02cb945277ccb2263210d438f5f126cb5a19d07f1b1b095b"
+    },
+    "all/hold-stream/allow/pre_response": {
+      "hold_route_counts": {
+        "None": 290,
+        "learned_cold": 60
+      },
+      "hold_routes_sha256": "90c33d9964240385098e19b82eafbba2b3c0af0cad4d5e3eb4802fa9dd8ecac6",
+      "n_scored": 350,
+      "n_updates": 350,
+      "seq_sha256": "6f8a9a4d471a0c417876770293fcd6f69827c7e107c1f1c080a3b9aa2eca7f5c",
+      "state_bytes": 120709,
+      "store_sha256": "fd00a9b6bf858c2e02cb945277ccb2263210d438f5f126cb5a19d07f1b1b095b"
+    },
+    "all/hold-stream/review/full": {
+      "hold_route_counts": {
+        "None": 350
+      },
+      "hold_routes_sha256": "ba2f5d70706b10785cc1842623f5bcae212ffecede0b1ec16824e001a5560181",
+      "n_scored": 350,
+      "n_updates": 350,
+      "seq_sha256": "16eb16b9c08d4ebd2a2233bde6bb53134150beb96b4d0d0c8b3b2e6600701835",
+      "state_bytes": 117073,
+      "store_sha256": "1aec07a86ca8dc12f4ce2e662cd2e21c5892d6719610ffa615bac649bc640a40"
+    },
+    "all/hold-stream/w10/allow/full": {
+      "hold_route_counts": {
+        "None": 290,
+        "learned_cold": 60
+      },
+      "hold_routes_sha256": "90c33d9964240385098e19b82eafbba2b3c0af0cad4d5e3eb4802fa9dd8ecac6",
+      "n_scored": 350,
+      "n_updates": 350,
+      "seq_sha256": "6f8a9a4d471a0c417876770293fcd6f69827c7e107c1f1c080a3b9aa2eca7f5c",
+      "state_bytes": 102825,
+      "store_sha256": "c5365af52d408fb69cdb6b52cc741fc911c98bcd78a7a733698695d86b4c3ceb"
+    },
+    "all/hold-stream/w10/allow/pre_response": {
+      "hold_route_counts": {
+        "None": 290,
+        "learned_cold": 60
+      },
+      "hold_routes_sha256": "90c33d9964240385098e19b82eafbba2b3c0af0cad4d5e3eb4802fa9dd8ecac6",
+      "n_scored": 350,
+      "n_updates": 350,
+      "seq_sha256": "6f8a9a4d471a0c417876770293fcd6f69827c7e107c1f1c080a3b9aa2eca7f5c",
+      "state_bytes": 102825,
+      "store_sha256": "c5365af52d408fb69cdb6b52cc741fc911c98bcd78a7a733698695d86b4c3ceb"
+    },
+    "all/hold-stream/w10/review/full": {
+      "hold_route_counts": {
+        "None": 350
+      },
+      "hold_routes_sha256": "ba2f5d70706b10785cc1842623f5bcae212ffecede0b1ec16824e001a5560181",
+      "n_scored": 350,
+      "n_updates": 350,
+      "seq_sha256": "16eb16b9c08d4ebd2a2233bde6bb53134150beb96b4d0d0c8b3b2e6600701835",
+      "state_bytes": 101861,
+      "store_sha256": "8d09f0fedf4efb1cafa01b7f135f0bee748eb56b801f45696007efb88d6d0d1c"
+    }
+  }
+}

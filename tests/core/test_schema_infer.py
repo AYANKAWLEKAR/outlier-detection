@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import hashlib
+from collections import Counter
 from pathlib import Path
 
 import orjson
 import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 
 from agentfw.core.config import EngineConfig
-from agentfw.core.envelope import FieldType
+from agentfw.core.envelope import FieldType, Scalar
 from agentfw.core.schema_infer import TypeChange, TypeInference, TypeRecord, TypeView
 from agentfw.core.state import DictStore, key_type
 from agentfw.synth.sampler import stable_hash
@@ -279,3 +283,129 @@ def test_genuine_bool_field_stays_bool(ti: TypeInference) -> None:
     assert ti.type_of("a", "t", "flag") is FieldType.BOOL
     rec = ti.record("a", "t", "flag")
     assert rec is not None and rec.changes == 0
+
+
+# -- derived window counters (Tier-2 plan, Task 3.2) ----------------------------------------------
+
+
+def _recount(rec: TypeRecord) -> tuple[int, int, int, int, Counter[str]]:
+    w = rec.window
+    return (
+        sum(o[0] for o in w),
+        sum(o[1] for o in w),
+        sum(o[2] for o in w),
+        sum(o[3] for o in w),
+        Counter(o[4] for o in w),
+    )
+
+
+def _counters(rec: TypeRecord) -> tuple[int, int, int, int, Counter[str]]:
+    return (rec.w_num, rec.w_bool, rec.w_id, rec.w_len, rec.w_stored)
+
+
+_SCALARS: st.SearchStrategy[Scalar] = st.one_of(
+    st.none(),
+    st.booleans(),
+    st.integers(-3, 3),
+    st.integers(),
+    st.floats(allow_nan=True, allow_infinity=True),
+    st.sampled_from(["true", "0", "1", " FALSE ", "4", "2.5", "n/a", "usd", "eur"]),
+    st.builds(lambda i: f"ch_3Nabc{i:08d}", st.integers(0, 30)),
+    st.builds(lambda i: f"user{i}@acme.example", st.integers(0, 5)),
+    st.builds(lambda n: "x" * n, st.integers(38, 45)),  # around freetext_min_len
+    st.text(max_size=6),
+)
+
+
+@settings(deadline=None, max_examples=200, suppress_health_check=[HealthCheck.too_slow])
+@given(
+    window=st.integers(1, 7),
+    min_obs=st.integers(1, 6),
+    stream=st.lists(st.tuples(st.sampled_from(["f", "g"]), _SCALARS), max_size=120),
+)
+def test_window_counters_equal_a_recount_after_every_push(
+    window: int, min_obs: int, stream: list[tuple[str, Scalar]]
+) -> None:
+    ti = TypeInference(
+        DictStore(), EngineConfig().replace(type_sticky_window=window, type_min_obs=min_obs)
+    )
+    for path, v in stream:
+        ti.observe("a", "t", path, (v,))
+        for p in ("f", "g"):
+            rec = ti.record("a", "t", p)
+            if rec is not None:
+                assert len(rec.window) <= window
+                assert _counters(rec) == _recount(rec)
+                assert all(c > 0 for c in rec.w_stored.values())
+
+
+def _pin_stream(store: DictStore) -> TypeInference:
+    ti = TypeInference(store, EngineConfig())
+    for i in range(250):
+        ti.observe("a", "t", "f", (float(i) if i < 120 else f"word{i % 7}",))
+        ti.observe("a", "t", "b", (i % 2 == 0, "x" * (45 + i % 3), f"ch_3Nabc{i:08d}"))
+    return ti
+
+
+#: sha256 (and length) of the records' ``to_dict()`` bytes for ``_pin_stream``, computed at the
+#: HEAD before Task 3.2 edited ``TypeRecord``: the derived counters are never serialized.
+_TO_DICT_SHA = "66a90ff37ded3cdc79f43a8796bd5845d903ba055552530a11ed5ce41e4cd64c"
+_TO_DICT_LEN = 14408
+
+
+def test_typerecord_to_dict_unchanged() -> None:
+    store = DictStore()
+    ti = _pin_stream(store)
+    rec = ti.record("a", "t", "f")
+    assert rec is not None and rec.changes == 1  # the stream crosses a real type change
+    blob = b"".join(
+        orjson.dumps(r.to_dict(), option=orjson.OPT_SORT_KEYS) + b"\n"
+        for _, r in sorted(store.items())
+    )
+    assert (hashlib.sha256(blob).hexdigest(), len(blob)) == (_TO_DICT_SHA, _TO_DICT_LEN)
+    assert not any(k.startswith("w_") for k in rec.to_dict())
+
+
+def test_snapshot_round_trip_rebuilds_counters(tmp_path: Path) -> None:
+    store = DictStore()
+    ti = _pin_stream(store)
+    p = tmp_path / "s.jsonl"
+    store.dump(p)
+    s2 = DictStore()
+    s2.load(p)
+    ti2 = TypeInference(s2, EngineConfig())
+    for path in ("f", "b"):
+        a, b = ti.record("a", "t", path), ti2.record("a", "t", path)
+        assert a is not None and b is not None
+        assert _counters(b) == _recount(b) == _counters(a)
+        c = TypeRecord.from_dict(a.to_dict())
+        assert _counters(c) == _counters(a)
+    # continued observation after load: same records, same counters, same bytes
+    for i in range(150):
+        for t in (ti, ti2):
+            t.observe("a", "t", "f", (float(i),))
+    a, b = ti.record("a", "t", "f"), ti2.record("a", "t", "f")
+    assert a is not None and b is not None
+    assert a == b and _counters(a) == _counters(b) == _recount(b)
+    # The window-rule changes run on the counters (values pinned at the pre-edit HEAD).
+    assert a.type is FieldType.NUMERIC and a.changes == 3
+    p2, p3 = tmp_path / "a.jsonl", tmp_path / "b.jsonl"
+    store.dump(p2)
+    s2.dump(p3)
+    assert p2.read_bytes() == p3.read_bytes()
+
+
+def test_zero_sticky_window_drops_the_append_as_before_task_3_2() -> None:
+    # ``deque(maxlen=0)`` keeps nothing: the pre-3.2 code's append was a silent no-op. The
+    # counters must not read ``w[0]`` of the empty window, and stay equal to a recount (zero).
+    ti = TypeInference(DictStore(), EngineConfig().replace(type_sticky_window=0, type_min_obs=3))
+    changes = [ti.observe("a", "t", "f", (float(i),)) for i in range(6)]
+    rec = ti.record("a", "t", "f")
+    assert rec is not None
+    assert len(rec.window) == 0
+    assert _counters(rec) == (0, 0, 0, 0, Counter())
+    # What the pre-3.2 code gives on this stream (checked against it): NUMERIC at type_min_obs;
+    # then the empty window classifies as BOOL (``n_bool == n == 0``) and the next numeric value
+    # contradicts BOOL, so the type alternates on every push.
+    assert [c is not None for c in changes] == [False, False, False, True, True, True]
+    assert ti.type_of("a", "t", "f") is FieldType.BOOL

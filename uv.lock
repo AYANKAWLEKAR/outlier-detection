@@ -45,6 +45,13 @@ sandbox = [
     { name = "slack-sdk" },
     { name = "stripe" },
 ]
+tier2 = [
+    { name = "anthropic" },
+    { name = "anyio" },
+    { name = "mcp" },
+    { name = "openai" },
+    { name = "stripe" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -79,6 +86,13 @@ sandbox = [
     { name = "scikit-learn" },
     { name = "simple-salesforce" },
     { name = "slack-sdk" },
+    { name = "stripe" },
+]
+tier2 = [
+    { name = "anthropic", specifier = ">=2.21.0" },
+    { name = "anyio" },
+    { name = "mcp" },
+    { name = "openai" },
     { name = "stripe" },
 ]
 

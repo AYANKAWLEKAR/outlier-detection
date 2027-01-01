@@ -1,0 +1,25 @@
+{
+  "dev_families": [
+    "branch_tidy_request",
+    "bulk_read_report",
+    "charge_followup",
+    "file_fix_pr",
+    "file_review",
+    "find_and_edit",
+    "issue_duplicate_close",
+    "issue_followup",
+    "issue_label",
+    "issue_reply",
+    "lookup_only",
+    "pr_review_merge",
+    "readme_update",
+    "refund_full",
+    "refund_partial",
+    "reorganise",
+    "tidy_delete"
+  ],
+  "files": {
+    "dev.yaml": "0ca0562d3f6ecf6893470013a983f218da8786a7f3b78a2129c05fb5120bd74d",
+    "heldout.yaml": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570"
+  }
+}

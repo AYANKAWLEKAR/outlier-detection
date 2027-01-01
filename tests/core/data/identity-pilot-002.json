@@ -1,0 +1,32 @@
+{
+  "case": "pilot-002",
+  "dataset_id": "90066940f530a97efe469769aaba77e50302906317882ca6d074b66b948b176c",
+  "n_full_windows": 8,
+  "n_types_changed": 0,
+  "runs": {
+    "all/hold-stream/allow/pre_response": {
+      "hold_route_counts": {
+        "None": 570,
+        "held": 1,
+        "learned_cold": 11
+      },
+      "hold_routes_sha256": "cc320826e43ae0c3a934d71076e71ff0cf22e93f3f3eb25bfc7fec9dae7bd5db",
+      "n_scored": 582,
+      "n_updates": 582,
+      "seq_sha256": "7f6a1cc8f0144aaacdb7f54db15e4be968140b7397ae2d3b0fc65feacb09ad17",
+      "state_bytes": 108639,
+      "store_sha256": "89ecde9166c2881aa4bebd52796a7784b9a53235cba437bcf5a87fcf6b4901a6"
+    },
+    "all/hold-stream/review/pre_response": {
+      "hold_route_counts": {
+        "None": 582
+      },
+      "hold_routes_sha256": "2286cea4dd9e3e1ed22d33194fc6b9a7f68d41d4f4289d826a664b6b5f203737",
+      "n_scored": 582,
+      "n_updates": 582,
+      "seq_sha256": "0919e28af0bbac71635c11c16c80187112eb1622f8b86c45ea8c264f3b7405c4",
+      "state_bytes": 108587,
+      "store_sha256": "8fa84b598a9bbea59db24468c5b1c78f7472e2242abf6bacb3ea52414e42e25e"
+    }
+  }
+}

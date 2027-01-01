@@ -75,6 +75,8 @@ def _value_key(e: ActionEnvelope, top: DetectorScore) -> str:
             x = e.prior_tools[-1] if e.prior_tools else ""
         elif fired == "flow":
             x = str(ev.get("missing_id_path") or "")
+        elif fired == "read":
+            x = str(ev.get("unread_path") or "")
         return f"{_seg(str(fired or ''))}:{_seg(x)}"
     return ""
 
@@ -93,13 +95,30 @@ def top_hit(per: Sequence[DetectorScore]) -> DetectorScore | None:
     return top
 
 
+def _unread(per: Sequence[DetectorScore]) -> str | None:
+    """The unread path the sequence detector's ``read`` part found, if any."""
+    for s in per:
+        if s.detector == "sequence":
+            path = s.evidence.get("unread_path")
+            return None if path is None else str(path)
+    return None
+
+
 def pattern_key(e: ActionEnvelope, per: Sequence[DetectorScore], cfg: EngineConfig) -> str:
-    """Key of ``top_hit(per)``; `none` if nothing > 0."""
+    """Key of ``top_hit(per)``; `none` if nothing > 0. An unread path the ``read`` part found is
+    always in it, whatever is on top: a pattern accepted from calls that read their target must
+    not cover calls that did not. Without ``seq_read_index`` there is none and nothing is added."""
     del cfg  # interface stability only
     top = top_hit(per)
     if top is None:
         return f"{_seg(e.tool_id)}|none||"
-    return _SEP.join((_seg(e.tool_id), top.detector, _seg(top.field), _value_key(e, top)))
+    key = _SEP.join((_seg(e.tool_id), top.detector, _seg(top.field), _value_key(e, top)))
+    unread = _unread(per)
+    if unread is not None and not (
+        top.detector == "sequence" and top.evidence.get("fired") == "read"
+    ):
+        key += f"{_SEP}read:{_seg(unread)}"
+    return key
 
 
 _DAY_MS = 86_400_000

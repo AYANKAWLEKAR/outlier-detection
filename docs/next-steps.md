@@ -179,6 +179,8 @@ buy, and none is started.
   observed trace; no cap chosen because it passes one trace.
 - Both protocols reported together under their fixed labels; one seed supports no default.
 - No real Stripe, Salesforce, Slack or LLM calls and no credentials.
+  On branch `exp/tier2-allow-all` this is replaced by decision 017: real calls only against guarded
+  sandboxes, with Claude Sonnet as the acting model.
 
 ### 3.4 Design questions: answered by the user on 2026-12-14
 
@@ -194,3 +196,5 @@ Recorded in `docs/decisions/016-combined-benchmark-scope.md`.
    benchmark is a separate configuration beside it and changes no generator default.
 4. **T-30 is decided** (decision 015): `vital` runs with hold and can be part of the combined
    engine the benchmark is designed for.
+5. **Triage through Tier 2** (decision 017, 2026-12-19): the allow-all triage starts now, on
+   real-sandbox data, and is no longer preceded by the combined-engine benchmark.

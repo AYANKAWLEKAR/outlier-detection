@@ -80,6 +80,12 @@ def test_prereq_missing_needs_fired_prereq_and_flag_min() -> None:
     assert flags(seq(0.9, fired="trans")) == set()
 
 
+def test_an_unread_target_raises_prereq_missing_from_flag_min() -> None:
+    assert flags(seq(0.9, fired="read")) == {Flag.PREREQ_MISSING}
+    assert flags(seq(CFG.flag_min, fired="read")) == {Flag.PREREQ_MISSING}
+    assert flags(seq(CFG.flag_min - 0.01, fired="read")) == set()
+
+
 def test_id_flow_violation_only_on_irreversible() -> None:
     s = seq(0.8, fired="flow", missing_id_path="charge", r_flow=0.8)
     assert flags(s, irreversible=True) == {Flag.ID_FLOW_VIOLATION}

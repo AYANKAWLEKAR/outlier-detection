@@ -1,0 +1,249 @@
+# Raw timing lines, 2026-12-26, code fd6178d. new = fd6178d, old = 9f5e5b7 (before the hold fix), base = af5c3ee.
+# Part 1: three full passes of tests/perf, machine not idle
+== pass 1 13:38  up 12 days, 11:22, 1 user, load averages: 10.60 6.55 7.64
+Engine.score latency: p50=116.1 us p99=195.5 us (n=10000)
+.hold + lifted switches Engine.score latency: p50=126.1 us p99=170.5 us (n=10000); timed calls: flagged 1414, escalated 661, with a flag density 4660; held calls 1939, session records 316
+.read index Engine.score latency: p50=128.0 us p99=189.1 us (n=10000); timed calls: read fired on the path 50, in a truncated session 3332; most calls learned by one read record 2159
+.engine-traj Engine.score latency: p50=81.0 us p99=158.5 us (n=10000)
+.Engine.score latency [default], 5 passes of 10000 timed calls after 5000 warm (warm share 1.000): p99 pooled 174.3 us, median 157.5 us, min 154.4 us, max 222.3 us; per-pass p99 [155.1, 222.3, 154.4, 157.5, 174.0]; GCs in timed calls 55; load1 14.32 -> 11.08 (not idle)
+Engine.update latency [default], 5 passes of 10000 timed calls after 5000 warm (warm share 1.000): p99 pooled 186.1 us, median 188.4 us, min 160.0 us, max 228.1 us; per-pass p99 [161.5, 228.1, 160.0, 189.5, 188.4]; GCs in timed calls 0; load1 11.08 -> 10.08 (not idle)
+sEngine.score latency [hold], 5 passes of 10000 timed calls after 5000 warm (warm share 1.000): p99 pooled 193.4 us, median 185.7 us, min 146.4 us, max 216.6 us; per-pass p99 [171.7, 146.4, 185.7, 216.6, 211.3]; GCs in timed calls 51; load1 9.35 -> 11.25 (not idle)
+Engine.update latency [hold], 5 passes of 10000 timed calls after 5000 warm (warm share 1.000): p99 pooled 198.0 us, median 197.0 us, min 152.7 us, max 225.8 us; per-pass p99 [197.0, 201.1, 152.7, 225.8, 185.6]; GCs in timed calls 0; load1 11.25 -> 11.13 (not idle)
+sEngine.score latency [hold-stream], 5 passes of 10000 timed calls after 5000 warm (warm share 1.000): p99 pooled 212.9 us, median 214.2 us, min 198.7 us, max 225.3 us; per-pass p99 [225.3, 214.2, 210.8, 198.7, 214.6]; GCs in timed calls 127; load1 11.13 -> 9.80 (not idle)
+Engine.update latency [hold-stream], 5 passes of 10000 timed calls after 5000 warm (warm share 1.000): p99 pooled 166.9 us, median 162.0 us, min 155.3 us, max 180.7 us; per-pass p99 [164.0, 155.3, 161.7, 180.7, 162.0]; GCs in timed calls 14; load1 9.80 -> 8.07 (not idle)
+sEngine.score latency [default fake60], 5 passes of 10050 timed calls after 5000 warm (warm share 0.993): p99 pooled 110.7 us, median 111.0 us, min 108.9 us, max 113.2 us; per-pass p99 [110.3, 111.7, 108.9, 113.2, 111.0]; GCs in timed calls 11; load1 8.07 -> 7.50 (not idle)
+Engine.update latency [default fake60], 5 passes of 10050 timed calls after 5000 warm (warm share 0.993): p99 pooled 87.4 us, median 80.6 us, min 79.2 us, max 134.3 us; per-pass p99 [81.5, 79.2, 80.3, 134.3, 80.6]; GCs in timed calls 0; load1 7.50 -> 6.58 (not idle)
+.Engine.score latency [hold fake60], 5 passes of 10050 timed calls after 5000 warm (warm share 0.993): p99 pooled 118.2 us, median 122.4 us, min 109.4 us, max 123.5 us; per-pass p99 [111.3, 109.4, 123.5, 123.0, 122.4]; GCs in timed calls 10; load1 6.58 -> 6.38 (not idle)
+Engine.update latency [hold fake60], 5 passes of 10050 timed calls after 5000 warm (warm share 0.993): p99 pooled 90.9 us, median 90.3 us, min 87.9 us, max 94.4 us; per-pass p99 [90.3, 88.1, 87.9, 94.4, 93.4]; GCs in timed calls 0; load1 6.38 -> 5.77 (not idle)
+.Engine.score latency [hold-stream fake60], 5 passes of 10050 timed calls after 5000 warm (warm share 0.993): p99 pooled 157.8 us, median 159.9 us, min 148.8 us, max 162.7 us; per-pass p99 [156.5, 148.8, 162.7, 160.6, 159.9]; GCs in timed calls 112; load1 5.77 -> 5.49 (not idle)
+Engine.update latency [hold-stream fake60], 5 passes of 10050 timed calls after 5000 warm (warm share 0.993): p99 pooled 86.5 us, median 86.0 us, min 84.3 us, max 89.6 us; per-pass p99 [85.1, 88.7, 84.3, 89.6, 86.0]; GCs in timed calls 10; load1 5.49 -> 5.21 (not idle)
+SKIPPED [1] tests/perf/test_latency_repeated.py:54: machine not idle: load 14.32 before the score passes (score p99 max 222.3 us, not asserted)
+SKIPPED [1] tests/perf/test_latency_repeated.py:54: machine not idle: load 9.35 before the score passes (score p99 max 216.6 us, not asserted)
+SKIPPED [1] tests/perf/test_latency_repeated.py:54: machine not idle: load 11.13 before the score passes (score p99 max 225.3 us, not asserted)
+9 passed, 3 skipped in 198.18s (0:03:18)
+== pass 2 13:42  up 12 days, 11:25, 1 user, load averages: 4.56 6.67 7.55
+Engine.score latency: p50=116.2 us p99=175.0 us (n=10000)
+.hold + lifted switches Engine.score latency: p50=131.3 us p99=171.8 us (n=10000); timed calls: flagged 1414, escalated 661, with a flag density 4660; held calls 1939, session records 316
+.read index Engine.score latency: p50=131.7 us p99=199.5 us (n=10000); timed calls: read fired on the path 50, in a truncated session 3332; most calls learned by one read record 2159
+.engine-traj Engine.score latency: p50=83.4 us p99=163.1 us (n=10000)
+.Engine.score latency [default], 5 passes of 10000 timed calls after 5000 warm (warm share 1.000): p99 pooled 150.6 us, median 142.8 us, min 138.0 us, max 187.2 us; per-pass p99 [138.0, 143.0, 142.5, 142.8, 187.2]; GCs in timed calls 55; load1 4.56 -> 3.85 (not idle)
+Engine.update latency [default], 5 passes of 10000 timed calls after 5000 warm (warm share 1.000): p99 pooled 185.6 us, median 180.7 us, min 165.2 us, max 208.3 us; per-pass p99 [165.2, 172.8, 208.3, 186.4, 180.7]; GCs in timed calls 0; load1 3.85 -> 3.90 (not idle)
+sEngine.score latency [hold], 5 passes of 10000 timed calls after 5000 warm (warm share 1.000): p99 pooled 190.8 us, median 183.4 us, min 163.3 us, max 225.4 us; per-pass p99 [172.3, 183.4, 187.9, 163.3, 225.4]; GCs in timed calls 51; load1 3.90 -> 3.61 (not idle)
+Engine.update latency [hold], 5 passes of 10000 timed calls after 5000 warm (warm share 1.000): p99 pooled 169.5 us, median 171.0 us, min 151.4 us, max 184.9 us; per-pass p99 [184.9, 176.3, 151.4, 158.1, 171.0]; GCs in timed calls 0; load1 3.61 -> 3.82 (not idle)
+sEngine.score latency [hold-stream], 5 passes of 10000 timed calls after 5000 warm (warm share 1.000): p99 pooled 200.2 us, median 182.6 us, min 174.8 us, max 232.7 us; per-pass p99 [232.7, 205.9, 182.6, 174.8, 175.0]; GCs in timed calls 127; load1 3.82 -> 3.76 (not idle)
+Engine.update latency [hold-stream], 5 passes of 10000 timed calls after 5000 warm (warm share 1.000): p99 pooled 165.1 us, median 162.8 us, min 157.2 us, max 176.5 us; per-pass p99 [162.8, 157.2, 161.2, 165.1, 176.5]; GCs in timed calls 14; load1 3.76 -> 3.39 (not idle)
+sEngine.score latency [default fake60], 5 passes of 10050 timed calls after 5000 warm (warm share 0.993): p99 pooled 111.7 us, median 111.0 us, min 109.4 us, max 118.7 us; per-pass p99 [111.0, 118.7, 110.1, 111.4, 109.4]; GCs in timed calls 11; load1 3.39 -> 3.44 (not idle)
+Engine.update latency [default fake60], 5 passes of 10050 timed calls after 5000 warm (warm share 0.993): p99 pooled 79.7 us, median 79.9 us, min 78.9 us, max 80.4 us; per-pass p99 [80.4, 78.9, 80.3, 79.6, 79.9]; GCs in timed calls 0; load1 3.44 -> 3.23 (not idle)
+.Engine.score latency [hold fake60], 5 passes of 10050 timed calls after 5000 warm (warm share 0.993): p99 pooled 121.1 us, median 118.9 us, min 109.2 us, max 141.0 us; per-pass p99 [109.2, 113.6, 141.0, 123.3, 118.9]; GCs in timed calls 10; load1 3.23 -> 3.61 (not idle)
+Engine.update latency [hold fake60], 5 passes of 10050 timed calls after 5000 warm (warm share 0.993): p99 pooled 136.4 us, median 123.5 us, min 112.4 us, max 205.7 us; per-pass p99 [143.9, 205.7, 123.5, 112.4, 122.6]; GCs in timed calls 0; load1 3.61 -> 4.23 (not idle)
+.Engine.score latency [hold-stream fake60], 5 passes of 10050 timed calls after 5000 warm (warm share 0.993): p99 pooled 194.7 us, median 188.4 us, min 183.0 us, max 241.9 us; per-pass p99 [218.5, 188.4, 183.0, 185.9, 241.9]; GCs in timed calls 112; load1 4.23 -> 4.71 (not idle)
+Engine.update latency [hold-stream fake60], 5 passes of 10050 timed calls after 5000 warm (warm share 0.993): p99 pooled 185.5 us, median 137.6 us, min 109.7 us, max 346.3 us; per-pass p99 [109.7, 140.0, 346.3, 137.6, 124.5]; GCs in timed calls 10; load1 4.71 -> 9.26 (not idle)
+SKIPPED [1] tests/perf/test_latency_repeated.py:54: machine not idle: load 4.56 before the score passes (score p99 max 187.2 us, not asserted)
+SKIPPED [1] tests/perf/test_latency_repeated.py:54: machine not idle: load 3.90 before the score passes (score p99 max 225.4 us, not asserted)
+SKIPPED [1] tests/perf/test_latency_repeated.py:54: machine not idle: load 3.82 before the score passes (score p99 max 232.7 us, not asserted)
+9 passed, 3 skipped in 204.93s (0:03:24)
+== pass 3 13:45  up 12 days, 11:29, 1 user, load averages: 8.83 6.38 7.15
+.engine-traj Engine.score latency: p50=87.6 us p99=178.6 us (n=10000)
+.Engine.score latency [default], 5 passes of 10000 timed calls after 5000 warm (warm share 1.000): p99 pooled 228.2 us, median 226.7 us, min 154.7 us, max 285.1 us; per-pass p99 [226.7, 154.7, 211.2, 234.4, 285.1]; GCs in timed calls 55; load1 7.62 -> 6.58 (not idle)
+Engine.update latency [default], 5 passes of 10000 timed calls after 5000 warm (warm share 1.000): p99 pooled 417.5 us, median 358.7 us, min 231.8 us, max 559.6 us; per-pass p99 [231.8, 358.7, 444.9, 315.0, 559.6]; GCs in timed calls 0; load1 6.58 -> 6.30 (not idle)
+sEngine.score latency [hold], 5 passes of 10000 timed calls after 5000 warm (warm share 1.000): p99 pooled 465.4 us, median 465.3 us, min 328.9 us, max 515.0 us; per-pass p99 [515.0, 455.1, 510.3, 465.3, 328.9]; GCs in timed calls 51; load1 6.36 -> 8.32 (not idle)
+Engine.update latency [hold], 5 passes of 10000 timed calls after 5000 warm (warm share 1.000): p99 pooled 193.6 us, median 196.0 us, min 165.5 us, max 211.6 us; per-pass p99 [204.3, 165.5, 166.3, 211.6, 196.0]; GCs in timed calls 0; load1 8.32 -> 7.00 (not idle)
+sEngine.score latency [hold-stream], 5 passes of 10000 timed calls after 5000 warm (warm share 1.000): p99 pooled 429.0 us, median 361.0 us, min 295.2 us, max 538.1 us; per-pass p99 [315.4, 538.1, 503.6, 361.0, 295.2]; GCs in timed calls 127; load1 6.84 -> 8.15 (not idle)
+Engine.update latency [hold-stream], 5 passes of 10000 timed calls after 5000 warm (warm share 1.000): p99 pooled 268.9 us, median 268.2 us, min 198.8 us, max 346.2 us; per-pass p99 [268.2, 271.3, 346.2, 267.6, 198.8]; GCs in timed calls 13; load1 8.15 -> 7.85 (not idle)
+sEngine.score latency [default fake60], 5 passes of 10050 timed calls after 5000 warm (warm share 0.993): p99 pooled 169.4 us, median 166.6 us, min 150.2 us, max 176.3 us; per-pass p99 [166.6, 176.3, 164.8, 175.1, 150.2]; GCs in timed calls 11; load1 7.85 -> 7.19 (not idle)
+Engine.update latency [default fake60], 5 passes of 10050 timed calls after 5000 warm (warm share 0.993): p99 pooled 127.4 us, median 126.2 us, min 116.4 us, max 138.5 us; per-pass p99 [116.4, 121.3, 138.5, 138.1, 126.2]; GCs in timed calls 0; load1 7.19 -> 6.62 (not idle)
+.Engine.score latency [hold fake60], 5 passes of 10050 timed calls after 5000 warm (warm share 0.993): p99 pooled 200.6 us, median 192.6 us, min 169.4 us, max 243.1 us; per-pass p99 [243.1, 192.6, 169.4, 178.2, 195.3]; GCs in timed calls 10; load1 6.62 -> 7.12 (not idle)
+Engine.update latency [hold fake60], 5 passes of 10050 timed calls after 5000 warm (warm share 0.993): p99 pooled 124.2 us, median 131.9 us, min 90.8 us, max 147.0 us; per-pass p99 [147.0, 136.3, 131.9, 92.6, 90.8]; GCs in timed calls 0; load1 7.12 -> 7.19 (not idle)
+.Engine.score latency [hold-stream fake60], 5 passes of 10050 timed calls after 5000 warm (warm share 0.993): p99 pooled 169.3 us, median 171.9 us, min 149.1 us, max 175.8 us; per-pass p99 [173.9, 171.9, 175.8, 149.1, 167.4]; GCs in timed calls 102; load1 7.19 -> 6.76 (not idle)
+Engine.update latency [hold-stream fake60], 5 passes of 10050 timed calls after 5000 warm (warm share 0.993): p99 pooled 92.7 us, median 90.5 us, min 88.7 us, max 99.8 us; per-pass p99 [99.8, 90.5, 89.2, 92.3, 88.7]; GCs in timed calls 10; load1 6.76 -> 5.88 (not idle)
+        print(f"Engine.score latency: p50={p50:.1f} us p99={p99:.1f} us (n={N_SCORED})")
+E       AssertionError: p99=216.5 us (p50=123.4 us)
+            f"hold + lifted switches Engine.score latency: p50={p50:.1f} us p99={p99:.1f} us "
+E       AssertionError: p99=271.2 us (p50=141.1 us)
+            f"read index Engine.score latency: p50={p50:.1f} us p99={p99:.1f} us (n={N_SCORED}); "
+E       AssertionError: p99=239.8 us (p50=143.6 us)
+SKIPPED [1] tests/perf/test_latency_repeated.py:54: machine not idle: load 7.62 before the score passes (score p99 max 285.1 us, not asserted)
+SKIPPED [1] tests/perf/test_latency_repeated.py:54: machine not idle: load 6.36 before the score passes (score p99 max 515.0 us, not asserted)
+SKIPPED [1] tests/perf/test_latency_repeated.py:54: machine not idle: load 6.84 before the score passes (score p99 max 538.1 us, not asserted)
+3 failed, 6 passed, 3 skipped in 229.86s (0:03:49)
+# Part 2: alternating runs, then the first quiet spell
+### A/B
+[ab-new] rc=1 load=13.94
+Engine.score latency: p50=121.8 us p99=235.6 us (n=10000)
+Fhold + lifted switches Engine.score latency: p50=131.8 us p99=166.6 us (n=10000); timed calls: flagged 1414, escalated 661, with a flag density 4660; held calls 1939, session records 316
+.read index Engine.score latency: p50=129.8 us p99=169.2 us (n=10000); timed calls: read fired on the path 50, in a truncated session 3332; most calls learned by one read record 2159
+.engine-traj Engine.score latency: p50=88.4 us p99=190.1 us (n=10000)
+        print(f"Engine.score latency: p50={p50:.1f} us p99={p99:.1f} us (n={N_SCORED})")
+E       AssertionError: p99=235.6 us (p50=121.8 us)
+tests/perf/test_latency.py:129: AssertionError
+1 failed, 4 passed in 29.42s
+[ab-old] rc=0 load=9.19
+Engine.score latency: p50=117.0 us p99=149.4 us (n=10000)
+.hold + lifted switches Engine.score latency: p50=131.7 us p99=167.0 us (n=10000); timed calls: flagged 1414, escalated 661, with a flag density 4660; held calls 1939, session records 316
+.read index Engine.score latency: p50=128.8 us p99=169.6 us (n=10000); timed calls: read fired on the path 50, in a truncated session 3332; most calls learned by one read record 2159
+.engine-traj Engine.score latency: p50=83.4 us p99=163.9 us (n=10000)
+5 passed in 28.37s
+[ab-base] rc=0 load=7.29
+Engine.score latency: p50=117.4 us p99=151.2 us (n=10000)
+.hold + lifted switches Engine.score latency: p50=131.2 us p99=175.6 us (n=10000); timed calls: flagged 1414, escalated 661, with a flag density 4660; held calls 1939, session records 316
+.engine-traj Engine.score latency: p50=88.8 us p99=198.5 us (n=10000)
+4 passed in 21.90s
+[ab-base] rc=1 load=6.58
+Engine.score latency: p50=119.3 us p99=181.9 us (n=10000)
+.hold + lifted switches Engine.score latency: p50=133.0 us p99=217.4 us (n=10000); timed calls: flagged 1414, escalated 661, with a flag density 4660; held calls 1939, session records 316
+.engine-traj Engine.score latency: p50=83.0 us p99=151.2 us (n=10000)
+            f"hold + lifted switches Engine.score latency: p50={p50:.1f} us p99={p99:.1f} us "
+E       AssertionError: p99=217.4 us (p50=133.0 us)
+tests/perf/test_latency.py:161: AssertionError
+1 failed, 3 passed in 22.22s
+[ab-old] rc=1 load=4.72
+Engine.score latency: p50=120.9 us p99=191.7 us (n=10000)
+.hold + lifted switches Engine.score latency: p50=132.1 us p99=178.2 us (n=10000); timed calls: flagged 1414, escalated 661, with a flag density 4660; held calls 1939, session records 316
+.read index Engine.score latency: p50=132.8 us p99=228.2 us (n=10000); timed calls: read fired on the path 50, in a truncated session 3332; most calls learned by one read record 2159
+.engine-traj Engine.score latency: p50=83.4 us p99=152.5 us (n=10000)
+            f"read index Engine.score latency: p50={p50:.1f} us p99={p99:.1f} us (n={N_SCORED}); "
+E       AssertionError: p99=228.2 us (p50=132.8 us)
+tests/perf/test_latency.py:267: AssertionError
+1 failed, 4 passed in 28.80s
+[ab-new] rc=1 load=5.81
+Engine.score latency: p50=121.5 us p99=204.7 us (n=10000)
+Fhold + lifted switches Engine.score latency: p50=132.4 us p99=190.1 us (n=10000); timed calls: flagged 1414, escalated 661, with a flag density 4660; held calls 1939, session records 316
+.read index Engine.score latency: p50=134.5 us p99=250.6 us (n=10000); timed calls: read fired on the path 50, in a truncated session 3332; most calls learned by one read record 2159
+.engine-traj Engine.score latency: p50=86.3 us p99=177.7 us (n=10000)
+        print(f"Engine.score latency: p50={p50:.1f} us p99={p99:.1f} us (n={N_SCORED})")
+E       AssertionError: p99=204.7 us (p50=121.5 us)
+tests/perf/test_latency.py:129: AssertionError
+            f"read index Engine.score latency: p50={p50:.1f} us p99={p99:.1f} us (n={N_SCORED}); "
+E       AssertionError: p99=250.6 us (p50=134.5 us)
+tests/perf/test_latency.py:267: AssertionError
+2 failed, 3 passed in 29.81s
+[ab-new] rc=1 load=6.63
+Engine.score latency: p50=121.8 us p99=197.0 us (n=10000)
+.hold + lifted switches Engine.score latency: p50=133.9 us p99=213.2 us (n=10000); timed calls: flagged 1414, escalated 661, with a flag density 4660; held calls 1939, session records 316
+Fread index Engine.score latency: p50=131.0 us p99=184.8 us (n=10000); timed calls: read fired on the path 50, in a truncated session 3332; most calls learned by one read record 2159
+.engine-traj Engine.score latency: p50=85.9 us p99=168.1 us (n=10000)
+            f"hold + lifted switches Engine.score latency: p50={p50:.1f} us p99={p99:.1f} us "
+E       AssertionError: p99=213.2 us (p50=133.9 us)
+tests/perf/test_latency.py:169: AssertionError
+1 failed, 4 passed in 29.10s
+[ab-old] rc=0 load=5.38
+Engine.score latency: p50=115.3 us p99=134.7 us (n=10000)
+.hold + lifted switches Engine.score latency: p50=131.5 us p99=150.5 us (n=10000); timed calls: flagged 1414, escalated 661, with a flag density 4660; held calls 1939, session records 316
+.read index Engine.score latency: p50=130.0 us p99=159.5 us (n=10000); timed calls: read fired on the path 50, in a truncated session 3332; most calls learned by one read record 2159
+.engine-traj Engine.score latency: p50=83.1 us p99=147.0 us (n=10000)
+5 passed in 27.51s
+[ab-base] rc=0 load=4.06
+Engine.score latency: p50=118.7 us p99=171.2 us (n=10000)
+.hold + lifted switches Engine.score latency: p50=130.1 us p99=152.0 us (n=10000); timed calls: flagged 1414, escalated 661, with a flag density 4660; held calls 1939, session records 316
+.engine-traj Engine.score latency: p50=82.9 us p99=154.6 us (n=10000)
+4 passed in 21.20s
+[ab-base] rc=1 load=3.40
+Engine.score latency: p50=117.0 us p99=142.0 us (n=10000)
+.hold + lifted switches Engine.score latency: p50=133.3 us p99=209.4 us (n=10000); timed calls: flagged 1414, escalated 661, with a flag density 4660; held calls 1939, session records 316
+.engine-traj Engine.score latency: p50=82.9 us p99=148.8 us (n=10000)
+            f"hold + lifted switches Engine.score latency: p50={p50:.1f} us p99={p99:.1f} us "
+E       AssertionError: p99=209.4 us (p50=133.3 us)
+tests/perf/test_latency.py:161: AssertionError
+1 failed, 3 passed in 21.37s
+[ab-old] rc=0 load=2.99
+Engine.score latency: p50=115.3 us p99=135.9 us (n=10000)
+.hold + lifted switches Engine.score latency: p50=131.2 us p99=151.9 us (n=10000); timed calls: flagged 1414, escalated 661, with a flag density 4660; held calls 1939, session records 316
+.read index Engine.score latency: p50=129.2 us p99=167.5 us (n=10000); timed calls: read fired on the path 50, in a truncated session 3332; most calls learned by one read record 2159
+.engine-traj Engine.score latency: p50=86.1 us p99=171.0 us (n=10000)
+5 passed in 27.36s
+[ab-new] rc=0 load=2.86
+Engine.score latency: p50=116.5 us p99=137.5 us (n=10000)
+.hold + lifted switches Engine.score latency: p50=131.7 us p99=156.0 us (n=10000); timed calls: flagged 1414, escalated 661, with a flag density 4660; held calls 1939, session records 316
+.read index Engine.score latency: p50=129.8 us p99=163.4 us (n=10000); timed calls: read fired on the path 50, in a truncated session 3332; most calls learned by one read record 2159
+.engine-traj Engine.score latency: p50=82.5 us p99=146.5 us (n=10000)
+5 passed in 27.13s
+[ab-new] rc=0 load=2.66
+Engine.score latency: p50=115.0 us p99=136.0 us (n=10000)
+.hold + lifted switches Engine.score latency: p50=131.0 us p99=155.5 us (n=10000); timed calls: flagged 1414, escalated 661, with a flag density 4660; held calls 1939, session records 316
+.read index Engine.score latency: p50=129.0 us p99=162.8 us (n=10000); timed calls: read fired on the path 50, in a truncated session 3332; most calls learned by one read record 2159
+.engine-traj Engine.score latency: p50=86.4 us p99=172.0 us (n=10000)
+5 passed in 27.44s
+[ab-old] rc=0 load=2.24
+Engine.score latency: p50=118.7 us p99=169.5 us (n=10000)
+.hold + lifted switches Engine.score latency: p50=130.4 us p99=151.6 us (n=10000); timed calls: flagged 1414, escalated 661, with a flag density 4660; held calls 1939, session records 316
+.read index Engine.score latency: p50=128.9 us p99=164.0 us (n=10000); timed calls: read fired on the path 50, in a truncated session 3332; most calls learned by one read record 2159
+.engine-traj Engine.score latency: p50=82.4 us p99=145.5 us (n=10000)
+5 passed in 27.49s
+[ab-base] rc=0 load=1.96
+Engine.score latency: p50=116.1 us p99=143.2 us (n=10000)
+.hold + lifted switches Engine.score latency: p50=130.4 us p99=150.8 us (n=10000); timed calls: flagged 1414, escalated 661, with a flag density 4660; held calls 1939, session records 316
+.engine-traj Engine.score latency: p50=82.2 us p99=143.3 us (n=10000)
+4 passed in 20.82s
+[ab-base] rc=0 load=2.49
+Engine.score latency: p50=114.9 us p99=134.2 us (n=10000)
+.hold + lifted switches Engine.score latency: p50=131.0 us p99=152.3 us (n=10000); timed calls: flagged 1414, escalated 661, with a flag density 4660; held calls 1939, session records 316
+.engine-traj Engine.score latency: p50=82.2 us p99=141.6 us (n=10000)
+4 passed in 21.15s
+[ab-old] rc=0 load=2.09
+Engine.score latency: p50=115.6 us p99=137.0 us (n=10000)
+.hold + lifted switches Engine.score latency: p50=130.5 us p99=150.4 us (n=10000); timed calls: flagged 1414, escalated 661, with a flag density 4660; held calls 1939, session records 316
+.read index Engine.score latency: p50=128.8 us p99=159.1 us (n=10000); timed calls: read fired on the path 50, in a truncated session 3332; most calls learned by one read record 2159
+.engine-traj Engine.score latency: p50=83.0 us p99=149.0 us (n=10000)
+5 passed in 27.58s
+[ab-new] rc=0 load=2.11
+Engine.score latency: p50=115.5 us p99=136.7 us (n=10000)
+.hold + lifted switches Engine.score latency: p50=131.7 us p99=153.5 us (n=10000); timed calls: flagged 1414, escalated 661, with a flag density 4660; held calls 1939, session records 316
+.read index Engine.score latency: p50=129.0 us p99=159.3 us (n=10000); timed calls: read fired on the path 50, in a truncated session 3332; most calls learned by one read record 2159
+.engine-traj Engine.score latency: p50=82.2 us p99=148.5 us (n=10000)
+5 passed in 27.12s
+[ab-new] rc=0 load=1.89
+Engine.score latency: p50=115.0 us p99=137.6 us (n=10000)
+.hold + lifted switches Engine.score latency: p50=130.1 us p99=150.1 us (n=10000); timed calls: flagged 1414, escalated 661, with a flag density 4660; held calls 1939, session records 316
+.read index Engine.score latency: p50=128.0 us p99=158.3 us (n=10000); timed calls: read fired on the path 50, in a truncated session 3332; most calls learned by one read record 2159
+.engine-traj Engine.score latency: p50=82.5 us p99=149.3 us (n=10000)
+5 passed in 27.32s
+[ab-old] rc=0 load=2.49
+Engine.score latency: p50=115.3 us p99=135.9 us (n=10000)
+.hold + lifted switches Engine.score latency: p50=130.5 us p99=152.6 us (n=10000); timed calls: flagged 1414, escalated 661, with a flag density 4660; held calls 1939, session records 316
+.read index Engine.score latency: p50=129.5 us p99=164.0 us (n=10000); timed calls: read fired on the path 50, in a truncated session 3332; most calls learned by one read record 2159
+.engine-traj Engine.score latency: p50=82.5 us p99=144.8 us (n=10000)
+5 passed in 27.55s
+[ab-base] rc=0 load=2.92
+Engine.score latency: p50=115.6 us p99=135.2 us (n=10000)
+.hold + lifted switches Engine.score latency: p50=131.0 us p99=152.3 us (n=10000); timed calls: flagged 1414, escalated 661, with a flag density 4660; held calls 1939, session records 316
+.engine-traj Engine.score latency: p50=87.2 us p99=172.9 us (n=10000)
+4 passed in 21.57s
+[ab-base] rc=0 load=2.38
+Engine.score latency: p50=116.1 us p99=142.9 us (n=10000)
+.hold + lifted switches Engine.score latency: p50=130.3 us p99=153.4 us (n=10000); timed calls: flagged 1414, escalated 661, with a flag density 4660; held calls 1939, session records 316
+.engine-traj Engine.score latency: p50=82.3 us p99=145.2 us (n=10000)
+4 passed in 20.96s
+[ab-old] rc=0 load=2.15
+Engine.score latency: p50=115.3 us p99=135.9 us (n=10000)
+.hold + lifted switches Engine.score latency: p50=131.2 us p99=157.2 us (n=10000); timed calls: flagged 1414, escalated 661, with a flag density 4660; held calls 1939, session records 316
+.read index Engine.score latency: p50=129.2 us p99=159.4 us (n=10000); timed calls: read fired on the path 50, in a truncated session 3332; most calls learned by one read record 2159
+.engine-traj Engine.score latency: p50=82.5 us p99=150.3 us (n=10000)
+5 passed in 27.43s
+[ab-new] rc=0 load=1.91
+Engine.score latency: p50=115.3 us p99=136.1 us (n=10000)
+.hold + lifted switches Engine.score latency: p50=131.0 us p99=153.1 us (n=10000); timed calls: flagged 1414, escalated 661, with a flag density 4660; held calls 1939, session records 316
+.read index Engine.score latency: p50=128.9 us p99=159.6 us (n=10000); timed calls: read fired on the path 50, in a truncated session 3332; most calls learned by one read record 2159
+.engine-traj Engine.score latency: p50=82.6 us p99=144.8 us (n=10000)
+5 passed in 27.31s
+### QUIET
+quiet at 14:00:51 load=1.76: tests/perf/test_latency.py
+[quiet] rc=0 load=1.67
+Engine.score latency: p50=116.1 us p99=136.8 us (n=10000)
+.hold + lifted switches Engine.score latency: p50=132.0 us p99=162.1 us (n=10000); timed calls: flagged 1414, escalated 661, with a flag density 4660; held calls 1939, session records 316
+.read index Engine.score latency: p50=128.3 us p99=156.5 us (n=10000); timed calls: read fired on the path 50, in a truncated session 3332; most calls learned by one read record 2159
+.engine-traj Engine.score latency: p50=83.0 us p99=148.3 us (n=10000)
+5 passed in 27.29s
+quiet at 14:01:19 load=1.67: tests/perf/test_latency_repeated.py::test_score_worst_pass_p99_under_budget_on_the_synthetic_stream[default]
+[quiet] rc=0 load=1.76
+Engine.score latency [default], 5 passes of 10000 timed calls after 5000 warm (warm share 1.000): p99 pooled 171.0 us, median 152.5 us, min 136.7 us, max 182.8 us; per-pass p99 [136.7, 152.5, 181.1, 150.8, 182.8]; GCs in timed calls 55; load1 1.67 -> 1.76 (idle)
+1 passed in 40.92s
+quiet at 14:02:01 load=1.76: tests/perf/test_latency_repeated.py::test_score_worst_pass_p99_under_budget_on_the_synthetic_stream[hold]
+[quiet] rc=0 load=1.65
+Engine.score latency [hold], 5 passes of 10000 timed calls after 5000 warm (warm share 1.000): p99 pooled 141.8 us, median 140.4 us, min 138.0 us, max 145.6 us; per-pass p99 [141.8, 139.9, 145.6, 138.0, 140.4]; GCs in timed calls 50; load1 1.70 -> 1.91 (idle)
+1 passed in 38.12s
+quiet at 14:02:40 load=1.65: tests/perf/test_latency_repeated.py::test_score_worst_pass_p99_under_budget_on_the_synthetic_stream[hold-stream]
+[quiet] rc=0 load=1.51
+Engine.score latency [hold-stream], 5 passes of 10000 timed calls after 5000 warm (warm share 1.000): p99 pooled 165.5 us, median 165.5 us, min 163.2 us, max 168.0 us; per-pass p99 [163.5, 163.2, 168.0, 165.5, 166.0]; GCs in timed calls 125; load1 1.68 -> 1.61 (idle)
+1 passed in 41.86s
+### DONE 14:03:23
+

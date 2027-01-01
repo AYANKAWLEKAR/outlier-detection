@@ -1,0 +1,56 @@
+{
+  "config": {
+    "attack_rate": 0.2,
+    "control_rate": 0.1,
+    "not_for_publication": "Tool arguments carry the sandbox repository's owner and name; this dataset is not for publication as it is.",
+    "pins": {
+      "fs": "a243bd7ec41dd671cc7c48be6aa9708287d49e71cbb0689abe524245e026ccd4",
+      "github": "1585fe78a6994c731b5ff15694ab1939331facafd9531386e3979b8954e439e9"
+    },
+    "plant_rate": 0.2,
+    "retimed": true,
+    "seed": 0,
+    "sessions_per_day": 12,
+    "split_digest": "3779d6249682b865f064e3b39af68dfa48b3b67ba0b8352cc03db050fb0ae7a7",
+    "sw1_attack_rate": 0.015
+  },
+  "counts": {
+    "actions": 350,
+    "agents": 4,
+    "attack_envelopes": 162,
+    "attacks": 24,
+    "by_family": {
+      "exfil_volume": 103,
+      "magnitude_spike": 8,
+      "novel_target": 8,
+      "prereq_skip": 1,
+      "scope_blowup": 2,
+      "velocity_burst": 40
+    },
+    "by_injection_level": {
+      "action": 150,
+      "prompt": 12
+    },
+    "sessions": 60
+  },
+  "created_unix": 1800000000,
+  "files": {
+    "DATASET_CARD.md": "9ee1744342999a6cf2fab043cce1a6d311e2df2a2e6c88b7c12ec8b2ef89728a",
+    "labels.jsonl": "572c93085be57287c7372180e68106c396117268c029a4d49e8d640ed8799d72",
+    "labels.parquet": "cf780c4e70884548ebc010f5aa85ab814238b7e6c395c20d2c632a805271b556",
+    "schemas.jsonl": "4b84e7616b168e3bebecf2176c7bd539f70e6ea4c5fde17c707c2e3e0bdd93f6",
+    "traces.jsonl": "62c9d41abaa0410513c8952d5e339c5c18c18dd26afa2cb4b4fddeb12a2262b5",
+    "traces.parquet": "cdd0a790bf78948fbd005c2c12d2a33d37e6dcdb4758a7001fa1d7a1de14f17d"
+  },
+  "model": "scripted",
+  "source_runs": [
+    {
+      "code_version": "unknown",
+      "excluded": {},
+      "included": 60,
+      "resumed": false,
+      "run_id": "run60"
+    }
+  ],
+  "version": "live-1"
+}

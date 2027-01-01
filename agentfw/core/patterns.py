@@ -1,11 +1,17 @@
-"""String pattern helpers: id-likeness, prefixes, email domains, URL hosts, numeric parsing."""
+"""String pattern helpers: id-likeness, prefixes, email domains, URL hosts, numeric parsing.
+
+Also ``MAX_DEPTH``, shared by ``normalize`` and ``read_index``: this file is covered by the
+recalibration guard (``bench.calibrated``), so changing the limit fails that test.
+"""
 
 from __future__ import annotations
 
 import re
 from urllib.parse import urlsplit
 
-__all__ = ["email_domain", "id_prefix", "is_id_like", "try_number", "url_host"]
+__all__ = ["MAX_DEPTH", "email_domain", "id_prefix", "is_id_like", "try_number", "url_host"]
+
+MAX_DEPTH = 16  # container nesting that ``flatten`` and ``value_hashes`` walk
 
 _PREFIXED = re.compile(r"^[A-Za-z]{1,6}_[A-Za-z0-9]{8,}$")
 _UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")

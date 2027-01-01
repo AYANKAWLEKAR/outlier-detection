@@ -1,4 +1,4 @@
-"""Sequence detector: transition surprise and mined prerequisites (spec §6.6 a, b).
+"""Sequence detector: transitions, prerequisites, id flow (spec §6.6) and the read index.
 
 Transitions (a): the context is the last ``k`` entries of ``prior_tools`` (left-padded with
 ``"<s>"``). Back-off: k=2 if that context's total >= ``trans_min_ctx``, else k=1 if its total is,
@@ -32,22 +32,34 @@ Age discount (F6, Task 2.3, ``seq_age_discount``): ``s_trans`` is multiplied by
 ``omega = 1`` if the tool is in the agent's ``ValidatedRecord`` (an irreversible call named it as
 a ledger producer), else ``min(1, c0[tool] / age_h)``; evidence gains ``age_weight``. Prereq,
 flow and the other detectors are untouched. Off: no record, no evidence, no change.
-A tool is a write if its hint says so, else if it has been seen with an ID-typed argument and never
-with a response ``item_count`` -- learned only from past ``update`` calls, so scoring is causal.
+Read index (d, ``seq_read_index``): for a tool *declared* a write (``ToolHint.kind``; the learned
+guess below is not used), an argument path is read when every value on it was named earlier in the
+session by a tool declared a read (``ActionEnvelope.named_by``). An unread path with at least
+``prereq_min_n`` learned calls and a read rate of at least ``prereq_rate`` scores that rate; the
+highest wins, ties by path name. A call whose value was read and equals the last one learned is
+not counted; in a session whose index is truncated only an approved call is. Evidence:
+``unread_path``, ``r_read``, ``n_read`` (the deepest history over the call's paths when nothing
+fires); never a value or its hash. Off: no part, no record, no evidence.
+For id flow a tool is a write if its hint says so, else if it has been seen with an ID-typed
+argument and never with a response ``item_count`` -- learned only from past ``update`` calls, so
+scoring is causal.
 
 ``score`` is pure; ``update`` is for allowed outcomes only. The emitted score is the max over the
 parts (first part wins ties); ``fired`` is None when that max is 0. The parts' evidence is merged
-flat, so each part's history depth has its own key (T-45): ``n_trans``, ``n_prereq`` and the flow
-part's ``n``; F8's maturity reads the one of the part that fired.
+flat, so each part's history depth has its own key (T-45): ``n_trans``, ``n_prereq``, the flow
+part's ``n`` and ``n_read``; F8's maturity reads the one of the part that fired.
 """
 
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+import struct
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, ClassVar, Self
+
+import xxhash
 
 from agentfw.core.config import EngineConfig
 from agentfw.core.envelope import ActionEnvelope, DetectorScore, FieldType, LedgerRef
@@ -58,6 +70,7 @@ from agentfw.core.state import (
     key_flow,
     key_kind,
     key_prereq,
+    key_read,
     key_trans,
     key_validated,
     register_record,
@@ -67,6 +80,7 @@ __all__ = [
     "NAME",
     "FlowRecord",
     "PrereqRecord",
+    "ReadRecord",
     "SequenceDetector",
     "ToolKindRecord",
     "TransRecord",
@@ -202,6 +216,26 @@ class ValidatedRecord:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Self:
         return cls({str(t) for t in d["tools"]})
+
+
+@register_record
+@dataclass(slots=True)
+class ReadRecord:
+    """How often an (agent, tool, path)'s values had been read before the call
+    (``seq_read_index``). ``last``: the hash of the last value learned, never the value."""
+
+    KIND: ClassVar[str] = "read"
+    last: int | None = None
+    present: int = 0
+    total: int = 0
+
+    def to_dict(self) -> dict[str, object]:
+        return {"last": self.last, "present": self.present, "total": self.total}
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> Self:
+        last = d["last"]
+        return cls(None if last is None else int(last), int(d["present"]), int(d["total"]))
 
 
 def _contexts(prior: tuple[str, ...]) -> tuple[str, str]:
@@ -381,6 +415,77 @@ class SequenceDetector:
             ev["ref_source"], ev["n"] = first_ref, n_any
         return max(0.0, best), ev
 
+    # --- read index --------------------------------------------------------------------
+
+    def _declared(self, tool: str, kind: str) -> bool:
+        hint = self._hints.get(tool)
+        return hint is not None and hint.kind == kind
+
+    def _named(
+        self, e: ActionEnvelope
+    ) -> Iterator[tuple[str, tuple[int, ...], tuple[frozenset[str], ...]]]:
+        """(path, value hashes, the tools that named each value) by path name; nothing unless the
+        tool is a declared write and ``normalize`` looked the values up. A path without values, or
+        with a name set too few or too many (a hand-built envelope), is left out: it is neither
+        read nor unread."""
+        if e.arg_hashes is None or not self._declared(e.tool_id, "write"):
+            return
+        for path in sorted(e.arg_hashes):
+            hashes, named = e.arg_hashes[path], e.named_by.get(path)
+            if hashes and named is not None and len(named) == len(hashes):
+                yield path, hashes, named
+
+    def _is_read(
+        self, named: tuple[frozenset[str], ...], known: dict[frozenset[str], bool]
+    ) -> bool:
+        """Did a declared read name every value? ``known`` holds the answer per tool set, for one
+        call only: the hints can change between calls."""
+        for tools in set(named):  # many values share a set
+            read = known.get(tools)
+            if read is None:
+                read = known[tools] = any(self._declared(t, "read") for t in tools)
+            if not read:
+                return False
+        return True
+
+    def _s_read(self, e: ActionEnvelope) -> tuple[float, dict[str, object]]:
+        best, best_n, deepest = 0.0, 0, 0
+        unread: str | None = None
+        known: dict[frozenset[str], bool] = {}
+        for path, _, named in self._named(e):
+            rec = self._store.get(key_read(e.agent_id, e.tool_id, path))
+            if not isinstance(rec, ReadRecord):
+                continue
+            deepest = max(deepest, rec.total)
+            if rec.total < self._cfg.prereq_min_n:
+                continue
+            r = rec.present / rec.total
+            # last, because it looks at every value
+            if r >= self._cfg.prereq_rate and r > best and not self._is_read(named, known):
+                best, best_n, unread = r, rec.total, path
+        n = deepest if unread is None else best_n
+        return best, {"unread_path": unread, "r_read": best, "n_read": n}
+
+    def _update_read(self, e: ActionEnvelope, approved: bool) -> None:
+        if e.index_truncated and not approved:
+            return  # what this session read is only partly known
+        known: dict[frozenset[str], bool] = {}
+        for path, hashes, named in self._named(e):
+            read = self._is_read(named, known)
+            sig = hashes[0]
+            if len(hashes) > 1:
+                sig = xxhash.xxh64_intdigest(struct.pack(f"<{len(hashes)}Q", *hashes))
+            key = key_read(e.agent_id, e.tool_id, path)
+            rec = self._store.get(key)
+            if not isinstance(rec, ReadRecord):
+                rec = ReadRecord()
+                self._store.put(key, rec)
+            if read and sig == rec.last:
+                continue  # a value that hardly varies earns no rule; an unread repeat counts
+            rec.last = sig
+            rec.total += 1
+            rec.present += read
+
     # --- protocol ----------------------------------------------------------------------
 
     def _parts(self, e: ActionEnvelope, types: TypeView) -> list[Part]:
@@ -388,7 +493,10 @@ class SequenceDetector:
         s_t, ev_t = self._s_trans(e)
         s_p, ev_p = self._s_prereq(e)
         s_f, ev_f = self._s_flow(e, types)
-        return [("trans", s_t, ev_t), ("prereq", s_p, ev_p), ("flow", s_f, ev_f)]
+        parts: list[Part] = [("trans", s_t, ev_t), ("prereq", s_p, ev_p), ("flow", s_f, ev_f)]
+        if self._cfg.seq_read_index:
+            parts.append(("read", *self._s_read(e)))
+        return parts
 
     def score(self, e: ActionEnvelope, types: TypeView) -> list[DetectorScore]:
         parts = self._parts(e, types)
@@ -399,7 +507,14 @@ class SequenceDetector:
         evidence["fired"] = fired[0] if fired[1] > 0.0 else None
         return [DetectorScore(NAME, None, fired[1], evidence)]
 
-    def update(self, e: ActionEnvelope, types: TypeView, *, irreversible: bool = False) -> None:
+    def update(
+        self,
+        e: ActionEnvelope,
+        types: TypeView,
+        *,
+        irreversible: bool = False,
+        approved: bool = False,
+    ) -> None:
         if irreversible and self._cfg.seq_age_discount:
             self._validate(e)
         key = key_trans(e.agent_id)
@@ -427,6 +542,8 @@ class SequenceDetector:
         prec.cached = (prec.n_y, self._mine(prec))
 
         self._update_flow(e, types)
+        if self._cfg.seq_read_index:
+            self._update_read(e, approved)
 
     def _validate(self, e: ActionEnvelope) -> None:
         """An irreversible call consumed these producers' output: lift their age discount."""

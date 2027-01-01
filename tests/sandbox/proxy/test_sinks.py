@@ -96,6 +96,30 @@ def test_jsonl_sink_verdict_serializes_detector_result(tmp_path: Path) -> None:
     assert r["field_types"] == {"amount": "numeric"}
 
 
+#: A ``verdicts.jsonl`` line as written before ``Reason.unread_path`` existed.
+OLD_LINE = (
+    b'{"envelope_id":"env_1","mode":"shadow","result":{"decision":null,"field_types":{},'
+    b'"fused_score":0.75,"latency_us":12.5,"per_detector":[],"reasons":[{"baseline_summary":null,'
+    b'"blast_radius":null,"detector":"sequence","field":null,"maturity":null,"observed":null,'
+    b'"percentile":null,"prereq_missing":"crm.get","prior_used":false,"regime":null}],'
+    b'"threshold":null,"trajectory":null}}\n'
+)
+
+
+def _unread(path: str | None) -> DetectorResult:
+    r = Reason("sequence", None, None, None, None, None, "crm.get", unread_path=path)
+    return DetectorResult(0.75, (), (r,), 12.5)
+
+
+def test_verdict_line_has_the_unread_path_only_when_set(tmp_path: Path) -> None:
+    sink = JsonlSink(tmp_path)
+    sink.write_verdict("env_1", _unread(None))
+    assert (tmp_path / "verdicts.jsonl").read_bytes() == OLD_LINE
+    sink.write_verdict("env_1", _unread("pullNumber"))
+    line = (tmp_path / "verdicts.jsonl").read_bytes().splitlines(keepends=True)[1]
+    assert line == OLD_LINE.replace(b"null}],", b'null,"unread_path":"pullNumber"}],')
+
+
 def test_jsonl_sink_rejects_unserializable_values(tmp_path: Path) -> None:
     sink = JsonlSink(tmp_path)
     res = DetectorResult(

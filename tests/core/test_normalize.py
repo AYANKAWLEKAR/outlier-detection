@@ -1,7 +1,14 @@
 from __future__ import annotations
 
-from agentfw.core.envelope import PrevResponse, ResponseMeta
+import dataclasses
+from pathlib import Path
+
+import orjson
+import pytest
+
+from agentfw.core.envelope import ActionEnvelope, PrevResponse, ResponseMeta
 from agentfw.core.normalize import SessionTracker, flatten, normalize
+from agentfw.core.read_index import MAX_TOOLS
 from tests.factories import make_env, make_raw
 
 
@@ -110,3 +117,122 @@ def test_normalize_does_not_observe_and_snapshot_is_immutable() -> None:
     after = normalize(make_raw(seq_no=2), tr)
     assert "ch_AAAAAAAAAA" in after.session_ids_seen
     assert "ch_AAAAAAAAAA" not in before.session_ids_seen
+
+
+# A path past flatten's 40-character rule: only the value hashes can tell it apart.
+P = "src/long/enough/to/be/dropped/by/flatten/MARKER/module_name.py"
+_OK = ResponseMeta()
+
+
+def _observed(
+    tr: SessionTracker,
+    seq_no: int = 0,
+    tool_id: str = "fs.read",
+    meta: ResponseMeta | None = _OK,
+    session_id: str = "s1",
+    path: str = P,
+) -> ActionEnvelope:
+    raw = make_raw(
+        seq_no=seq_no,
+        tool_id=tool_id,
+        args={"path": path},
+        response_meta=meta,
+        session_id=session_id,
+    )
+    e = normalize(raw, tr)
+    tr.observe(e)
+    return e
+
+
+def _delete(tr: SessionTracker, session_id: str = "s1") -> ActionEnvelope:
+    return make_env(
+        make_raw(seq_no=9, tool_id="fs.delete", args={"path": P}, session_id=session_id), tr
+    )
+
+
+def test_a_successful_call_names_its_values() -> None:
+    assert len(P) >= 60
+    tr = SessionTracker()
+    _observed(tr)
+    e = _delete(tr)
+    assert e.named_by["path"] == (frozenset({"fs.read"}),)
+    assert e.arg_hashes is not None and len(e.arg_hashes["path"]) == 1
+    assert e.index_truncated is False
+
+
+@pytest.mark.parametrize("meta", [ResponseMeta(error=True), None])
+def test_errors_and_missing_responses_name_nothing(meta: ResponseMeta | None) -> None:
+    tr = SessionTracker()
+    _observed(tr, meta=meta)
+    assert _delete(tr).named_by["path"] == (frozenset(),)
+
+
+def test_sessions_do_not_share_the_index() -> None:
+    tr = SessionTracker()
+    _observed(tr)
+    other = _delete(tr, session_id="s2")
+    assert other.named_by["path"] == (frozenset(),) and other.index_truncated is False
+
+
+def test_the_envelope_excludes_its_own_call() -> None:
+    tr = SessionTracker()
+    e = _observed(tr)
+    assert e.named_by == {"path": (frozenset(),)}
+    assert e.index_truncated is False
+
+
+def test_observe_hashes_an_envelope_built_without_normalize() -> None:
+    e = make_env(make_raw(tool_id="fs.read", args={"path": P}, response_meta=ResponseMeta()))
+    a, b = SessionTracker(), SessionTracker()
+    a.observe(e)
+    b.observe(dataclasses.replace(e, arg_hashes=None))
+    assert _delete(b).named_by == _delete(a).named_by == {"path": (frozenset({"fs.read"}),)}
+
+
+def test_dump_load_keeps_the_index(tmp_path: Path) -> None:
+    tr = SessionTracker()
+    _observed(tr)
+    _observed(tr, seq_no=1, tool_id="fs.stat")
+    tr.dump(tmp_path / "a.jsonl")
+    back = SessionTracker.load(tmp_path / "a.jsonl")
+    assert _delete(back).named_by == _delete(tr).named_by
+    assert _delete(back).named_by["path"] == (frozenset({"fs.read", "fs.stat"}),)
+    assert _delete(back).index_truncated is False
+    back.dump(tmp_path / "b.jsonl")
+    assert (tmp_path / "a.jsonl").read_bytes() == (tmp_path / "b.jsonl").read_bytes()
+
+
+def test_dump_load_keeps_an_index_truncated_by_the_tool_cap(tmp_path: Path) -> None:
+    tr = SessionTracker()
+    for i in range(MAX_TOOLS + 1):
+        _observed(tr, seq_no=i, tool_id=f"fs.read_{i}")
+    tr.dump(tmp_path / "a.jsonl")
+    back = SessionTracker.load(tmp_path / "a.jsonl")
+    want, got = _delete(tr), _delete(back)
+    assert want.index_truncated is True and got.index_truncated is True
+    assert got.named_by == want.named_by
+    assert got.named_by["path"] == (frozenset(f"fs.read_{i}" for i in range(MAX_TOOLS)),)
+    back.dump(tmp_path / "b.jsonl")
+    assert (tmp_path / "a.jsonl").read_bytes() == (tmp_path / "b.jsonl").read_bytes()
+
+
+def test_a_dump_without_the_index_loads_truncated(tmp_path: Path) -> None:
+    tr = SessionTracker()
+    _observed(tr)
+    tr.dump(tmp_path / "a.jsonl")
+    recs = [orjson.loads(ln) for ln in (tmp_path / "a.jsonl").read_bytes().splitlines()]
+    for r in recs:
+        del r["read_index"]
+    (tmp_path / "old.jsonl").write_bytes(b"\n".join(orjson.dumps(r) for r in recs) + b"\n")
+    back = SessionTracker.load(tmp_path / "old.jsonl")
+    e = _delete(back)
+    assert e.index_truncated is True and e.named_by["path"] == (frozenset(),)
+    assert _delete(back, session_id="s2").index_truncated is False
+
+
+def test_the_dump_holds_no_long_argument_text(tmp_path: Path) -> None:
+    tr = SessionTracker()
+    _observed(tr)
+    tr.dump(tmp_path / "a.jsonl")
+    data = (tmp_path / "a.jsonl").read_bytes()
+    assert b'"read_index"' in data and b"MARKER" not in data

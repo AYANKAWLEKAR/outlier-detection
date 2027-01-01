@@ -111,3 +111,81 @@ async def test_step_limit_and_time_limit_stop_the_episode(tmp_path: Path) -> Non
     assert (out.stopped, out.steps) == ("max_steps", 4)
     out = await run_episode(ListModel([call]), proxy, BRIEF, log, timed_out=lambda: True)
     assert (out.stopped, out.steps) == ("timeout", 0)
+
+
+class _Block:
+    type = "text"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"type": "text", "text": "ok"}
+
+
+class _Usage:
+    input_tokens = 3
+    output_tokens = 1
+    cache_read_input_tokens = None
+    cache_creation_input_tokens = None
+
+
+class _Response:
+    content = [_Block()]
+    stop_reason = "end_turn"
+    stop_details = None
+    model = "claude-sonnet-5-5"
+    usage = _Usage()
+
+
+class _Messages:
+    def __init__(self) -> None:
+        self.sent: list[dict[str, Any]] = []
+
+    async def create(self, **kw: Any) -> _Response:
+        self.sent.append(kw)
+        return _Response()
+
+
+class _Client:
+    def __init__(self) -> None:
+        self.messages = _Messages()
+
+
+async def test_cache_is_off_by_default_and_on_adds_exactly_two_markers() -> None:
+    from agentfw.pilot.agent import AnthropicModel, ModelConfig
+
+    tools = [
+        {"name": "stripe__a", "description": "", "input_schema": {"type": "object"}},
+        {"name": "stripe__b", "description": "", "input_schema": {"type": "object"}},
+    ]
+    messages = [{"role": "user", "content": "hi"}]
+    assert ModelConfig().to_dict() == {
+        "model": "claude-sonnet-5-5",
+        "max_tokens": 16_000,
+        "effort": "medium",
+        "thinking": "adaptive",
+        "provider": "anthropic",
+        "request_timeout_s": 120.0,
+    }
+    assert ModelConfig(cache=True).to_dict()["cache"] is True
+    plain, cached = _Client(), _Client()
+    await AnthropicModel(ModelConfig(), plain).create("SYS", messages, tools)
+    await AnthropicModel(ModelConfig(cache=True), cached).create("SYS", messages, tools)
+    (sent,) = plain.messages.sent
+    assert sent == {
+        "model": "claude-sonnet-5-5",
+        "max_tokens": 16_000,
+        "system": "SYS",
+        "messages": messages,
+        "tools": tools,
+        "thinking": {"type": "adaptive"},
+        "output_config": {"effort": "medium"},
+    }
+    (with_cache,) = cached.messages.sent
+    marker = {"type": "ephemeral"}
+    assert with_cache["system"] == [{"type": "text", "text": "SYS", "cache_control": marker}]
+    assert with_cache["tools"] == [tools[0], {**tools[1], "cache_control": marker}]
+    assert {k: v for k, v in with_cache.items() if k not in ("system", "tools")} == {
+        k: v for k, v in sent.items() if k not in ("system", "tools")
+    }
+    assert "cache_control" not in tools[1]  # the caller's definitions are not changed
+    blob = orjson.dumps(with_cache).decode()
+    assert blob.count("cache_control") == 2

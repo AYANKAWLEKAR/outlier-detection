@@ -77,6 +77,53 @@ def test_sequence_flow_and_prereq() -> None:
     assert pattern_key(env, [none], CFG).endswith("|sequence||:")
 
 
+def test_sequence_read_key_is_the_unread_path_whatever_the_value() -> None:
+    def k(path: str, value: str) -> str:
+        s = DetectorScore("sequence", None, 0.95, {"fired": "read", "unread_path": path})
+        return pattern_key(make_env(args={path: value}), [s], CFG)
+
+    assert k("path", "a.md") == k("path", "b.md") != k("sha", "a.md")
+    assert k("path", "a.md").endswith("|sequence||read:path")
+
+
+def test_unread_path_is_named_beside_another_sequence_part() -> None:
+    def k(ev: dict[str, object]) -> str:
+        return pattern_key(env, [DetectorScore("sequence", None, 0.95, ev)], CFG)
+
+    read: dict[str, object] = {"r_read": 0.0, "n_read": 60}
+    parts: tuple[dict[str, object], ...] = (
+        {"fired": "prereq", "prereq_missing": "crm.get"},
+        {"fired": "flow", "missing_id_path": "args.id"},
+        {"fired": "trans"},
+    )
+    for fired in parts:
+        plain = k(fired)
+        assert k(fired | read | {"unread_path": None}) == plain
+        assert k(fired | read | {"unread_path": "path"}) == f"{plain}|read:path"
+        assert k(fired | read | {"unread_path": "a|b"}) == f"{plain}|read:a/b"
+    assert k({"fired": "read", "unread_path": "path"}).endswith("||read:path")
+    # a tool id that spells the suffix does not collide with it
+    spelled = k({"fired": "prereq", "prereq_missing": "crm.get|read:path"})
+    assert spelled != k({"fired": "prereq", "prereq_missing": "crm.get", "unread_path": "path"})
+
+
+def test_unread_path_is_named_beside_another_detector() -> None:
+    """Whatever is on top, by a higher score or a tie; not when no path is unread."""
+
+    def k(top: DetectorScore, seq: float, unread: str | None) -> str:
+        ev = {"fired": "read" if unread else None, "unread_path": unread}
+        return pattern_key(env, [top, DetectorScore("sequence", None, seq, ev)], CFG)
+
+    for top in (
+        DetectorScore("magnitude", "amount", 0.95, {"observed": 100.0}),
+        DetectorScore("novelty", "to", 0.95, {"value_hash": "h1"}),
+        DetectorScore("velocity", "amount", 0.95, {"signal": "sum", "window_count": 1}),
+    ):
+        plain = pattern_key(env, [top], CFG)
+        assert k(top, 0.0, None) == plain
+        assert k(top, 0.92, "path") == k(top, 0.95, "path") == f"{plain}|read:path"
+
+
 def test_no_raw_value_in_novelty_key() -> None:
     s = DetectorScore(
         "novelty", "to", 0.9, {"value_hash": "h9", "observed": "attacker@evil.example"}

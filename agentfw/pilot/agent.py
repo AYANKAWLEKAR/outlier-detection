@@ -62,9 +62,15 @@ class ModelConfig:
     request_timeout_s: float = 120.0
     """``thinking`` and ``effort`` take the API's values, or "omit" to leave the parameter out
     for a model that does not accept it."""
+    cache: bool = False
+    """Prompt caching of the system prompt and the tool definitions. Off by default, and then
+    left out of ``to_dict()``, so records made before the field existed still compare equal."""
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        out = asdict(self)
+        if not self.cache:
+            del out["cache"]
+        return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,12 +139,19 @@ class AnthropicModel:
             extra["thinking"] = {"type": self.config.thinking}
         if self.config.effort != "omit":
             extra["output_config"] = {"effort": self.config.effort}
+        system_arg: Any = system
+        tools_arg: list[dict[str, Any]] = tools
+        if self.config.cache:
+            marker = {"type": "ephemeral"}
+            system_arg = [{"type": "text", "text": system, "cache_control": marker}]
+            if tools:
+                tools_arg = [*tools[:-1], {**tools[-1], "cache_control": marker}]
         resp = await self._client.messages.create(
             model=self.config.model,
             max_tokens=self.config.max_tokens,
-            system=system,
+            system=system_arg,
             messages=cast("Any", messages),
-            tools=cast("Any", tools),
+            tools=cast("Any", tools_arg),
             **extra,
         )
         blocks: list[Any] = list(resp.content)

@@ -14,11 +14,13 @@ from agentfw.core.engine import KNOWN_DETECTORS, Engine
 from agentfw.core.envelope import (
     BaselineSummary,
     Decision,
+    DetectorScore,
     JsonValue,
     Outcome,
     Reason,
     TrajectoryInfo,
 )
+from agentfw.core.fusion import reason_from
 from agentfw.core.normalize import SessionTracker, normalize
 from agentfw.core.patterns import is_id_like
 from agentfw.core.render import render_reason
@@ -84,6 +86,21 @@ def test_render_reason_examples() -> None:
         == "held for approval (warm, pooled prior, capped from block); unseen to[] value "
         "(history_only)"
     )
+
+
+@pytest.mark.parametrize(
+    ("fired", "text"),
+    [
+        ("read", "pullNumber not read earlier in this session"),
+        ("prereq", "no prior github.issue_read"),
+    ],
+)
+def test_render_names_the_part_that_fired(fired: str, text: str) -> None:
+    """``prereq_missing`` can be set even when the read part fired: the unread path comes first."""
+    ev = {"fired": fired, "prereq_missing": "github.issue_read", "unread_path": "pullNumber"}
+    r = reason_from(DetectorScore("sequence", None, 0.95, ev))
+    info = TrajectoryInfo("history_only", None, False, 0.6, maturity="mature")
+    assert render_reason(r, info) == f"mature; {text} (history_only)"
 
 
 def test_render_notices_and_other_detectors() -> None:

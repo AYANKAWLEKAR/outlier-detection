@@ -661,3 +661,15 @@ def test_cli_refuses_a_sensitivity_dataset_that_is_not_one(
     err = capsys.readouterr().err
     assert "--sensitivity-traces" in err and why in err, err
     assert not out.exists()
+
+
+def test_cli_live_needs_an_explicit_detector(
+    tiny_dataset: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A live (hold-stream) dataset is never replayed with a silently defaulted engine."""
+    with pytest.raises(SystemExit) as exc:
+        main(["--traces", str(tiny_dataset), "--live", "--out", str(tmp_path / "g.md")])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert "--live needs an explicit --detector" in err
+    assert not (tmp_path / "g.md").exists()

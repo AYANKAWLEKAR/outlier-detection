@@ -922,3 +922,31 @@ Three rules hold for any combination that is allowed now or later (decision 014:
 Every switch and every value of a mode switch is classified as allowed, refused or not a trajectory switch, and a test fails when one is added without a classification (`tests/core/test_engine_hold.py::test_every_switch_of_the_config_is_trajectory_or_listed_as_not`).
 
 None of this makes hold mode safer. The open failures of A2.9 stand as they are, and what the three switches report under hold mode is subject to the two tool-kind facts of A2.4.
+
+---
+
+## Amendment A3 (2026-12-26): read index (optional, default unchanged)
+
+Status: **optional. The default engine's scores, thresholds and decisions are unchanged.** `seq_read_index` defaults to `False`. The text of §1–§10 and of Amendments A1 and A2 above is left as written. This section records no gate result. Design: `docs/superpowers/specs/2026-12-25-read-index-design.md`; outcome and limits: `docs/decisions/018-read-index.md`.
+
+### A3.1 Amends §6.6 Sequence: (d) read index
+
+With `EngineConfig.seq_read_index` on, the sequence score is `max(s_trans, s_prereq, s_flow, s_read)`; the first part wins ties. The fourth part applies only to a tool *declared* a write (`ToolHint.kind`); the inference of §6.6 (c) is not used.
+
+- An argument path is read if every value on it was named earlier in the session by a successful call of a tool declared a read. Values are compared by hash, over the raw arguments.
+- Per (agent, tool, path) the engine keeps the rate `r_read` at which the path was read. A read value equal to the last one learned is not counted. In a session whose index has dropped or refused a value, or that was loaded from a dump without the index, only an approved call is counted.
+- For an unread path with at least `prereq_min_n` (50) counted calls and `r_read ≥ prereq_rate` (0.90), `s_read = r_read`. The highest path wins, ties by path name; otherwise 0.
+- Evidence: `unread_path`, `r_read`, `n_read`. Never a value or its hash.
+
+### A3.2 Amends §7 State store design
+
+| Key pattern | Record | Size |
+|---|---|---|
+| `r:{agent}:{tool}:{path}` (new; written only with `seq_read_index` on) | r_read numerator/denominator, hash of the last value learned | 24 B |
+| `sess:{session}` (gains the read index) | as in §7, plus value hash → the set of tools that named it, at most 2000 values and 64 tools, and a flag set for good once a value was dropped or refused, and from the start for a session loaded from a dump without the index | as in §7, plus 16 B per value, 32 KB at the cap |
+
+The sizes are the design's packed sizes for Redis, not measurements. The index holds no argument text and is kept whether or not the switch is on. By design it adds no Redis round trip: the index is part of `sess:`, and the `r:` records join the call's `MGET`.
+
+### A3.3 Amends A2.2 Pattern key
+
+With both `seq_read_index` and hold mode on, a flagged call for which (d) found an unread path gets that path in its pattern key. When (d) is the top hit the value key is `read:<path>`. When anything else is on top, `| read:<path>` is added to the key as a fifth part. Only the unread path that (d) reports is named. Without an unread path the key is as in A2.2.

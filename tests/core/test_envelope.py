@@ -9,6 +9,7 @@ from agentfw.core.envelope import (
     IdSnapshot,
     Label,
     RawCall,
+    Reason,
     ResponseMeta,
 )
 from tests.factories import make_raw
@@ -86,3 +87,14 @@ def test_detector_result_defaults_not_shared() -> None:
     b = DetectorResult(fused_score=0.2, per_detector=(), reasons=(), latency_us=1.0)
     assert a.field_types == {} and a.field_types is not b.field_types
     assert a.threshold is None and a.decision is None
+
+
+def test_reason_repr_never_shows_the_unread_path() -> None:
+    """The identity fixtures compare ``repr(reason)``."""
+    r = Reason("sequence", None, None, None, None, None, "crm.get")
+    assert r.unread_path is None
+    assert repr(r) == (
+        "Reason(detector='sequence', field=None, observed=None, baseline_summary=None, "
+        "percentile=None, blast_radius=None, prereq_missing='crm.get', prior_used=False, "
+        "maturity=None, regime=None)"
+    )
