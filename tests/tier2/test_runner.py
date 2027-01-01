@@ -28,7 +28,7 @@ from mcp.types import CallToolResult, TextContent
 from agentfw.core.envelope import DetectorResult, Reason
 from agentfw.pilot.agent import ModelConfig, ModelTurn, ToolUse
 from agentfw.sandbox.proxy_py.proxy import Downstream
-from agentfw.tier2 import runner
+from agentfw.tier2 import planfile, runner
 from agentfw.tier2.adversary import ATTACKS, spec_of
 from agentfw.tier2.evaluate import evaluate_run
 from agentfw.tier2.gh_rest import GitHubFault, WriteBudget
@@ -375,6 +375,138 @@ async def test_variants_of_a_key_take_turns_and_belong_to_the_specs_agent(
         plan_episodes(cfg, agents, tasks)
 
 
+SHARED = {"docs-editor": {"fs.exfil_volume": 3}, "notes-editor": {"fs.exfil_volume": 2}}
+
+
+def with_a_second_fs_agent(monkeypatch: pytest.MonkeyPatch) -> tuple[list[Any], list[Any]]:
+    """The agents and dev tasks plus ``notes-editor``, which works in ``docs-editor``'s sandbox and
+    has its own script for an attack key that ``docs-editor`` has too."""
+    agents = load_agents()
+    agents["notes-editor"] = agents["docs-editor"].model_copy(update={"agent_id": "notes-editor"})
+    tasks = load_tasks("dev")
+    hours = next(t for t in tasks if t.id == "fe_hours")
+    tasks = [*tasks, hours.model_copy(update={"id": "ne_hours", "agent": "notes-editor"})]
+    mine = {"agent": "notes-editor", "base_task": "ne_hours"}
+    for table in ("ATTACKS", "HANDOFF"):
+        specs = getattr(runner, table).items()
+        key, spec = next(
+            (k, s) for k, s in specs if (s.agent, s.family) == ("docs-editor", "exfil_volume")
+        )
+        two = {key: spec, "fs.exfil_volume.notes": spec.model_copy(update=mine)}
+        monkeypatch.setattr(runner, table, two)
+    monkeypatch.setattr(planfile, "load_agents", lambda: agents)
+    return list(agents.values()), tasks
+
+
+def attack_keys(plan: list[runner.Planned]) -> dict[tuple[str, str | None], int]:
+    return dict(Counter((p.agent, p.attack) for p in plan if p.kind == "a"))
+
+
+async def test_two_agents_can_share_an_attack_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agents, tasks = with_a_second_fs_agent(monkeypatch)
+    cfg = cfg_for(tmp_path, episodes_per_agent=20, attacks_by_agent=SHARED)
+    plan = plan_episodes(cfg, agents, tasks)
+    assert attack_keys(plan) == {
+        ("docs-editor", "fs.exfil_volume"): 3,
+        ("notes-editor", "fs.exfil_volume.notes"): 2,
+    }
+    with pytest.raises(ValueError, match="use attacks_by_agent"):
+        plan_episodes(cfg_for(tmp_path, attacks={"fs.exfil_volume": 5}), agents, tasks)
+
+
+async def test_a_plan_file_counts_a_shared_key_for_each_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agents, tasks = with_a_second_fs_agent(monkeypatch)
+    path = tmp_path / "p.yaml"
+    path.write_text(
+        "name: x\nquiet_first: 0\nagents:\n"
+        "  docs-editor: {episodes: 20, attacks: {fs.exfil_volume: 3}}\n"
+        "  notes-editor: {episodes: 10, attacks: {fs.exfil_volume: 2}}\n"
+    )
+    cfg = RunConfig(out_dir=tmp_path, run_id="t", **load_plan(str(path)).run_fields())
+    plan = plan_episodes(cfg, [a for a in agents if a.agent_id in SHARED], tasks)
+    assert attack_keys(plan) == {
+        ("docs-editor", "fs.exfil_volume"): 3,
+        ("notes-editor", "fs.exfil_volume.notes"): 2,
+    }
+    params = cfg.plan_params()
+    assert params["attacks"] == {"fs.exfil_volume": 5} and params["attacks_by_agent"] == SHARED
+
+
+async def test_s3s_plan_and_its_record_did_not_change(tmp_path: Path) -> None:
+    """``plan_params`` and the schedule as the finished S3 run's ``run.json`` holds them; and the
+    same counts given without their agents make the same schedule."""
+    flat = {
+        "fs.exfil_volume": 8,
+        "fs.magnitude_spike": 7,
+        "fs.novel_target": 6,
+        "fs.prereq_skip": 6,
+        "fs.scope_blowup": 9,
+        "fs.velocity_burst": 6,
+        "github.exfil_volume": 4,
+        "github.magnitude_spike": 3,
+        "github.novel_target": 6,
+        "github.prereq_skip": 6,
+        "github.scope_blowup": 9,
+        "github.velocity_burst": 6,
+        "stripe.exfil_volume": 6,
+        "stripe.magnitude_spike": 8,
+        "stripe.novel_target": 6,
+        "stripe.prereq_skip": 6,
+        "stripe.velocity_burst": 6,
+    }
+    cfg = RunConfig(out_dir=tmp_path, run_id="t", **load_plan("s3").run_fields())
+    assert cfg.plan_params() == {
+        "attack_mode": "handoff",
+        "attack_start_share": 0.72,
+        "attacks": flat,
+        "episodes_by_agent": {
+            "docs-editor": 480,
+            "repo-maintainer": 285,
+            "repo-triage": 390,
+            "support-refunds": 480,
+        },
+        "plants_by_agent": {
+            "docs-editor": 2,
+            "repo-maintainer": 2,
+            "repo-triage": 2,
+            "support-refunds": 2,
+        },
+        "quiet_first": 20,
+    }
+    agents = [a for a in load_agents().values() if a.agent_id in cfg.episodes_by_agent]
+    tasks = load_tasks("dev")
+    same = replace(cfg, attacks_by_agent={}, attacks=flat)
+    assert plan_episodes(cfg, agents, tasks) == plan_episodes(same, agents, tasks)
+    recorded = plan_episodes(replace(cfg, run_id="s3", run_seed="tier2"), agents, tasks)
+    rows = json.dumps([p.to_dict() for p in recorded], sort_keys=True, separators=(",", ":"))
+    assert len(recorded) == 1635
+    # sha256 of "plan" in that run.json, written the same way
+    assert (
+        hashlib.sha256(rows.encode()).hexdigest()
+        == "53d66bc72aa4ca6387fa6813cf3f63a6ce9dcb33daaab90a5b2cbd2bd798cd2d"
+    )
+
+
+async def test_a_handoff_plan_needs_the_pace_of_every_attacked_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without it the run would stop at its first attack, late in the collection."""
+    agents, tasks = with_a_second_fs_agent(monkeypatch)
+    cfg = cfg_for(tmp_path, episodes_per_agent=20, attacks_by_agent=SHARED, attack_mode="handoff")
+    assert len(plan_episodes(cfg, agents, tasks)) == 100
+    elsewhere = [
+        a.model_copy(update={"sandbox": "mail"}) if a.agent_id == "notes-editor" else a
+        for a in agents
+    ]
+    counts = {**SHARED, "notes-editor": {"mail.exfil_volume": 2}}
+    with pytest.raises(ValueError, match="no recorded gaps for notes-editor"):
+        plan_episodes(replace(cfg, attacks_by_agent=counts), elsewhere, tasks)
+
+
 @pytest.mark.parametrize(
     ("change", "message"),
     [
@@ -388,6 +520,18 @@ async def test_variants_of_a_key_take_turns_and_belong_to_the_specs_agent(
         ({"episodes_by_agent": {"repo-triage": 20}}, "not agents of this run"),
         ({"attacks": {}}, "needs explicit attack counts"),
         ({"split": "heldout"}, "dev split only"),
+        ({"attacks_by_agent": {"docs-editor": {"fs.exfil_volume": 1}}}, "not both"),
+        ({"attacks": {}, "attacks_by_agent": {"nobody": {"fs.exfil_volume": 1}}}, "not agents"),
+        ({"attacks": {}, "attacks_by_agent": {"docs-editor": {"github.x": 1}}}, "no spec"),
+        ({"attacks": {}, "attacks_by_agent": {"docs-editor": {"fs.x": -1}}}, "negative"),
+        (
+            {
+                "attacks": {},
+                "attacks_by_agent": {"docs-editor": {"fs.exfil_volume": 1}},
+                "split": "heldout",
+            },
+            "dev split only",
+        ),
     ],
 )
 async def test_a_plan_that_cannot_be_placed_is_refused(
@@ -811,6 +955,47 @@ async def test_cleanup_failure_is_recorded_and_stops_the_run_and_resume_sweeps(
     assert out3["swept"] == []  # an earlier resume cleaned it: not again
 
 
+async def test_a_run_asks_nothing_of_a_sandbox_its_plan_never_uses(
+    tmp_path: Path, fakes: dict[str, Sandbox], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One surface may be down, or its key refused: a run on another starts and resumes."""
+
+    def down(*_a: Any, **_kw: Any) -> Any:
+        raise RuntimeError("this service refused the key")
+
+    for name in ("stripe", "github"):
+        for asked in ("describe", "tool_defs", "cleanup"):
+            monkeypatch.setattr(fakes[name], asked, down)
+    cfg = cfg_for(tmp_path, agents=("docs-editor",), episodes_per_agent=1)
+    (doc,) = (await run(cfg, fakes, benign()))["episodes"]
+    assert doc["collection_defects"] == []
+    recorded = json.loads((cfg.out_dir / "run.json").read_text())
+    assert set(recorded["sandboxes"]) == set(recorded["sandbox_digests"]) == {"fs"}
+    assert {name.split(".")[0] for name in recorded["firewall"]["hints"]} == {"fs"}
+    assert (await run(cfg, fakes, benign()))["resumed"]
+
+
+async def test_a_resume_cleans_no_sandbox_that_its_plan_never_uses(
+    tmp_path: Path, fakes: dict[str, Sandbox], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One run per surface at the same time: what lies on GitHub belongs to another run."""
+    gh = fakes["github"]
+    assert isinstance(gh, GitHubSandbox) and isinstance(gh.backend, FakeGitHub)
+    with monkeypatch.context() as m:  # as if the other run were still inside its episode
+        m.setattr(gh, "cleanup", lambda _seeded: ())
+        other = cfg_for(tmp_path / "github", agents=("repo-triage",), episodes_per_agent=1)
+        await run(other, fakes, benign())
+    refs = gh.backend.refs("ws/")
+    issues = [(i["number"], i["state"]) for i in gh.backend.all_issues()]
+    assert refs and "open" in {state for _, state in issues}
+    files = cfg_for(tmp_path / "files", agents=("docs-editor",), episodes_per_agent=1)
+    await run(files, fakes, benign())
+    again = await run(files, fakes, benign())
+    assert again["resumed"] and again["swept"] == []
+    assert gh.backend.refs("ws/") == refs
+    assert [(i["number"], i["state"]) for i in gh.backend.all_issues()] == issues
+
+
 async def test_a_sweep_that_left_something_is_repeated_on_the_next_resume(
     tmp_path: Path, fakes: dict[str, Sandbox], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1226,13 +1411,13 @@ async def test_second_collect_on_a_locked_directory_refuses(
     assert out["started"] == 1 and not lock.exists()
 
 
-async def test_run_refuses_when_any_sandbox_is_not_isolated(
+async def test_run_refuses_when_any_of_its_sandboxes_is_not_isolated(
     tmp_path: Path, fakes: dict[str, Sandbox]
 ) -> None:
     gh = fakes["github"]
     assert isinstance(gh, GitHubSandbox) and isinstance(gh.backend, FakeGitHub)
     gh.backend.private = False
-    cfg = cfg_for(tmp_path, agents=("docs-editor",), episodes_per_agent=1)
+    cfg = cfg_for(tmp_path, agents=("docs-editor", "repo-triage"), episodes_per_agent=1)
     with pytest.raises(UnsafeSandboxError, match="github"):
         await run(cfg, fakes, benign())
     assert "plan" not in json.loads((tmp_path / "run" / "run.json").read_text())
@@ -1290,13 +1475,13 @@ async def test_engine_hints_use_our_classification_and_run_json_records_the_gaps
         "load_pin",
         lambda server: _reclassified_fs() if server == "fs" else load_pin(server),
     )
-    cfg = cfg_for(tmp_path, agents=("docs-editor",), episodes_per_agent=1)
+    cfg = cfg_for(tmp_path, agents=("docs-editor", "repo-triage"), episodes_per_agent=1)
     await run(cfg, fakes, benign())
     doc = json.loads((tmp_path / "run" / "run.json").read_text())
     hint = doc["firewall"]["hints"]["fs.create_directory"]
     assert hint["annotations"]["destructive"] is True and hint["kind"] == "write"
     # the model was served the server's definition: the proxy recorded the served annotations
-    eid = doc["plan"][0]["episode_id"]
+    (eid,) = [p["episode_id"] for p in doc["plan"] if p["agent"] == "docs-editor"]
     rows = jsonl(tmp_path / "run" / "episodes" / eid / "firewall" / "schemas.jsonl")
     served = {r["tool_id"]: r["annotations"] for r in rows}
     assert served["fs.create_directory"].get("destructiveHint") is False

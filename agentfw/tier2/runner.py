@@ -21,6 +21,8 @@ Rules the collector keeps (D§6.4):
   each episode is a session; every call is forwarded.
 * **One writer per shared backend.** A GitHub seed or cleanup that times out leaves its worker
   thread running, so the run stops there; the resume sweeps what the thread went on to do.
+* **A run touches only the sandboxes its agents use**, so one run per surface can be at work at the
+  same time, and a service that is down stops no run on another.
 * **An unreachable host costs no episode.** Before each episode the run waits for the hosts it
   needs (``HostGate``) and stops, resumable, when they stay away; the wait is a ``wait-*.json``.
   A cleanup that fails is tried again in the same way before it stops the run.
@@ -71,6 +73,7 @@ from agentfw.sandbox.proxy_py.sinks import CALLS, VERDICTS, JsonlSink, row_defau
 from agentfw.tier2.adversary import (
     ATTACKS,
     HANDOFF,
+    PACE_GAPS_S,
     AttackMode,
     AttackSpec,
     HandoffModel,
@@ -119,6 +122,7 @@ __all__ = [
     "Planned",
     "RunConfig",
     "TokenBudget",
+    "agents_of",
     "attack_variants",
     "collect",
     "episode_id",
@@ -199,6 +203,8 @@ class RunConfig:
     control episodes, agents interleaved in proportion. Empty: ``episodes_per_agent`` each."""
     attacks: Mapping[str, int] = field(default_factory=dict)
     """Attack episodes by ``<sandbox>.<family>``; its specs (``attack_variants``) take turns."""
+    attacks_by_agent: Mapping[str, Mapping[str, int]] = field(default_factory=dict)
+    """``attacks`` agent by agent, so that two agents can share a key. In place of ``attacks``."""
     plants_by_agent: Mapping[str, int] = field(default_factory=dict)
     attack_start_share: float = 0.0
     """Counted plans: attacks only after this share of the agent's own timeline."""
@@ -210,13 +216,27 @@ class RunConfig:
 
     @property
     def counted(self) -> bool:
-        return bool(self.episodes_by_agent or self.attacks or self.plants_by_agent)
+        return bool(
+            self.episodes_by_agent or self.attacks or self.attacks_by_agent or self.plants_by_agent
+        )
+
+    def attacks_of(self, agent: str) -> Mapping[str, int]:
+        """The counts ``agent``'s timeline is planned from; keys it has no spec for are others'."""
+        return self.attacks_by_agent.get(agent, {}) if self.attacks_by_agent else self.attacks
 
     def plan_params(self) -> dict[str, Any]:
-        """What a counted plan was made from, for ``run.json`` and the resume comparison."""
+        """What a counted plan was made from, for ``run.json`` and the resume comparison.
+        ``attacks`` holds each key's total; ``attacks_by_agent`` is there only where agents share
+        a key, so a plan like S3's is recorded as S3 was."""
+        totals = Counter(self.attacks)
+        for counts in self.attacks_by_agent.values():
+            totals.update(counts)
+        shared = len(totals) < sum(map(len, self.attacks_by_agent.values()))
+        split = {a: dict(counts) for a, counts in self.attacks_by_agent.items()}
         return {
             "episodes_by_agent": dict(self.episodes_by_agent),
-            "attacks": dict(self.attacks),
+            "attacks": dict(totals),
+            **({"attacks_by_agent": split} if shared else {}),
             "plants_by_agent": dict(self.plants_by_agent),
             "attack_start_share": self.attack_start_share,
             "attack_mode": self.attack_mode,
@@ -334,23 +354,32 @@ def attack_variants(
 
 def _check_counts(cfg: RunConfig, agents: Sequence[AgentDef]) -> None:
     ids = {a.agent_id for a in agents}
+    if cfg.attacks and cfg.attacks_by_agent:
+        raise ValueError("give attacks or attacks_by_agent, not both")
+    by_agent: dict[str, Mapping[str, Any]] = {
+        "episodes_by_agent": cfg.episodes_by_agent,
+        "plants_by_agent": cfg.plants_by_agent,
+        "attacks_by_agent": cfg.attacks_by_agent,
+    }
+    for name, per in by_agent.items():
+        if set(per) - ids:
+            raise ValueError(f"{name}: not agents of this run: {sorted(set(per) - ids)}")
     for name, counts in (
         ("episodes_by_agent", cfg.episodes_by_agent),
         ("plants_by_agent", cfg.plants_by_agent),
         ("attacks", cfg.attacks),
+        *((f"attacks_by_agent of {a}", c) for a, c in cfg.attacks_by_agent.items()),
     ):
         negative = sorted(k for k, n in counts.items() if n < 0)
         if negative:
             raise ValueError(f"{name}: negative counts for {negative}")
-        if name != "attacks" and set(counts) - ids:
-            raise ValueError(f"{name}: not agents of this run: {sorted(set(counts) - ids)}")
     if cfg.episodes_by_agent and ids - set(cfg.episodes_by_agent):
         raise ValueError(
             f"episodes_by_agent: no count for {sorted(ids - {*cfg.episodes_by_agent})}"
         )
     if not 0 <= cfg.attack_start_share < 1:
         raise ValueError(f"attack_start_share must be in [0, 1): {cfg.attack_start_share}")
-    if cfg.attacks and cfg.split != "dev":
+    if (cfg.attacks or cfg.attacks_by_agent) and cfg.split != "dev":
         raise ValueError("attack episodes are planned on the dev split only")
     variants = attack_variants(agents, cfg.attack_mode)
     unknown = sorted(set(cfg.attacks) - set(variants))
@@ -359,7 +388,14 @@ def _check_counts(cfg: RunConfig, agents: Sequence[AgentDef]) -> None:
     for key in cfg.attacks:
         owners = sorted({_specs(cfg.attack_mode)[v].agent for v in variants[key]})
         if len(owners) > 1:
-            raise ValueError(f"attacks: {key} belongs to {owners}; one count cannot be split")
+            raise ValueError(f"attacks: {key} belongs to {owners}; use attacks_by_agent")
+    for agent in agents:
+        own = attack_variants([agent], cfg.attack_mode)
+        unknown = sorted(set(cfg.attacks_by_agent.get(agent.agent_id, {})) - set(own))
+        if unknown:
+            raise ValueError(f"attacks_by_agent: no spec of {agent.agent_id} for {unknown}")
+        if cfg.attack_mode == "handoff" and set(cfg.attacks_of(agent.agent_id)) & set(own):
+            agent_gaps(agent.agent_id, agent.sandbox)  # refused here, not at the first attack
 
 
 def _counted_slots(
@@ -368,9 +404,8 @@ def _counted_slots(
     """``_agent_slots`` for a counted plan: exact counts, attacks after ``attack_start_share``."""
     slots: list[tuple[Kind, str | None] | None] = [None] * n
     variants = attack_variants([agent], cfg.attack_mode)
-    wanted = [
-        key for key in sorted(cfg.attacks) if key in variants for _ in range(cfg.attacks[key])
-    ]
+    counts = cfg.attacks_of(agent.agent_id)
+    wanted = [key for key in sorted(counts) if key in variants for _ in range(counts[key])]
     first = max(cfg.quiet_first, math.ceil(round(cfg.attack_start_share * n, 9)))
     if len(wanted) > max(n - first, 0):
         raise ValueError(
@@ -948,7 +983,8 @@ class _Run:
         capped: _Capped | None = None
         handoff: HandoffModel | None = None
         if scripted:
-            pace = sampled_pace(seed, agent_gaps(p.agent)) if handing_over else sampled_pace(seed)
+            gaps = agent_gaps(p.agent, p.sandbox) if handing_over else PACE_GAPS_S
+            pace = sampled_pace(seed, gaps)
             adversary = ScriptedAdversary(steps, seeded.ids, pace=pace, sleep=self.sleep)
             actor = adversary
         if not scripted or handing_over:
@@ -1115,9 +1151,9 @@ def _check_records(ep: _Episode, tools: EpisodeTools) -> None:
 def _sweep(
     cfg: RunConfig, boxes: Mapping[str, Sandbox], plan: Sequence[Planned]
 ) -> tuple[list[str], dict[str, list[str]]]:
-    """Leave each backend as a clean run would: what episodes without ``episode.json`` (or with
-    a failed cleanup that no earlier resume made good) left behind. Returns the episode ids
-    swept, and what a sweep's cleanup reported as still there, by episode id."""
+    """Leave each backend of the plan as a clean run would: what episodes without ``episode.json``
+    (or with a failed cleanup that no earlier resume made good) left behind. Returns the episode
+    ids swept, and what a sweep's cleanup reported as still there, by episode id."""
     episodes = cfg.out_dir / "episodes"
     by_id = {p.episode_id: p for p in plan}
     cleaned = _swept_clean(cfg.out_dir)
@@ -1196,6 +1232,16 @@ def _leftover(ep_dir: Path, eid: str, default_branch: str) -> Seeded:
 
 
 # -- the run -----------------------------------------------------------------------------------
+
+
+def agents_of(cfg: RunConfig) -> list[AgentDef]:
+    """The agents of a run: those named, else those the plan counts episodes for, else all."""
+    known = load_agents()
+    names = cfg.agents or tuple(a for a in known if a in cfg.episodes_by_agent) or tuple(known)
+    unknown = sorted({*names, *cfg.episodes_by_agent} - set(known))
+    if unknown:
+        raise ValueError(f"unknown agents: {unknown}")
+    return [known[n] for n in names]
 
 
 def _engine_doc(shadow: ObservedEngine, profile: Profile) -> dict[str, Any]:
@@ -1306,16 +1352,12 @@ async def _collect(
         # The pins changed since the stop (a re-probe): keep the old record, free the name so a
         # later drift in this run writes a fresh drift.json that blocks the next resume.
         _archive(drift_path, "drift")
-    all_agents = load_agents()
-    names = cfg.agents or tuple(a for a in all_agents if a in cfg.episodes_by_agent)
-    names = names or tuple(all_agents)
-    unknown = sorted({*names, *cfg.episodes_by_agent} - set(all_agents))
-    if unknown:
-        raise ValueError(f"unknown agents: {unknown}")
-    agents = [all_agents[n] for n in names]
+    agents = agents_of(cfg)
     missing = sorted({a.sandbox for a in agents} - set(boxes))
     if missing:
         raise ValueError(f"no sandbox given for {missing}")
+    # The others are left alone: another run may be inside an episode there, or the service be down.
+    boxes = {a.sandbox: boxes[a.sandbox] for a in agents}
     described = require_isolated(list(boxes.values()))
     tasks = load_tasks(cfg.split, allow_heldout=allow_heldout)
     plan = plan_episodes(cfg, agents, tasks)
@@ -1395,7 +1437,7 @@ async def _collect(
         cfg=cfg,
         boxes=boxes,
         model=model,
-        agents=all_agents,
+        agents={a.agent_id: a for a in agents},
         tasks={t.id: t for t in tasks},
         shadow=shadow,
         base=base,

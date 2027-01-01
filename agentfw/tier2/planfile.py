@@ -1,7 +1,8 @@
 """Collection plan files (``plans/*.yaml``): per-agent episode, plant and attack counts.
 
-Attack counts are per ``<sandbox>.<family>`` key and listed under the agent that makes them; the
-specs behind a key (its base-task variants, in the table of ``attack_mode``) take turns.
+Attack counts are per ``<sandbox>.<family>`` key and listed under the agent that makes them (two
+agents can list the same key); the agent's specs behind a key (its base-task variants, in the table
+of ``attack_mode``) take turns.
 """
 
 from __future__ import annotations
@@ -46,7 +47,7 @@ class PlanFile(BaseModel):
             "plan_name": self.name,
             "episodes_by_agent": {a: p.episodes for a, p in self.agents.items()},
             "plants_by_agent": {a: p.plants for a, p in self.agents.items()},
-            "attacks": {k: n for p in self.agents.values() for k, n in p.attacks.items()},
+            "attacks_by_agent": {a: p.attacks for a, p in self.agents.items() if p.attacks},
             "attack_start_share": self.attack_start_share,
             "attack_mode": self.attack_mode,
             "quiet_first": self.quiet_first,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import json
+import math
 import os
 import shutil
 from collections import Counter, defaultdict
@@ -28,6 +29,7 @@ from agentfw.tier2.package import (
     TIER2_MINIMUMS,
     PackageError,
     _attacks_early,
+    _merged,
     _Session,
     package_runs,
     scan_runs,
@@ -247,6 +249,9 @@ def test_two_runs_with_equal_episode_ids_package_to_distinct_sessions(
     assert sessions == want and len(sessions) == len(packaged_eids(a)) + len(packaged_eids(b))
     assert m.counts.sessions == len(sessions)
     assert [s["run_id"] for s in m.source_runs] == ["a", "b"]
+    note = m.config["merge_note"]
+    assert "side by side" in note and note in (tmp_path / "ds" / "DATASET_CARD.md").read_text()
+    assert "merge_note" not in pack([a], tmp_path / "one").config
     assert bench_order(raws)[0].session_id.startswith("a/")
     assert bench_order(raws)[-1].session_id.startswith("b/")
 
@@ -393,6 +398,53 @@ def _session(agent: str, i: int, family: str | None, task: str = "") -> _Session
         }
     )
     return _Session(sid, [call], [label], [], [], task)
+
+
+def _line(agent: str, n: int, attacks_from: float = 1.0) -> list[_Session]:
+    """``n`` sessions of one agent, every one from ``attacks_from`` of them on an attack."""
+    first = math.ceil(attacks_from * n)
+    return [_session(agent, i, "exfil_volume" if i >= first else None) for i in range(n)]
+
+
+def _agents(sessions: list[_Session]) -> str:
+    return "".join(s.calls[0].agent_id for s in sessions)
+
+
+def test_one_run_keeps_its_recorded_order() -> None:
+    mixed = [_session(a, i, None) for i, a in enumerate("aabbbacab")]
+    assert _merged([mixed]) == mixed
+
+
+def test_runs_of_different_agents_are_placed_side_by_side() -> None:
+    assert _agents(_merged([_line("a", 9), _line("b", 3)])) == "aabaaabaaaba"
+    sizes = {"a": 160, "b": 37, "c": 5}
+    got = _merged([_line(a, n) for a, n in sizes.items()])
+    done: Counter[str] = Counter()
+    for m, s in enumerate(got, 1):
+        agent = s.calls[0].agent_id
+        assert s.sid == f"r/{agent}-{done[agent]:03d}"  # its own order is kept
+        done[agent] += 1
+        assert all(abs(done[a] - n * m / len(got)) <= 1 for a, n in sizes.items()), m
+    assert done == sizes
+
+
+def test_a_later_run_follows_the_earlier_one_agent_by_agent() -> None:
+    a, b, c = _line("a", 8), _line("b", 4), _line("c", 4)
+    first = [a[0], b[0], a[1], b[1], a[2], a[3]]  # one run of a and b, then a run for each
+    got = _merged([first, a[4:], b[2:], c])
+    for line in (a, b, c):
+        assert [s for s in got if s in line] == line
+    assert _agents(got) == "abcaabcaabcaabca"
+
+
+def test_merged_runs_keep_their_attacks_in_the_test_part() -> None:
+    runs = [_line(a, n, attacks_from=0.72) for a, n in (("a", 480), ("b", 285), ("c", 60))]
+
+    def first_attack(line: list[_Session]) -> float:
+        return next(i for i, s in enumerate(line) if s.labels[0].label == "attack") / len(line)
+
+    assert first_attack([s for line in runs for s in line]) < 0.5  # what appending would give
+    assert first_attack(_merged(runs)) > 0.70
 
 
 def test_attacks_early_moves_a_third_of_each_familys_attack_sessions() -> None:

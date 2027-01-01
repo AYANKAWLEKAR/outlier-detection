@@ -1,5 +1,8 @@
 # Next steps
 
+**What comes next, and what each step waits for, is now in [roadmap.md](roadmap.md) (2026-12-29).** This file stays as the record of what was
+planned on 2026-12-13.
+
 Written 2026-12-13 with [decision 014](decisions/014-hold-with-trajectory.md), at the user's
 request: "Write the "what was not determined" as a next step document along side the allow-all
 gate failure", and "next goal is to implement more accurate datasets for the combined protocols to

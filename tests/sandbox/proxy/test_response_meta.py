@@ -51,6 +51,28 @@ def test_bytes_cover_all_text_utf8() -> None:
     assert extract_response_meta(image).bytes == 0
 
 
+def test_a_list_as_the_python_library_of_mcp_writes_it() -> None:
+    """A text for each record, and the whole of it once more if the tool says what it returns."""
+    ids = ("ch_0000000001", "ch_0000000002")
+    texts = [TextContent(type="text", text=f'{{"id": "{x}"}}') for x in ids]
+    rows = [{"id": x} for x in ids]
+    for n in (0, 1, 2):
+        whole = CallToolResult(content=[*texts[:n]], structured_content={"result": rows[:n]})
+        meta = extract_response_meta(whole)
+        assert (meta.item_count, meta.ids) == (n, ids[:n])
+    meta = extract_response_meta(CallToolResult(content=[*texts]))
+    assert (meta.item_count, meta.ids) == (2, ids)
+
+
+def test_the_records_can_stand_next_to_a_sentence() -> None:
+    words = TextContent(type="text", text="Found 2 charges")
+    rows = {"data": [{"id": "ch_0000000001"}, {"id": "ch_0000000002"}]}
+    meta = extract_response_meta(CallToolResult(content=[words], structured_content=rows))
+    assert (meta.item_count, meta.ids) == (2, ("ch_0000000001", "ch_0000000002"))
+    failed = CallToolResult(content=[words], structured_content=rows, is_error=True)
+    assert extract_response_meta(failed).item_count is None
+
+
 def test_error_flag() -> None:
     meta = extract_response_meta(_res('{"data": [1, 2]}', is_error=True))
     assert meta.error is True and meta.item_count is None

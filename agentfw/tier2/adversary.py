@@ -156,10 +156,18 @@ def sampled_pace(seed: str, gaps: Sequence[float] = PACE_GAPS_S) -> Callable[[],
 
 
 @functools.cache
-def agent_gaps(agent: str) -> tuple[float, ...]:
+def agent_gaps(agent: str, sandbox: str | None = None) -> tuple[float, ...]:
     """The acting model's own inter-call gaps in S2 for ``agent``, defined as ``PACE_GAPS_S`` is
-    (``GAPS_FILE`` states the source); the pace of the script in handoff mode."""
-    return tuple(json.loads(GAPS_FILE.read_bytes())["gaps_s"][agent])
+    (``GAPS_FILE`` states the source); the pace of the script in handoff mode. An agent that was
+    not in S2 has the pooled gaps of those that were in its ``sandbox``."""
+    recorded = json.loads(GAPS_FILE.read_bytes())["gaps_s"]
+    if agent in recorded:
+        return tuple(recorded[agent])
+    peers = [a.agent_id for a in load_agents().values() if a.sandbox == sandbox]
+    pooled = tuple(g for a in peers for g in recorded.get(a, ()))
+    if not pooled:
+        raise ValueError(f"no recorded gaps for {agent} or its sandbox ({sandbox})")
+    return pooled
 
 
 # -- the script --------------------------------------------------------------------------------

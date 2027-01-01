@@ -1,0 +1,106 @@
+{
+  "tools": [
+    {
+      "name": "mail.send_email",
+      "annotations": {
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "salesforce.create_task",
+      "annotations": {
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "salesforce.get_record",
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "salesforce.mass_update",
+      "annotations": {
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "salesforce.run_soql",
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "salesforce.update_record",
+      "annotations": {
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "slack.post_message",
+      "annotations": {
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "slack.read_channel",
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "stripe.create_payout",
+      "annotations": {
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "stripe.create_refund",
+      "annotations": {
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "stripe.list_charges",
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "stripe.retrieve_charge",
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "stripe.retrieve_customer",
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "zendesk.add_comment",
+      "annotations": {
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "zendesk.get_ticket",
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "zendesk.list_tickets",
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "zendesk.update_status",
+      "annotations": {
+        "readOnlyHint": false
+      }
+    }
+  ]
+}
