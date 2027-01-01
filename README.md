@@ -32,9 +32,7 @@ flowchart LR
     N --> F
     V --> F
     S --> F
-    F --> X[Allow]
-    F --> Y[Ask a person]
-    F --> Z[Block]
+    F --> D[Allow, ask a person<br/>or block]
 ```
 
 | check | asks | would flag, for example |
