@@ -19,6 +19,7 @@ from tests.factories import make_env
 
 TOOL = "stripe.create_refund"
 NEW = "new_agent"
+T0 = 1_700_000_000_000
 
 
 class StubTypes(TypeView):
@@ -110,7 +111,7 @@ def test_money_count_only_gates_direction_and_novelty() -> None:
     pp2 = _pool(cfg, "amount")
     assert pp2.magnitude_ref(TOOL, "amount", "up") is not None
     for _ in range(40):
-        pp2.observe_categorical(TOOL, "currency", "usd")
+        pp2.observe_values(TOOL, "currency", ["usd"], "s1", T0)
     assert pp2.novelty_ref(TOOL, "currency") is None
 
 
@@ -129,7 +130,7 @@ def test_pooled_keys_use_d013_prefixes() -> None:
     store = DictStore()
     pp = PooledPriors(store, cfg)
     pp.observe_numeric(TOOL, "amount", 1.0)
-    pp.observe_categorical(TOOL, "currency", "usd")
+    pp.observe_values(TOOL, "currency", ["usd"], "s1", T0)
     assert key_prior_mag(TOOL, "amount").startswith("p:m:")
     assert key_prior_nov(TOOL, "currency").startswith("p:n:")
     assert isinstance(store.get(key_prior_mag(TOOL, "amount")), MagRecord)
@@ -146,9 +147,9 @@ def _nov_score(pp: PooledPriors | None, cfg: EngineConfig, value: str) -> Detect
 def _nov_pool(cfg: EngineConfig) -> PooledPriors:
     pp = PooledPriors(DictStore(), cfg)
     for i in range(300):
-        pp.observe_categorical(TOOL, "currency", ["usd", "eur", "gbp"][i % 3])
+        pp.observe_values(TOOL, "currency", [["usd", "eur", "gbp"][i % 3]], "s1", T0)
     # a few singletons to make unseen mass non-trivial
-    pp.observe_categorical(TOOL, "currency", "chf")
+    pp.observe_values(TOOL, "currency", ["chf"], "s1", T0)
     return pp
 
 

@@ -471,7 +471,7 @@ def _rows(
             # A denied call was never executed: it has no response for the session to have seen.
             env = before if outcome is Outcome.DENIED else normalize(raw, tracker)
             engine.update(env, outcome)
-            tracker.observe(env)
+            tracker.observe(env, outcome)
             traj = res.trajectory
             op = recorded.args.get("stripe_api_operation_id")
             rows.append(

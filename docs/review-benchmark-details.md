@@ -34,8 +34,9 @@ oracle-reviewer approval loop (labels act as a perfect human reviewer → optimi
 allow-all counterpart is the second row of the table above. Its "Per-family recall" table is
 measured at the per-agent FPR@95 operating point (benign FPR about 0.49), so its recall is not the
 gate; the gate cells are in its "Tier-1 gate preview" section, at the live thresholds. Its latency
-line was measured during the loaded leaderboard build and is not a latency result; `Engine.score`
-p99 after Amendment A1 has not been measured on an idle machine.
+line was measured during the loaded leaderboard build and is not a latency result. On a laptop at
+rest `Engine.score` takes 126 µs at the 99th percentile with the default engine
+([timing](decisions/evidence/tier2-triage/opt-in-profiles/timing.txt)).
 
 <!-- report:start -->
 ### Benchmark report

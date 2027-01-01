@@ -19,6 +19,11 @@ mode, and :data:`PROTOCOL_LABELS` holds the label each report must carry. Modes 
   (decision ``BLOCK`` or ``REQUIRE_APPROVAL``) is ``APPROVED`` if benign and ``DENIED`` if labelled
   ``attack``; unflagged envelopes are ``ALLOWED`` unseen (missed attacks are learned). It reads the
   labels of flagged envelopes only (the reviewer's verdict).
+* ``outcomes="unattended"``: real blocks and nobody to answer a question: ``BLOCKED`` for every
+  flagged envelope. A call that waits for an approval does not run, so nothing is learned from it.
+* ``outcomes="shadow"``: shadow first, then real blocks. As ``"allow"`` in the train part of the
+  split, from the test part on as ``"unattended"``. What an operator sees who turns blocking on
+  after a trial period and leaves the questions unanswered.
 * ``outcomes="oracle"``: ``BLOCKED`` for every envelope labelled ``attack``, else ``ALLOWED``. It
   reads every label, so it is a diagnostic upper bound only, never a reported benchmark number.
 
@@ -34,9 +39,8 @@ Score views (``score_view``, Task 2.2 of the Tier-2 plan, D§6.5):
   under allow-all it gives the same rows in both views; the view matters for refused calls and
   for detectors that read the response. Live datasets are replayed this way.
 
-Judge the read rule (``seq_read_index``) with ``pre_response`` only: ``full`` puts the recorded
-response of a denied or blocked read into the session's read index, so what a refused read named
-counts as read.
+A refused call never counts as a look-up in either view (``SessionTracker.observe``), also where
+its recorded response is learned from in the ``full`` one.
 """
 
 from __future__ import annotations
@@ -48,7 +52,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, fields
 from pathlib import Path
 from time import perf_counter_ns
-from typing import Any, Literal, TypeGuard
+from typing import Any, Literal, TypeGuard, get_args
 
 import numpy as np
 import orjson
@@ -56,7 +60,14 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from agentfw.bench.protocol import BatchFit, Detector
-from agentfw.core.envelope import ActionEnvelope, Decision, Label, Outcome, RawCall
+from agentfw.core.envelope import (
+    REFUSED,
+    ActionEnvelope,
+    Decision,
+    Label,
+    Outcome,
+    RawCall,
+)
 from agentfw.core.normalize import SessionTracker, normalize
 
 __all__ = [
@@ -75,25 +86,36 @@ __all__ = [
     "replay",
     "is_outcome_mode",
     "protocol_label",
+    "stops",
     "write_score_table",
 ]
 
 Split = Literal["train", "test", "calibration"]
-OutcomeMode = Literal["allow", "enforce", "review", "oracle"]
-OUTCOME_MODES: tuple[OutcomeMode, ...] = ("allow", "enforce", "review", "oracle")
+OutcomeMode = Literal["allow", "enforce", "unattended", "shadow", "review", "oracle"]
+OUTCOME_MODES: tuple[OutcomeMode, ...] = get_args(OutcomeMode)
 #: The benchmark protocol (user decision 2026-11-10, decision 008): the oracle-reviewer loop.
 BENCH_OUTCOMES: OutcomeMode = "review"
 #: The label every report header, leaderboard row or table using a mode must carry (verbatim).
 PROTOCOL_LABELS: dict[OutcomeMode, str] = {
     "allow": "spec §5.2 allow-all",
     "enforce": "outcomes=enforce: not the spec 5.2 allow-all protocol",
+    "unattended": "real blocks; nobody answers a question, so it stops the call: not the spec 5.2 "
+    "allow-all protocol",
+    "shadow": "shadow, then real blocks from the test part on; nobody answers a question, so it "
+    "stops the call: not the spec 5.2 allow-all protocol",
     "review": "oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)",
     "oracle": "diagnostic upper bound (reads every label) → optimistic",
 }
 _FLAGGED = frozenset({Decision.BLOCK, Decision.REQUIRE_APPROVAL})
 ScoreView = Literal["full", "pre_response"]
 SCORE_VIEWS: tuple[ScoreView, ...] = ("full", "pre_response")
-_REFUSED = frozenset({Outcome.DENIED, Outcome.BLOCKED})
+
+
+def stops(outcomes: OutcomeMode, split: str, decision: str | None) -> bool:
+    """Whether ``decision`` keeps a call of the ``split`` part from running where nobody reviews."""
+    if outcomes == "unattended" or (outcomes == "shadow" and split == "test"):
+        return decision in _FLAGGED
+    return outcomes == "enforce" and decision == Decision.BLOCK
 
 
 def is_outcome_mode(x: object) -> TypeGuard[OutcomeMode]:
@@ -164,6 +186,9 @@ class ScoreRow:
     # ``br_mode="modulate"``); None when unscored or the detector has no trajectory. With
     # ``per_detector_json`` it recomputes the call's contributors (F8 audit, T-50).
     threshold_eff: float | None = None
+    # The rule whose break turned an approval into a block (``TrajectoryInfo.rule_block``:
+    # "read" or "lookup"); None when none did, when unscored, and in tables saved before it.
+    rule_block: str | None = None
 
 
 def _order(r: RawCall) -> tuple[int, str, int]:
@@ -278,6 +303,7 @@ def replay(
         maturity: str | None = None
         regime: str | None = None
         threshold_eff: float | None = None
+        rule_block: str | None = None
         outcome = Outcome.ALLOWED
         flagged = False
         if scored:
@@ -300,7 +326,8 @@ def replay(
                 session_verdict = None if verdict is None else verdict.value
                 maturity, regime = res.trajectory.maturity, res.trajectory.regime
                 threshold_eff = res.trajectory.threshold_eff
-            if outcomes == "enforce" and res.decision is Decision.BLOCK:
+                rule_block = res.trajectory.rule_block
+            if stops(outcomes, assignment[env.envelope_id], decision):
                 outcome = Outcome.BLOCKED
         lab = labels.get(env.envelope_id)
         is_attack = lab is not None and lab.label == "attack"
@@ -337,12 +364,13 @@ def replay(
                 maturity=maturity,
                 regime=regime,
                 threshold_eff=threshold_eff,
+                rule_block=rule_block,
             )
         )
-        if pre and outcome not in _REFUSED:
+        if pre and outcome not in REFUSED:
             env = normalize(r, tracker)  # the call with its response, for update and the tracker
         detector.update(env, outcome)
-        tracker.observe(env)
+        tracker.observe(env, outcome)
         obs[key] += 1
     # Local import: session_metrics reads ScoreRow from this module (an import cycle at load time).
     from agentfw.bench.session_metrics import session_labels

@@ -27,9 +27,9 @@ The user's instruction of 2026-12-19, verbatim:
    text planted where a real Sonnet agent reads it; scripted attack calls really executed on the
    sandboxes (refunds in Stripe test mode; pushes, merges and comments in the sandbox
    repository; deletes in a temporary directory); and four agents. **Approved by the user on
-   2026-12-19**, in these words: "yes to real attacks. Github repo is agent-sandbox, key is in
-   .env in this branch, continue building. New collection size sounds good". The S2 sizing rule
-   of design section 7 was agreed in the same message.
+   2026-12-19**, in these words: "yes to real attacks. Github repo is [the name of our private
+   sandbox repository], key is in .env in this branch, continue building. New collection size
+   sounds good". The S2 sizing rule of design section 7 was agreed in the same message.
 
 ## The model
 

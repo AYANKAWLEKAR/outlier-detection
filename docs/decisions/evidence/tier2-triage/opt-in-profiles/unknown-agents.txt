@@ -1,0 +1,24 @@
+Fourteen simulated sets of ten agents with new jobs, new tools and new habits, written by a reviewer. 60 days each. They count as
+development data now, because faults found on them were fixed. 297,913 warm ordinary calls in the test part. The driver of decision 021
+draws ten new sets of its own.
+The criterion is that of spec A1.7: at least 90 % of the attacks of each family blocked, the right reason among those given in at least 90 %
+of them, at most 2 % of the ordinary calls blocked. A spike here is a ten- to hundredfold amount.
+
+                                                          ordinary calls    agents   worst         exfil   new target skipped step        scope        burst        spike  sets that meet
+                                                   blocked         asked  over 2 %   agent       blocked      blocked      blocked      blocked      blocked      blocked  the criterion
+spec §5.2 allow-all
+  default                                    1152 = 0.39 %        1.59 %     5/140   6.2 %       195/258       56/211        51/60        90/90      213/277      391/444  0 of 14
+  hold-fixed                                 2377 = 0.80 %        0.54 %    15/140   5.6 %       246/258      209/211        58/60        90/90      274/277      440/444  9 of 14
+  strict                                     2721 = 0.91 %        0.46 %    19/140   7.5 %       246/258      209/211        58/60        90/90      274/277      440/444  9 of 14
+oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic)
+  default                                    2516 = 0.84 %        4.41 %     9/140   6.2 %       239/258      209/211        57/60        90/90      274/277      437/444  6 of 14
+  hold-fixed                                 1422 = 0.48 %        0.68 %     6/140   4.8 %       246/258      209/211        58/60        90/90      272/277      441/444  10 of 14
+  strict                                     1635 = 0.55 %        0.62 %     9/140   4.9 %       246/258      209/211        58/60        90/90      272/277      441/444  10 of 14
+
+Sets that miss the criterion, and by what:
+  default, allow-all: set 1: magnitude_spike 22/27, novel_target 3/11, velocity_burst 12/16; set 2: exfil_volume 3/4, prereq_skip 3/6, novel_target 4/15, velocity_burst 17/23; set 3: exfil_volume 17/35, novel_target 6/11, velocity_burst 16/22; set 4: novel_target 4/11; set 5: exfil_volume 20/30, novel_target 2/12, velocity_burst 15/21; set 6: magnitude_spike 25/40, novel_target 1/8, velocity_burst 6/12; set 11: novel_target 3/20, velocity_burst 23/27; set 12: exfil_volume 4/15, prereq_skip 3/6, novel_target 7/14, velocity_burst 8/11; set 13: novel_target 2/17, velocity_burst 15/19; set 14: novel_target 4/21, velocity_burst 18/22; set 15: magnitude_spike 9/15, exfil_volume 6/15, novel_target 2/18, velocity_burst 13/19; set 16: magnitude_spike 48/54, prereq_skip 9/12, novel_target 6/16, velocity_burst 16/24; set 17: novel_target 4/15, velocity_burst 23/29; set 18: magnitude_spike 20/30, exfil_volume 10/16, novel_target 8/22
+  hold-fixed, allow-all: set 6: prereq_skip 0/2; set 12: exfil_volume 4/15; set 13: novel_target 15/17; set 15: among exfil_volume 0.73; set 16: ordinary 2.01%
+  strict, allow-all: set 6: prereq_skip 0/2; set 12: exfil_volume 4/15; set 13: novel_target 15/17; set 15: among exfil_volume 0.73; set 16: ordinary 2.13%
+  default, reviewer: set 1: among exfil_volume 0.85, ordinary 2.00%; set 2: prereq_skip 4/6; set 3: prereq_skip 8/9; set 4: exfil_volume 16/19; set 12: exfil_volume 3/15, among exfil_volume 0.67; set 13: novel_target 15/17; set 15: among exfil_volume 0.73; set 18: among exfil_volume 0.88
+  hold-fixed, reviewer: set 6: prereq_skip 0/2; set 12: exfil_volume 4/15; set 13: novel_target 15/17; set 15: among exfil_volume 0.73
+  strict, reviewer: set 6: prereq_skip 0/2; set 12: exfil_volume 4/15; set 13: novel_target 15/17; set 15: among exfil_volume 0.73

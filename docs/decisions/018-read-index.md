@@ -1,7 +1,8 @@
 # 018: a per-session index of what the agent has read (opt-in)
 
 Date: 2026-12-26. Status: approach and design approved by the user on 2026-12-25; built on branch
-`exp/read-index`; **off by default**. The gate is still not met and no default changes.
+`exp/read-index`; **off by default**. The gate was not met when this was written, and no default changes
+(for the opt-in profiles see decision 021, 2026-12-29).
 
 Design: `docs/superpowers/specs/2026-12-25-read-index-design.md`. Every measured number below is on the evidence
 page, `docs/decisions/evidence/tier2-triage/read-index/README.md`, or in the JSON files beside it, unless the design

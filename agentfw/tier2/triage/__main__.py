@@ -172,6 +172,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"--configs: unknown {bad}; known: {sorted(allowed)}"
                 + (extra if "llm_judge" in bad else "")
             )
+        if problem := mmod.missing_reference(names):
+            p.error(f"--configs: {problem}")
     c = _Ctx(a.traces, a.live)
     files: dict[str, str | bytes] = {}
     cmd = a.command

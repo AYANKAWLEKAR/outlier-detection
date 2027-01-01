@@ -25,6 +25,7 @@ from agentfw.bench.lag_probe import (
     lag_days,
     lag_detail,
     lag_from_counts,
+    pooled_lag,
     start_ms_of,
 )
 from agentfw.bench.replay import ScoreRow
@@ -253,6 +254,15 @@ def test_lag_band_uses_cal_delta() -> None:
     assert _lag(rows, cal_delta=0.01) == 0
 
 
+@pytest.mark.parametrize(("decision", "days"), [("allow", 0), ("require_approval", W)])
+def test_what_the_engine_decided_counts_not_the_score_alone(decision: str, days: int) -> None:
+    """A question about a tool that is still new has a lower line of its own; a flag is a flag."""
+    rows = _rows([0] * W, [10] * W, "p")
+    for r in rows:
+        r.decision = decision
+    assert _lag(rows) == days
+
+
 def test_lag_detail_is_auditable() -> None:
     probe = _rows([2] * W, [20] * W, "p")
     control = _rows([10] * W, [100] * W, "c")
@@ -273,6 +283,26 @@ def _probe_session_ids(n: int) -> list[str]:
     from agentfw.bench.lag_probe import _is_probe_session
 
     return [s for s in ids if _is_probe_session(s)][:n]
+
+
+def test_pooled_lag_adds_up_the_days_and_the_controls() -> None:
+    def detail(flagged: list[int], control: tuple[int, int]) -> dict[str, Any]:
+        n, hits = control
+        days = flagged + [0] * (WINDOW_DAYS - len(flagged))
+        return {
+            "probe_n": [20] * WINDOW_DAYS,
+            "probe_flagged": days,
+            "control": {"n": n, "flagged": hits, "share": hits / n},
+        }
+
+    late, calm = detail([20] * 5, (100, 0)), detail([0] * 5, (100, 0))
+    assert (pooled_lag([late]), pooled_lag([calm]), pooled_lag([late, calm])) == (5, 0, 5)
+    burst = detail([0] * 10 + [8], (100, 0))  # 8 of 60 are too many, 8 of 120 are not
+    assert (pooled_lag([burst]), pooled_lag([burst, calm])) == (11, 0)
+    used_to_it = detail([0], (300, 60))  # controls: 60 of 400, more than the mean of the shares
+    assert pooled_lag([detail([6] * 21, (100, 0)), used_to_it]) == 0
+    absent = calm | {"probe_n": [0] * WINDOW_DAYS}  # an empty window counts as settled
+    assert pooled_lag([absent]) is None and pooled_lag([calm, absent]) is None
 
 
 def test_attack_sessions_are_excluded_from_probes_and_control() -> None:
@@ -384,6 +414,28 @@ def test_measure_detailed_passes_the_outcome_mode_to_replay(
     assert set(review) == set(default)
     assert measure(tmp_path / "ds", cfg, "review") == {n: int(d["lag"]) for n, d in review.items()}
     assert seen[-1] == "review"
+
+
+def test_measure_detailed_can_score_as_a_live_proxy_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentfw.bench import lag_probe
+    from agentfw.bench.ci_regress import CI_DATASET
+    from agentfw.bench.replay import replay
+    from agentfw.core.config import EngineConfig
+    from agentfw.synth.generate import generate
+
+    generate(CI_DATASET, tmp_path / "ds")
+    views: list[str] = []
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        views.append(kwargs["score_view"])
+        return replay(*args, **kwargs)
+
+    monkeypatch.setattr(lag_probe, "replay", spy)
+    lag_probe.measure_detailed(tmp_path / "ds", EngineConfig())
+    lag_probe.measure_detailed(tmp_path / "ds", EngineConfig(), score_view="pre_response")
+    assert views == ["full", "pre_response"]  # the default is unchanged
 
 
 def test_cli_protocol_flag_writes_the_label(tmp_path: Path) -> None:

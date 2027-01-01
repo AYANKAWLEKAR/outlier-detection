@@ -16,7 +16,7 @@ from agentfw.bench.protocol import Detector
 from agentfw.bench.registry import DETECTORS, make_detector
 from agentfw.bench.replay import ScoreRow, SplitSpec, canonical_hash, replay
 from agentfw.bench.sweeps import PRE_A1_SWITCHES
-from agentfw.core.config import EngineConfig
+from agentfw.core.config import EngineConfig, profile_config
 from agentfw.core.detectors.base import squash
 from agentfw.core.detectors.magnitude import RESP_FIELD
 from agentfw.core.engine import ALL_DETECTORS, Engine
@@ -1292,3 +1292,26 @@ def test_engine_accepts_hold_mode() -> None:
         "cal_skipped_repeat": 0,
         "nov_counted": 0,
     }
+
+
+@pytest.mark.parametrize(
+    "cfg", [EngineConfig(), profile_config("strict")], ids=["default", "strict"]
+)
+@pytest.mark.parametrize(
+    "args",
+    [{"to\ud800": "x"}, {"to": "x\ud800"}, {"to": "x\ud800@acme.example"}, {"to": ["\ud800"]}],
+)
+def test_a_text_that_is_no_unicode_is_learned_and_saved(
+    args: dict[str, Any], cfg: EngineConfig, tmp_path: Path
+) -> None:
+    """JSON from the wire cannot carry half a surrogate pair, a caller of the library can. One such
+    call must not keep everything else the engine learned from being saved."""
+    eng = Engine(cfg, hints={TOOL: ToolHint(kind="write")})
+    for i in range(12):
+        e = env(args, i)
+        eng.score(e)
+        eng.update(e, Outcome.ALLOWED)
+    eng.store.dump(tmp_path / "s.jsonl")
+    again = Engine(cfg, hints={TOOL: ToolHint(kind="write")})
+    again.store.load(tmp_path / "s.jsonl")
+    assert again.score(env({}, 13)).decision is eng.score(env({}, 13)).decision

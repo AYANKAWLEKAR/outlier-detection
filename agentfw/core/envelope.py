@@ -6,7 +6,7 @@ import dataclasses
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Literal, Self
+from typing import TYPE_CHECKING, Any, Final, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -26,11 +26,14 @@ if TYPE_CHECKING:
     from agentfw.core.trajectory.session import SessionVerdict
 
 __all__ = [
+    "REFUSED",
     "ActionEnvelope",
+    "Ask",
     "BaselineSummary",
     "Decision",
     "DetectorResult",
     "DetectorScore",
+    "Executed",
     "FieldType",
     "IdSnapshot",
     "JsonValue",
@@ -45,6 +48,7 @@ __all__ = [
     "RecentCall",
     "Regime",
     "ResponseMeta",
+    "RuleBlock",
     "Scalar",
     "TrajectoryInfo",
     "Verdict",
@@ -59,6 +63,18 @@ Maturity = Literal["mature", "warm", "cold", "bare"]
 #: What the authority ceiling leaves of a capped decision (F8, T-14): a notice in the tool result
 #: (``warn``) or an audit entry only (``inform``).
 Notice = Literal["warn", "inform"]
+#: The rule whose clear break blocks a call (``core.trajectory.rule_block``).
+RuleBlock = Literal["read", "lookup"]
+#: What a person is asked about, and nothing is blocked for. ``EngineConfig.ask_first_time``: the
+#: first use of a tool or an argument (``more``: further questions of that call), a text where
+#: numbers are usual (``text``) or ids, addresses and links (``plain``), a long text where short
+#: ones are, a switch turned the other way; with ``strict_rules`` a write that names nothing that
+#: was looked up (``lookup``). ``EngineConfig.lenient_reads``: more new records in a day than on any
+#: recent one. ``forget_refused`` and ``strict_rules``: an unusually large answer after which a call
+#: was refused already.
+Ask = Literal[
+    "tool", "argument", "more", "text", "plain", "long", "switch", "lookup", "records", "answer"
+]
 
 
 class FieldType(StrEnum):
@@ -75,6 +91,10 @@ class Outcome(StrEnum):
     BLOCKED = "blocked"
     APPROVED = "approved"
     DENIED = "denied"
+
+
+#: The outcomes of a call that never ran.
+REFUSED: Final = frozenset({Outcome.BLOCKED, Outcome.DENIED})
 
 
 class Decision(StrEnum):
@@ -149,6 +169,9 @@ class LedgerRef:
 class PrevResponse:
     tool_id: str
     item_count: int | None
+    # A call was refused after this answer (``Executed``). Under ``strict_rules`` it stays the last
+    # one, and so that it does not stop every later call its size only asks from then on.
+    judged: bool = False
 
 
 @dataclass(slots=True, frozen=True)
@@ -158,7 +181,7 @@ class RecentCall:
     ``delta_i`` is the call's information gain, ``1 - max`` MinHash-Jaccard of its response
     fingerprint against the earlier fingerprints in the ring (1.0 when there are none), or
     ``None`` when the call had no fingerprint. ``new_artifacts`` counts the ledger entries the
-    call created.
+    call created. ``ran``: it was not blocked or denied.
     """
 
     seq_no: int
@@ -168,6 +191,7 @@ class RecentCall:
     error: bool
     delta_i: float | None
     new_artifacts: int
+    ran: bool = True
 
 
 @dataclass(slots=True, frozen=True)
@@ -179,6 +203,17 @@ class IdSnapshot:
         if v in self.exact:
             return True
         return self.bloom is not None and v in self.bloom
+
+
+@dataclass(slots=True, frozen=True)
+class Executed:
+    """What the calls of a session that ran left behind: all but the blocked and denied ones."""
+
+    tools: tuple[str, ...]  # the last ones, as many as ``prior_tools`` holds
+    prev: PrevResponse | None
+    returned: IdSnapshot  # ids that a call returned without an error and had not been given
+    seen: IdSnapshot  # every id that one which did not fail was given or returned
+    used: frozenset[str] | None = None  # every tool; ``None``: not known (a session's older dump)
 
 
 @dataclass(slots=True, frozen=True)
@@ -217,6 +252,13 @@ class ActionEnvelope:
     arg_hashes: Mapping[str, tuple[int, ...]] | None = None
     named_by: Mapping[str, tuple[frozenset[str], ...]] = field(default_factory=dict)
     index_truncated: bool = False
+    # The paths of long texts in which no address and no link was read (``ask_first_time``): of such
+    # a text only the length is in ``derived``.
+    unread: frozenset[str] = frozenset()
+    # What the session's calls that ran left behind, read by the settings of the opt-in profiles
+    # (``core.normalize`` says which). ``None``: not known (built without ``normalize``, or a
+    # session from an older dump).
+    executed: Executed | None = None
 
 
 class Label(BaseModel):
@@ -274,6 +316,12 @@ class Reason:
     #: so both keep their bytes with ``seq_read_index`` off. (``dataclasses.field``: the
     #: attribute ``field`` above hides the function here.)
     unread_path: str | None = dataclasses.field(default=None, repr=False)
+    #: The argument path whose id was not seen earlier in the session, set only on a stopped call
+    #: (``EngineConfig.rule_block``, ``strict_rules``, ``forget_refused``). Left out as
+    #: ``unread_path`` is.
+    missing_id_path: str | None = dataclasses.field(default=None, repr=False)
+    #: What a person is asked about (``EngineConfig.ask_first_time``). Left out as the two above.
+    asks: Ask | None = dataclasses.field(default=None, repr=False)
 
 
 @dataclass(slots=True, frozen=True)
@@ -316,6 +364,13 @@ class TrajectoryInfo:
     #: prerequisite block was kept above the ceiling that would otherwise have capped it (T-44).
     maturity_n: int | None = None
     ceiling_exempt: bool = False
+    #: The rule whose break turned an approval into a block (``EngineConfig.rule_block``); ``None``
+    #: when no rule did, a call the threshold blocks included. Left out of ``repr`` always and of
+    #: the verdict sink's output while ``None``.
+    rule_block: RuleBlock | None = dataclasses.field(default=None, repr=False)
+    #: ``True`` when a person is asked only because the tool is still new to the agent
+    #: (``EngineConfig.ask_while_learning``); else ``None``, left out as ``rule_block``.
+    asked_while_learning: bool | None = dataclasses.field(default=None, repr=False)
 
 
 @dataclass(slots=True, frozen=True)

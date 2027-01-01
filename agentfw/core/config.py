@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import dataclasses
-from typing import Any, Literal
+from collections.abc import Mapping
+from types import MappingProxyType
+from typing import Any, Final, Literal
 
 __all__ = [
     "BR_MODES",
@@ -16,13 +18,16 @@ __all__ = [
     "HOLD_CAL_MODES",
     "HOLD_NOV_COUNT_MODES",
     "LEARN_FLAGGED_MODES",
+    "PROFILES",
     "HoldCal",
     "HoldCalEst",
     "HoldNovCount",
     "LearnFlagged",
     "PriorsMode",
+    "ProfileName",
     "ScoreModel",
     "VelCountStat",
+    "profile_config",
 ]
 
 PriorsMode = Literal["all", "money_count_only", "off"]
@@ -35,6 +40,7 @@ LearnFlagged = Literal["all", "hold"]
 HoldCal = Literal["skip", "theta"]
 HoldNovCount = Literal["off", "id", "all"]
 HoldCalEst = Literal["once", "all"]
+ProfileName = Literal["hold-fixed", "strict"]
 CAL_CENSOR_MODES: tuple[CalCensor, ...] = ("none", "drop", "winsorize")
 BR_MODES: tuple[BrMode, ...] = ("off", "score", "modulate")
 LEARN_FLAGGED_MODES: tuple[LearnFlagged, ...] = ("all", "hold")
@@ -117,6 +123,29 @@ class EngineConfig:
     # missing prerequisite instead of 1.0. Default on by user decision (2026-11-10, decision 008);
     # False = spec §6.6(b).
     seq_prereq_graded: bool = True
+    # Rounds (2026-12-28, opt-in). In a long session each of two alternating tools is found before
+    # the other in nearly every case, and both rules then stop the first call of every new session.
+    # True: a required step that itself needs this tool first, directly or through other steps, is
+    # no requirement. docs/decisions/020-opt-in-profiles.md.
+    seq_prereq_acyclic: bool = False
+    # Lenient reads (2026-12-28, opt-in; needs cal_fixed and the kinds the tools declare). A read
+    # changes nothing, but one in an unusual order, or of a record never read before, was stopped
+    # like a write, and with it the look-up a write asks for. True: for a declared read the order
+    # only adds to a burst of calls, and a new record id only backs up another reason, once
+    # ``type_min_obs`` calls each brought a new one; far more new ones in a day than on any recent
+    # day are a question of their own, also where a record has a number for a name. Every other new
+    # value, how much is read and how fast is judged as before.
+    # docs/decisions/020-opt-in-profiles.md.
+    lenient_reads: bool = False
+    # Learn per call (2026-12-28, opt-in). False: every element of a list is learned as if it were a
+    # call, and a value used twice by one task as a value used again, so one approved list of fifty
+    # new files makes new files ordinary, and an agent whose every task has its own branch looks as
+    # if it kept to a few. True: one call is one example, what counts as used again is what a second
+    # session used, and how usual something is (a new value, a look-up, a step, a new name, a text)
+    # goes by how many sessions have it, however often each repeats it; one that goes on for days
+    # counts once a day. Amounts, types and rates still count every call. It needs sessions that
+    # end: give every task one of its own. docs/decisions/020-opt-in-profiles.md.
+    learn_per_call: bool = False
     # Age discount (F6, Task 2.3): ``s_trans`` of a tool this agent has used fewer than ``age_h``
     # times is scaled by ``ω = c0[tool] / age_h`` (0 at first use, 1 from the ``age_h``-th
     # earlier use on), or by 1 once an irreversible call named it a producer (``ValidatedRecord``).
@@ -129,6 +158,37 @@ class EngineConfig:
     # from ``prereq_min_n`` learned calls and a rate of ``prereq_rate`` on. False = no record, no
     # evidence key, no change. docs/superpowers/specs/2026-12-25-read-index-design.md.
     seq_read_index: bool = False
+    # Rule block (2026-12-26, opt-in; needs learn_flagged="hold"). A call the band sends for
+    # approval is blocked when it breaks a well-established read or lookup rule
+    # (``trajectory.rule_block``): an unread path, or a missing id whose rate is at least
+    # ``gate_flow_rate``. No score or threshold changes. False = no change at all.
+    rule_block: bool = False
+    # Strict rules (2026-12-27, opt-in; needs learn_flagged="hold", not ``rule_block``). An
+    # ``ALLOWED`` call that breaks such a rule is never learned, however often it recurs; only an
+    # approval or ``Engine.accept_order`` lets the new way in. False = no change at all.
+    # docs/superpowers/specs/2026-12-27-strict-rules-design.md.
+    strict_rules: bool = False
+    # Refused calls (2026-12-28, opt-in). False: a stopped call counts as a step that was made and
+    # has named its own target, so sending it again passes, and so does a look-up of an id that does
+    # not exist. True: a refused call leaves the session as it was, and only calls that did not fail
+    # make an id known. ``strict_rules`` does the first by itself and keeps its own, narrower record
+    # of what was looked up. docs/decisions/020-opt-in-profiles.md.
+    forget_refused: bool = False
+    # First times (2026-12-28, opt-in): a field is judged by its own history, and one without a
+    # history by nothing, so a target named in another argument or an amount sent as text passed.
+    # True: a person is asked when an agent uses a tool or an argument for the first time, turns a
+    # switch it always left as it was, or sends a text where numbers, ids, addresses or links are
+    # usual; with ``strict_rules`` also when a write names nothing that was looked up although its
+    # tool's calls do. Never more than asked. Needs ``hold_from_start``.
+    # docs/decisions/020-opt-in-profiles.md.
+    ask_first_time: bool = False
+    # An agent's first uses of a tool (2026-12-28, opt-in): a score is worth as much as is known, so
+    # under one fixed threshold the first uses of a tool are watched least. True: until the agent
+    # has used a tool ``type_min_obs + novelty_full_n`` times, when an unseen value counts in full,
+    # a person is asked from ``cal_theta0 - cal_delta`` on, where a learned threshold starts.
+    # Declared reads are left out. What runs is learned as before. Needs ``hold_from_start``.
+    # docs/decisions/020-opt-in-profiles.md.
+    ask_while_learning: bool = False
     # Id flow (§6.7-6.8)
     flow_min_obs: int = 20
     # Task 1.4 switch (T-04): "present" = a ledger ref on the envelope or a session_ids_seen hit,
@@ -244,6 +304,12 @@ class EngineConfig:
     # score formula and the band do not change; a lower threshold does change what is flagged later.
     # docs/superpowers/specs/2026-12-24-warm-up-ceiling-design.md. None: off.
     cal_warm_ceiling: float | None = None
+    # Fixed threshold (2026-12-27, opt-in). A value is the threshold of every agent from the first
+    # call on, so nothing an agent does moves it; ``cal_blend_n`` plays no part, and ``cal_theta0``
+    # only where ``ask_while_learning`` sets its lower line (``cal_theta0 - cal_delta``).
+    # The calibrator still counts, for ``hold_warm_n``. More than ``cal_delta``, at most 1.
+    # docs/decisions/020-opt-in-profiles.md. None: each agent's own quantile, as above.
+    cal_fixed: float | None = None
     # Amendment A2 (hold what the engine flags), opt-in. "all" (today): every ALLOWED or APPROVED
     # call is learned from. "hold": once the agent's calibrator is warm (hold_warm_n scores), a
     # flagged ALLOWED call is held back from the detector baselines until its pattern recurs; with
@@ -264,6 +330,18 @@ class EngineConfig:
     # What the calibrator sees for a held call: "skip" nothing, "theta" the threshold.
     hold_cal: HoldCal = "theta"
     hold_warm_n: int = 500
+    # Hold from an agent's first call on (2026-12-27, opt-in; needs learn_flagged="hold" and
+    # cal_fixed). Before ``hold_warm_n`` samples a flagged ALLOWED call is then learned only if
+    # nothing but its new values gets it flagged: which fields bring something new every time is
+    # not known yet, and a value that is held never shows it. A size, a rate or an order of calls
+    # that gets a call flagged keeps it out of the baselines from the start.
+    # docs/decisions/020-opt-in-profiles.md. False: every flagged call is learned until then.
+    hold_from_start: bool = False
+    # Hold for each reason (2026-12-28, opt-in; needs learn_flagged="hold"). A held call waits for
+    # the pattern of its top hit; once that is established the call is learned in full. True: it
+    # waits for the pattern of every hit that alone would get it flagged, so an accepted pattern
+    # vouches for itself and for nothing that comes with it. docs/decisions/020-opt-in-profiles.md.
+    hold_each_reason: bool = False
     hold_min_sessions: int = 3
     hold_min_days: int = 3
     hold_max_keys: int = 4096
@@ -283,3 +361,45 @@ class EngineConfig:
     def replace(self, **kw: Any) -> EngineConfig:
         """Return a copy with the given fields changed (``TypeError`` on unknown names)."""
         return dataclasses.replace(self, **kw)
+
+
+_HOLD_FIXED: Final = {
+    "learn_flagged": "hold",
+    "cal_fixed": 0.95,
+    "hold_from_start": True,
+    "hold_each_reason": True,
+    "ask_first_time": True,
+    "ask_while_learning": True,
+    "seq_prereq_acyclic": True,
+    "lenient_reads": True,
+    "forget_refused": True,
+    "learn_per_call": True,
+}
+#: Opt-in profiles, simplest first (docs/decisions/020-opt-in-profiles.md). The default engine has
+#: none of these settings.
+#: "hold-fixed": a flagged call teaches only once the pattern of each of its reasons recurs (a new
+#: value alone also while the agent is new), and every agent has the same threshold, which nothing
+#: it does can move. A person is asked about a tool or an argument used for the first time, and
+#: earlier while a tool is new. A refused or failed call makes no id known, two tools cannot require
+#: each other, and a tool declared a read is stopped neither for its place in the order nor for a
+#: record it never read before.
+#: "strict": the same, and a write to a target nobody looked up is blocked and never learned where
+#: the agent always looks first, until a person accepts the new way of working. It needs the kinds
+#: the tools declare.
+PROFILES: Final[Mapping[ProfileName, Mapping[str, Any]]] = MappingProxyType(
+    {
+        "hold-fixed": MappingProxyType(_HOLD_FIXED),
+        "strict": MappingProxyType(
+            {**_HOLD_FIXED, "seq_read_index": True, "rule_block": True, "strict_rules": True}
+        ),
+    }
+)
+
+
+def profile_config(name: ProfileName, **kw: Any) -> EngineConfig:
+    """``EngineConfig()`` with a profile and the further fields ``kw``. A field of the profile can
+    only be given its own value (``ValueError``); an unknown name is a ``KeyError``."""
+    p = PROFILES[name]
+    if changed := sorted(k for k, v in kw.items() if k in p and v != p[k]):
+        raise ValueError(f"not the {name} profile: {changed}")
+    return EngineConfig(**{**p, **kw})

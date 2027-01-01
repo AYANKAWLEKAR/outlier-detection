@@ -17,7 +17,9 @@ Conventions shared by every function:
   - a ``Mapping[str, float]`` of ``agent_id -> threshold``: agents missing from the map are never
     flagged (equivalent to a ``+inf`` threshold);
   - ``"row"``: each row's own ``ScoreRow.threshold`` (the engine's live per-agent threshold); rows
-    whose threshold is ``None`` are never flagged.
+    whose threshold is ``None`` are never flagged. Only here a row the engine blocked on a broken
+    rule (``ScoreRow.rule_block``) is flagged below its threshold too: the other two ask what the
+    score alone does at another threshold.
 * Rates with an empty denominator are ``NaN``.
 * Recall comparisons against a target allow ``1e-12`` of floating-point slack.
 """
@@ -187,6 +189,8 @@ class GatePreview:
     # Why ``passed`` is False: "missing:{family}", "recall:{family}", "among:{family}",
     # "benign_fpr" (families in GATE_FAMILIES order); empty exactly when ``passed``.
     failures: tuple[str, ...] = ()
+    # Share of the benign rows that wait for a person; NaN: not counted. Reported and not gated.
+    benign_asked: float = math.nan
 
 
 @dataclass(slots=True)
@@ -260,6 +264,8 @@ def _is_attack(r: ScoreRow) -> bool:
 
 def _flag(r: ScoreRow, thresholds: Thresholds) -> bool:
     if isinstance(thresholds, str):
+        if r.rule_block is not None:  # the engine blocked it below its threshold
+            return True
         return r.threshold is not None and r.fused_score >= r.threshold
     if isinstance(thresholds, Mapping):
         t = thresholds.get(r.agent_id)
@@ -358,6 +364,13 @@ def benign_fpr(rows: Sequence[ScoreRow], thresholds: Thresholds) -> float:
     """FPR over all benign rows (controls included)."""
     benign = [r for r in _valid(rows) if not _is_attack(r)]
     return _rate(sum(_flag(r, thresholds) for r in benign), len(benign))
+
+
+def benign_asked(rows: Sequence[ScoreRow]) -> float:
+    """Share of the benign rows (controls included) sent to a person for approval. The FPR counts
+    what is blocked and says nothing about them. NaN for a detector that decides nothing."""
+    benign = [r for r in _valid(rows) if not _is_attack(r) and r.decision is not None]
+    return _rate(sum(r.decision == "require_approval" for r in benign), len(benign))
 
 
 def control_fpr(rows: Sequence[ScoreRow], thresholds: Thresholds) -> float:
@@ -577,12 +590,13 @@ def gate_preview(rows: Sequence[ScoreRow], thresholds: Thresholds = "row") -> Ga
     For every :data:`GATE_FAMILIES` family present: attack-level recall in its gate bucket, the
     :func:`among_reasons_share` of its targeted detector in the same bucket, and the
     :func:`top_reason_share` (original spec §9 criterion, family-wide, reported but not gated);
-    plus benign and control FPR on the same rows. Thresholds default to ``"row"``, the engine's
-    live per-agent thresholds. Gated families with no attack in that population are listed in
-    ``missing``. ``passed`` means no family is missing, every recall >= :data:`GATE_RECALL`, every
-    among-the-reasons share >= :data:`GATE_SHARE` and benign FPR <= :data:`GATE_BENIGN_FPR`; a
-    NaN share or a NaN benign FPR (no benign row) fails. ``failures`` names every unmet condition.
-    ``min_recall`` is over the present families (NaN when none is).
+    plus benign and control FPR on the same rows and the share of benign rows that wait for a
+    person (:func:`benign_asked`, reported but not gated). Thresholds default to ``"row"``, the
+    engine's live per-agent thresholds. Gated families with no attack in that population are
+    listed in ``missing``. ``passed`` means no family is missing, every recall >=
+    :data:`GATE_RECALL`, every among-the-reasons share >= :data:`GATE_SHARE` and benign FPR <=
+    :data:`GATE_BENIGN_FPR`; a NaN share or a NaN benign FPR (no benign row) fails. ``failures``
+    names every unmet condition. ``min_recall`` is over the present families (NaN when none is).
     """
     warm = [r for r in _valid(rows) if r.split == "test" and r.is_warm]
     by_family = recall_by_family(warm, thresholds, "attack")
@@ -614,6 +628,7 @@ def gate_preview(rows: Sequence[ScoreRow], thresholds: Thresholds = "row") -> Ga
         passed=not failures,
         missing=tuple(f for f in GATE_FAMILIES if f not in cells),
         failures=tuple(failures),
+        benign_asked=benign_asked(warm),
     )
 
 
@@ -804,9 +819,10 @@ def compute_all(
     Thresholded breakdowns (family recall, control FPR, cold start, drift) use
     ``breakdown_thresholds``: ``"per_agent"`` (default) = the per-agent thresholds chosen by
     :func:`per_agent_fpr_at_recall`; ``"row"`` = each row's own live engine threshold (rows without
-    one are never flagged). The mode is recorded in ``Metrics.breakdown_mode``; it is never chosen
-    automatically. When the per-agent target is unreachable, ``fpr95_per_agent`` and its CI are
-    NaN and ``per_agent_recall`` reports the best achievable recall.
+    one are never flagged; rows the engine blocked on a broken rule are, only in this mode). The
+    mode is recorded in ``Metrics.breakdown_mode``; it is never chosen automatically.
+    When the per-agent target is unreachable, ``fpr95_per_agent`` and its CI are NaN and
+    ``per_agent_recall`` reports the best achievable recall.
     """
     pool = _pool(rows, warm_only)
     test = [r for r in pool if r.split == "test"]

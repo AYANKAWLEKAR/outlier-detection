@@ -19,6 +19,7 @@ from agentfw.core.read_index import (
     MAX_TOOLS,
     MAX_VALUES,
     ReadIndex,
+    text_hash,
     value_hashes,
 )
 
@@ -54,6 +55,11 @@ def test_the_depth_limit_is_the_one_flatten_uses(
     args: dict[str, object] = {"v": v}  # ``levels`` containers inside the top one
     assert set(value_hashes(args)) == set(flatten(args)[0])
     assert bool(value_hashes(args)) == (levels < MAX_DEPTH)
+
+
+@pytest.mark.parametrize("v", ["ch_1", "", "ü\ud800", "a" * MAX_HASH_CHARS, "a" * 5000])
+def test_the_hash_of_one_text_is_the_one_it_has_among_arguments(v: str) -> None:
+    assert text_hash(v) == h(v)
 
 
 def test_long_strings_are_hashed_and_bounded() -> None:

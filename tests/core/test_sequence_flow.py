@@ -224,6 +224,27 @@ def test_multivalued_ids_take_max_over_missing(seq: SequenceDetector) -> None:
     assert s == pytest.approx(0.95)  # ch_b is missing even though ch_a is present
 
 
+@pytest.mark.parametrize("target", [9912837465, 9912837465.0, 10**400, True])
+def test_a_target_sent_as_a_number_is_one_too(seq: SequenceDetector, target: float) -> None:
+    train(seq, flowing=19, external=1)
+    e = probe([(WRITE, {"charge_id": target}, None)])
+    assert seq._s_flow(e, TYPES)[0] == pytest.approx(0.95)
+    before = seq.flow_record(AGENT, WRITE, "charge_id")
+    assert before is not None
+    was = (before.present, before.total)
+    seq.update(e, TYPES)
+    assert (before.present, before.total) == (was[0], was[1] + 1)
+
+
+def test_an_argument_without_a_value_names_no_target(seq: SequenceDetector) -> None:
+    train(seq, flowing=19, external=1)
+    e = probe([(WRITE, {"charge_id": None}, None)])
+    assert seq._s_flow(e, TYPES)[0] == 0.0
+    seq.update(e, TYPES)
+    rec = seq.flow_record(AGENT, WRITE, "charge_id")
+    assert rec is not None and rec.total == 20
+
+
 def test_only_id_typed_paths_are_considered(seq: SequenceDetector) -> None:
     train(seq, flowing=25)
     e = probe([(WRITE, {"note_id": "ch_3FAKE0001", "charge_id": "ch_3XXXXXXX"}, None)])

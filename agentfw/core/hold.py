@@ -1,8 +1,9 @@
 """A2 (hold what the engine flags): the pattern key of a flagged call, the agent's recurrence
 table of keys and its daily session counter.
 
-``pattern_key`` / ``top_hit`` are pure, hold no raw id or freetext and read the scores of the four
-fused detectors only (a score the engine reports without fusing it names no key). ``HoldTable``
+``pattern_key`` / ``top_hit`` are pure, hold no raw id or freetext (an argument name that is data is
+kept as a hash, ``names.record_name``) and read the scores of the four fused detectors only (a score
+the engine reports without fusing it names no key). ``HoldTable``
 keeps, per agent, one ``HoldRecord`` in the store: the keys with the sessions and qualifying days
 each was flagged in (``touch``), and the distinct sessions of the agent's current UTC day with the
 previous day's total (``observe_session``), which the day and share rule (``hold_min_share``)
@@ -25,6 +26,7 @@ from typing import Any, ClassVar, Self
 
 from agentfw.core.config import EngineConfig
 from agentfw.core.envelope import ActionEnvelope, DetectorScore
+from agentfw.core.names import record_name
 from agentfw.core.state import StateStore, key_hold, register_record
 
 __all__ = ["HoldRecord", "HoldTable", "Touch", "pattern_key", "top_hit"]
@@ -37,6 +39,10 @@ _FUSED = frozenset({"magnitude", "novelty", "velocity", "sequence"})
 
 def _seg(s: str | None) -> str:
     return (s or "").replace(_SEP, "/")
+
+
+def _name(path: object) -> str:
+    return record_name(path) if isinstance(path, str) and path else ""
 
 
 def _bucket(x: object) -> str:
@@ -54,6 +60,8 @@ def _bucket(x: object) -> str:
 def _value_key(e: ActionEnvelope, top: DetectorScore) -> str:
     ev = top.evidence
     name = top.detector
+    if "asks" in ev:
+        return f"asks:{ev['asks']}"
     if name == "novelty":
         return _seg(str(ev.get("value_hash", "")))
     if name == "magnitude":
@@ -74,9 +82,9 @@ def _value_key(e: ActionEnvelope, top: DetectorScore) -> str:
         elif fired == "trans":
             x = e.prior_tools[-1] if e.prior_tools else ""
         elif fired == "flow":
-            x = str(ev.get("missing_id_path") or "")
+            x = _name(ev.get("missing_id_path"))
         elif fired == "read":
-            x = str(ev.get("unread_path") or "")
+            x = _name(ev.get("unread_path"))
         return f"{_seg(str(fired or ''))}:{_seg(x)}"
     return ""
 
@@ -104,20 +112,26 @@ def _unread(per: Sequence[DetectorScore]) -> str | None:
     return None
 
 
-def pattern_key(e: ActionEnvelope, per: Sequence[DetectorScore], cfg: EngineConfig) -> str:
-    """Key of ``top_hit(per)``; `none` if nothing > 0. An unread path the ``read`` part found is
-    always in it, whatever is on top: a pattern accepted from calls that read their target must
-    not cover calls that did not. Without ``seq_read_index`` there is none and nothing is added."""
+def pattern_key(
+    e: ActionEnvelope,
+    per: Sequence[DetectorScore],
+    cfg: EngineConfig,
+    hit: DetectorScore | None = None,
+) -> str:
+    """Key of ``hit``, one of ``per``, by default ``top_hit(per)``; `none` if nothing > 0. An
+    unread path the ``read`` part found is always in it, whatever the hit is: a pattern accepted
+    from calls that read their target must not cover calls that did not. Without ``seq_read_index``
+    there is none and nothing is added."""
     del cfg  # interface stability only
-    top = top_hit(per)
+    top = top_hit(per) if hit is None else hit
     if top is None:
         return f"{_seg(e.tool_id)}|none||"
-    key = _SEP.join((_seg(e.tool_id), top.detector, _seg(top.field), _value_key(e, top)))
+    key = _SEP.join((_seg(e.tool_id), top.detector, _name(top.field), _value_key(e, top)))
     unread = _unread(per)
     if unread is not None and not (
         top.detector == "sequence" and top.evidence.get("fired") == "read"
     ):
-        key += f"{_SEP}read:{_seg(unread)}"
+        key += f"{_SEP}read:{_name(unread)}"
     return key
 
 
@@ -230,7 +244,14 @@ class HoldTable:
         if len(rec.day_sessions) < _DAY_SESSIONS:
             rec.day_sessions.add(session_id)
 
-    def touch(self, agent: str, key: str, session_id: str, ts_unix_ms: int) -> Touch:
+    def touch(
+        self, agent: str, key: str, session_id: str, ts_unix_ms: int, *, share: bool = True
+    ) -> Touch:
+        """One flagged call of this pattern. Without ``share`` any day it comes up on counts,
+        whatever ``hold_min_share`` says: what is used now and then never fills a share. A touch
+        dated before the agent's current day (``rec.day``) counts toward the current day, as its
+        session does in ``observe_session``, so it opens no past day; with no session counted yet
+        its own day stands."""
         cfg = self.cfg
         rec = self._record(agent)
         e = rec.keys.get(key)
@@ -244,8 +265,10 @@ class HoldTable:
         if session_id not in e.sessions and len(e.sessions) < cfg.hold_min_sessions:
             e.sessions.append(session_id)
         day = ts_unix_ms // _DAY_MS
+        if rec.day is not None:
+            day = max(day, rec.day)
         if len(e.days) < cfg.hold_min_days:
-            if not cfg.hold_min_share:
+            if not (cfg.hold_min_share and share):
                 if day not in e.days:
                     e.days.append(day)
             else:
@@ -262,11 +285,7 @@ class HoldTable:
     def _tally(self, rec: HoldRecord, e: HoldEntry, session_id: str, day: int) -> None:
         """The day qualifies once the key was flagged in max(1, ceil(share * D)) distinct
         sessions, D = max(rec.prev_total, len(rec.day_sessions)) read at this touch (the engine
-        counts the call's session first). A touch dated before the agent's current day
-        (``rec.day``) counts toward the current day, as its session does in observe_session, so
-        it opens no tally for a past day; with no session counted yet its own day stands."""
-        if rec.day is not None:
-            day = max(day, rec.day)
+        counts the call's session first)."""
         if e.tally_day is None or day > e.tally_day:
             e.tally_day, e.tally = day, []
         if e.tally_day in e.days:  # already qualified: stays so

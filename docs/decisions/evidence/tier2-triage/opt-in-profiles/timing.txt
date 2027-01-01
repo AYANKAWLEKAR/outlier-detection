@@ -1,0 +1,12 @@
+How long does one `Engine.score` take? 29 December 2026, engine of commit `ba8edb0`, one laptop (Apple silicon, other programs open).
+Each round is `tests/perf/test_latency.py`'s own measurement for one configuration: 10,000 timed scores of an agent with a long history.
+A round counts when the processor was at least 88 % idle right before and right after it; 24 rounds were left out for that. Times in microseconds.
+The budget is 200 at the 99th percentile. Decision 019 = hold, 0.95 as a warm-up ceiling, read index, rule block.
+
+  configuration  rounds  median: p50  median: p99   p99 of each round, lowest first
+  default             7        108.5        125.5   119.6  121.2  124.0  125.5  125.9  131.2  144.5
+  decision 019        7        126.3        157.9   152.1  153.3  153.8  157.9  159.1  161.7  213.2
+  hold-fixed          7        132.5        160.4   155.8  157.5  158.4  160.4  175.5  200.8  206.1
+  strict              7        157.9        204.1   192.5  196.3  196.3  204.1  205.6  258.2  267.7
+
+`strict` is over the budget in four of its seven rounds, `hold-fixed` in two, decision 019 in one, the default engine in none.

@@ -296,8 +296,8 @@ def touch_spy(w: World, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Touc
     seen: list[tuple[str, Touch]] = []
     touch = table.touch
 
-    def spy(agent: str, key: str, session_id: str, ts_unix_ms: int) -> Touch:
-        t = touch(agent, key, session_id, ts_unix_ms)
+    def spy(agent: str, key: str, session_id: str, ts_unix_ms: int, *, share: bool) -> Touch:
+        t = touch(agent, key, session_id, ts_unix_ms, share=share)
         seen.append((key, t))
         return t
 

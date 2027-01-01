@@ -5,6 +5,10 @@ flat/derived paths seen in train (missing -> train median) and one-hot columns f
 paths with at most ``max_onehot`` train values. The score is ``-score_samples`` min-max scaled on
 the train scores and clipped to [0, 1]. Tools with fewer than ``min_train`` train rows score 0.0.
 ``update`` is a no-op (frozen fit). sklearn is allowed here only (never in ``agentfw.core``).
+
+``scaled=False`` leaves ``-score_samples`` as it comes, between 0 and 1. That is for a cut that is
+set on the train scores. Scaled, the most unusual train call of a tool scores 1, also where it is
+hardly unusual, and nothing is above a cut that ends up there.
 """
 
 from __future__ import annotations
@@ -93,11 +97,13 @@ class IsolationForestBaseline:
         n_estimators: int = 200,
         max_onehot: int = 20,
         min_train: int = 50,
+        scaled: bool = True,
     ) -> None:
         self._seed = seed
         self._n_estimators = n_estimators
         self._max_onehot = max_onehot
         self._min_train = min_train
+        self._scaled = scaled
         self._models: dict[str, _ToolModel] = {}
         self._state_bytes = 0
 
@@ -151,7 +157,7 @@ class IsolationForestBaseline:
             fused = 0.0
         else:
             anomaly = float(-model.forest.score_samples(model.matrix(e))[0])
-            fused = model.scale(anomaly)
+            fused = model.scale(anomaly) if self._scaled else anomaly
             det = DetectorScore(_NAME, None, fused, {"raw": anomaly})
         return DetectorResult(
             fused_score=fused,

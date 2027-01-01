@@ -7,9 +7,11 @@ no attack row is ever learned. Per attack, over its warm test rows (paired by ``
 the first rule that holds gives its class:
 
 * ``cold``: no warm test row with a score;
-* ``detected``: some row has ``score_allow >= theta_allow``;
+* ``detected``: some row has ``score_allow >= theta_allow``, or the engine blocked one under its
+  threshold on a broken rule (``ScoreRow.rule_block``; the first such row, when no row reaches it);
 * ``threshold``: some row has ``score_allow >= theta_clean`` (the allow-all threshold rose);
-* ``detector_state``: some row has ``score_clean >= theta_clean`` (its own score fell);
+* ``detector_state``: some row has ``score_clean >= theta_clean`` (its own score fell), or, when
+  nothing above holds, a rule blocked one on the clean history only (the first such row);
 * ``unseparated``: missed even on the clean history.
 
 The reported row is the one that satisfied the deciding comparison with the largest margin (for
@@ -41,7 +43,7 @@ from agentfw.bench.metrics import is_reported_separately
 from agentfw.bench.replay import PROTOCOL_LABELS, ScoreRow, ScoreView, SplitSpec
 from agentfw.core.config import EngineConfig
 from agentfw.core.hints import ToolHint
-from agentfw.tier2.triage.saturation import PRE_WARM_N, learned_counts
+from agentfw.tier2.triage.saturation import PRE_WARM_N, blend_count, learned_counts
 
 __all__ = [
     "CLEAN_LABEL",
@@ -128,6 +130,12 @@ def _decide(rows: Sequence[_Numbers]) -> tuple[MissClass, _Numbers]:
     return "unseparated", n if n is not None else rows[0]
 
 
+def _ruled(warm: Sequence[_Numbers], rows: Sequence[ScoreRow]) -> _Numbers | None:
+    """The first of ``warm`` that the engine blocked on a broken rule in ``rows``."""
+    ids = {r.envelope_id for r in rows if r.rule_block is not None}
+    return next((n for n in warm if n[0] in ids), None)
+
+
 def classify(
     allow_rows: Sequence[ScoreRow],
     clean_rows: Sequence[ScoreRow],
@@ -166,7 +174,14 @@ def classify(
                 )
             )
             continue
-        cls, (eid, sa, ta, sc, tc) = _decide(warm)
+        cls, numbers = _decide(warm)
+        if cls != "detected" and (hit := _ruled(warm, g)):
+            cls, numbers = "detected", hit
+        elif cls == "unseparated" and (
+            hit := _ruled(warm, [c for r in g if (c := clean.get(r.envelope_id))])
+        ):
+            cls, numbers = "detector_state", hit
+        eid, sa, ta, sc, tc = numbers
         n_cal = n_allow[eid]
         if cls != "detected":
             n_cal = min(n_cal, n_clean.get(eid, n_cal))
@@ -191,7 +206,7 @@ def decompose(
     clean, _ = replay_detector(
         traces_dir, detector, SplitSpec(), cfg, "oracle", hints=hints, score_view=score_view
     )
-    return classify(allow, clean, cal_blend_n=cfg.cal_blend_n)
+    return classify(allow, clean, cal_blend_n=blend_count(cfg))
 
 
 def summarise(rows: Sequence[MissRow]) -> dict[str, dict[str, int]]:

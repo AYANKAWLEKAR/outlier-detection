@@ -15,7 +15,7 @@ from agentfw.bench.gate import LIVE_MAGNITUDE_WITHHELD, gate_matrix
 from agentfw.bench.latency import DIAGNOSTIC_LINE, LatencyReport, PassStats
 from agentfw.bench.live_split import SurfaceRow, load_surface
 from agentfw.bench.replay import PROTOCOL_LABELS, OutcomeMode, ScoreRow, SplitSpec, replay
-from agentfw.core.config import EngineConfig
+from agentfw.core.config import PROFILES, EngineConfig
 from agentfw.core.engine import Engine
 from agentfw.core.envelope import ActionEnvelope, DetectorResult, Outcome
 from agentfw.tier2.triage import matrix as mmod
@@ -48,7 +48,7 @@ def live_cells() -> dict[str, MatrixCell]:
 
 
 def test_configs_are_the_existing_switches_verbatim() -> None:
-    assert CONFIGS == {
+    assert {
         "default": ("engine", {}, False),
         "kinds": ("engine", {}, True),
         "hold": ("engine", {"learn_flagged": "hold"}, True),
@@ -62,6 +62,18 @@ def test_configs_are_the_existing_switches_verbatim() -> None:
             {"learn_flagged": "hold", "cal_warm_ceiling": 0.95, "seq_read_index": True},
             True,
         ),
+        "hold-ceiling-95-read-block": (
+            "engine",
+            {
+                "learn_flagged": "hold",
+                "cal_warm_ceiling": 0.95,
+                "seq_read_index": True,
+                "rule_block": True,
+            },
+            True,
+        ),
+        "hold-fixed": ("engine", dict(PROFILES["hold-fixed"]), True),
+        "strict": ("engine", dict(PROFILES["strict"]), True),
         "hold-stream": (
             "engine-vital",
             {"learn_flagged": "hold", "sessions": True, "br_mode": "score", "escalate": True},
@@ -75,7 +87,7 @@ def test_configs_are_the_existing_switches_verbatim() -> None:
             {"cal_censor": "winsorize", "cal_censor_min_n": 500},
             True,
         ),
-    }
+    } == CONFIGS
     assert BASELINES == ("isolation_forest", "llm_judge")
 
 
@@ -360,6 +372,16 @@ def test_cli_refuses_unknown_configs(
     assert "unknown" in capsys.readouterr().err
 
 
+def test_cli_refuses_the_block_row_alone_before_replaying(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = ["all", "--traces", str(tmp_path / "none"), "--out", str(tmp_path), "--configs"]
+    with pytest.raises(SystemExit) as e:
+        _run_cli([*args, "hold-ceiling-95-read-block"], monkeypatch)
+    assert e.value.code == 2
+    assert "hold-ceiling-95-read: ask for both" in capsys.readouterr().err
+
+
 BOTH: tuple[OutcomeMode, ...] = ("allow", "review")
 
 
@@ -421,7 +443,9 @@ def test_recorded_calibrator_counts_equal_the_learned_rows_on_the_default_engine
         assert eng.calibrator.n_scored(rows[0].agent_id) > 0
 
 
-def _srow(i: int, *, flagged: bool, family: str | None = None) -> ScoreRow:
+def _srow(
+    i: int, *, flagged: bool, family: str | None = None, decision: str | None = None
+) -> ScoreRow:
     return ScoreRow(
         envelope_id=f"e{i}",
         session_id="s" if family is None else f"atk{i}",
@@ -442,7 +466,28 @@ def _srow(i: int, *, flagged: bool, family: str | None = None) -> ScoreRow:
         n_key_obs=50,
         latency_us=1.0,
         threshold=0.5,
+        decision=decision,
     )
+
+
+def test_a_fixed_threshold_is_never_partly_the_starting_value() -> None:
+    rows = [_srow(0, flagged=True), _srow(1, flagged=False)]
+    got = state_cells(rows, {"e0": 0, "e1": 700}, 0, None)
+    assert {k: v.n_rows for k, v in got.items()} == {"all": 2, "warm": 2}
+
+
+def test_the_ordinary_calls_a_person_is_asked_about_are_counted() -> None:
+    rows = [
+        _srow(0, flagged=True, decision="block"),
+        _srow(1, flagged=False, decision="require_approval"),
+        _srow(2, flagged=False, decision="allow"),
+        _srow(3, flagged=False, family="exfil_volume", decision="require_approval"),
+    ]
+    got = state_cells(rows, None, 0, None)["all"]
+    assert (got.benign.n_flagged, got.benign.n) == (1, 3)
+    assert (got.asked.n_flagged, got.asked.n) == (1, 3)
+    silent = state_cells([_srow(0, flagged=True)], None, 0, None)["all"]
+    assert (silent.asked.n_flagged, silent.asked.n) == (0, 0)  # a baseline decides nothing
 
 
 def test_state_cells_separate_rows_scored_on_a_blended_threshold() -> None:
@@ -478,6 +523,25 @@ def test_pre_warm_rows_are_labelled_in_the_matrix(live_cells: dict[str, MatrixCe
     md = render_matrix(live_cells, live=True, score_view="pre_response", rates=None)
     assert f"| kinds | fully warm | 0/{n} |" in md
     assert f"| kinds | pre-warm (n < 500), not interpreted | {n}/{n} |" in md
+    # the profiles have one fixed threshold, and they hold from an agent's first call
+    p = live_cells["hold-fixed"].protocols["allow"]
+    assert "pre_warm" not in p.states and p.states["warm"].n_rows == n
+    assert p.n_warm_agents == live_cells["hold-fixed"].protocols["review"].n_warm_agents > 0
+    assert p.engagement is not None
+    assert (p.engagement.min_n, p.engagement.n_agents_at_min_n) == (0, p.engagement.n_agents)
+    assert f"| hold-fixed | fixed | {n}/{n} |" in md
+    assert "| hold-fixed | pre-warm" not in md
+
+
+def test_the_matrix_shows_who_is_asked(live_cells: dict[str, MatrixCell]) -> None:
+    md = render_matrix(live_cells, live=True, score_view="pre_response", rates=None)
+    head = next(ln for ln in md.splitlines() if ln.startswith("| config | detector |"))
+    i = [c.strip() for c in head.split("|")].index("benign asked")
+    for name in ("kinds", "hold-fixed", "isolation_forest"):
+        row = next(ln for ln in md.splitlines() if ln.startswith(f"| {name} | "))
+        asked = live_cells[name].protocols["allow"].states["all"].asked
+        assert row.split("|")[i].strip().endswith(f"({asked.n_flagged}/{asked.n})")
+        assert (asked.n > 0) is (name != "isolation_forest")  # it has a threshold and no decision
 
 
 def test_a_row_that_repeats_the_reference_prints_not_engaged(
@@ -516,6 +580,22 @@ def test_the_read_row_is_compared_with_the_same_engine_without_the_rule(
     names = ["hold-ceiling-95-read"]
     alone = run_matrix(FAKE60, names, score_view="pre_response", live=True, latency=None)
     assert list(alone) == names and reference(alone) == ["kinds"] * 2
+
+
+@pytest.mark.parametrize(
+    ("name", "ref"),
+    [
+        ("hold-ceiling-95-read-block", "hold-ceiling-95-read"),
+        ("strict", "hold-fixed"),
+    ],
+)
+def test_some_rows_need_the_row_they_are_compared_with(
+    live_cells: dict[str, MatrixCell], name: str, ref: str
+) -> None:
+    engagements = [live_cells[name].protocols[m].engagement for m in BOTH]
+    assert [e.reference for e in engagements if e is not None] == [ref] * 2
+    with pytest.raises(ValueError, match=ref):
+        run_matrix(FAKE60, [name], score_view="pre_response", live=True, latency=None)
 
 
 def test_hold_counts_as_engaged_once_it_holds(monkeypatch: pytest.MonkeyPatch) -> None:

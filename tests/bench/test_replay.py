@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Collection
 from pathlib import Path
 
 import pytest
 
 from agentfw.bench.protocol import BatchFit
 from agentfw.bench.replay import (
+    OUTCOME_MODES,
+    PROTOCOL_LABELS,
     LeakError,
+    OutcomeMode,
     SplitSpec,
     assign_split,
     canonical_hash,
@@ -231,16 +235,18 @@ def test_load_dir_roundtrip_and_replay(tmp_path: Path) -> None:
 
 
 class Decider:
-    """Blocks (decision BLOCK) every envelope whose id is in ``block``; records outcomes."""
+    """Blocks every envelope whose id is in ``block``, lets those in ``allow`` run and asks about
+    the rest; records outcomes."""
 
-    def __init__(self, block: set[str]) -> None:
-        self.block = block
+    def __init__(self, block: set[str], allow: Collection[str] = ()) -> None:
+        self.block, self.allow = block, allow
         self.outcomes: dict[str, Outcome] = {}
 
     def reset(self) -> None: ...
 
     def score(self, e: ActionEnvelope) -> DetectorResult:
         d = Decision.BLOCK if e.envelope_id in self.block else Decision.REQUIRE_APPROVAL
+        d = Decision.ALLOW if e.envelope_id in self.allow else d
         return DetectorResult(0.0, (), (), 0.0, threshold=0.5, decision=d)
 
     def update(self, e: ActionEnvelope, outcome: Outcome) -> None:
@@ -278,6 +284,43 @@ def test_enforce_allows_unsampled_envelopes(raws3: list[RawCall]) -> None:
     replay(raws3, {}, det, SplitSpec(), outcomes="enforce", sample_ids={raws3[0].envelope_id})
     assert det.outcomes[raws3[0].envelope_id] is Outcome.BLOCKED
     assert det.outcomes[raws3[1].envelope_id] is Outcome.ALLOWED
+
+
+def test_unattended_stops_a_question_like_a_block(raws3: list[RawCall]) -> None:
+    """Blocks are real and nobody answers: a call that waits for an approval never runs."""
+    blocked, asked, fine = (r.envelope_id for r in raws3)
+    det = Decider({blocked}, allow={fine})
+    labels = {fine: _attack_label(raws3[2])}  # labels never leak into it
+    replay(raws3, labels, det, SplitSpec(), outcomes="unattended")
+    assert det.outcomes == {
+        blocked: Outcome.BLOCKED,
+        asked: Outcome.BLOCKED,  # not DENIED: no person said no
+        fine: Outcome.ALLOWED,
+    }
+
+
+def test_shadow_is_unattended_from_the_test_part_on() -> None:
+    """Every call runs in the train part, as in allow-all; then nothing that is stopped runs."""
+    raws = [make_raw(seq_no=i, ts_unix_ms=1_000 + i) for i in range(10)]
+    ids = [r.envelope_id for r in raws]
+    det = Decider({ids[2], ids[8]}, allow={ids[3], ids[9]})  # everything else: require_approval
+    labels = {ids[9]: _attack_label(raws[9])}  # labels never leak into shadow
+    rows = replay(raws, labels, det, SplitSpec(), outcomes="shadow")
+    assert [r.split for r in rows] == ["train"] * 7 + ["test"] * 3
+    assert {i for i, o in det.outcomes.items() if o is Outcome.BLOCKED} == {ids[7], ids[8]}
+    assert set(det.outcomes.values()) == {Outcome.ALLOWED, Outcome.BLOCKED}
+
+
+def test_the_labels_of_real_blocks_say_what_a_question_does() -> None:
+    modes: tuple[OutcomeMode, ...] = ("unattended", "shadow")
+    for mode in modes:
+        assert "nobody answers a question, so it stops the call" in PROTOCOL_LABELS[mode]
+        assert "not the spec 5.2 allow-all protocol" in PROTOCOL_LABELS[mode]
+
+
+def test_every_outcome_mode_has_its_own_label() -> None:
+    assert set(PROTOCOL_LABELS) == set(OUTCOME_MODES)
+    assert len(set(PROTOCOL_LABELS.values())) == len(OUTCOME_MODES)
 
 
 def test_oracle_blocks_labelled_attacks_only(raws3: list[RawCall]) -> None:

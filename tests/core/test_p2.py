@@ -62,6 +62,33 @@ def test_p2_markers_monotone_and_serializable(xs: list[float]) -> None:
     assert min(xs) <= est.quantile(0.0) <= est.quantile(1.0) <= max(xs)
 
 
+@given(st.lists(st.floats(-1e6, 1e6), max_size=40), st.floats(-2e6, 2e6))
+def test_p2_one_grid_answers_every_question_about_a_state(xs: list[float], x: float) -> None:
+    est = P2Quantiles((0.05, 0.25, 0.5, 0.75, 0.95))
+    for v in xs:
+        est.add(v)
+    grid = est.grid()
+    for p in (0.0, 0.05, 0.25, 0.5, 0.95, 1.0):
+        assert np.array_equal(est.quantile(p, grid), est.quantile(p), equal_nan=True)
+    assert np.array_equal(est.percentile_of(x, grid), est.percentile_of(x), equal_nan=True)
+
+
+@pytest.mark.parametrize("n", [0, 3, 200])  # its samples, or its markers
+def test_p2_a_copy_goes_its_own_way(n: int) -> None:
+    est = P2Quantiles((0.25, 0.5, 0.75))
+    for v in np.random.default_rng(1).normal(size=n):
+        est.add(float(v))
+    before, twin = est.to_dict(), est.copy()
+    assert twin == est and twin.to_dict() == before
+    for v in (9.0, -9.0, 0.1):
+        twin.add(v)
+    assert est.to_dict() == before and twin.n == n + 3
+    est.add(9.0)
+    est.add(-9.0)
+    est.add(0.1)
+    assert twin == est
+
+
 def test_p2_json_round_trip_is_exact() -> None:
     rng = np.random.default_rng(2)
     est = P2Quantiles((0.05, 0.25, 0.5, 0.75, 0.95))

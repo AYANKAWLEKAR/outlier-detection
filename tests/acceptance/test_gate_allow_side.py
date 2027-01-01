@@ -73,13 +73,13 @@ class StaleTracker(SessionTracker):
 
     def __init__(self, k: int = 4, max_ids: int = 2000) -> None:
         super().__init__(k, max_ids)
-        self._pending: dict[str, ActionEnvelope] = {}
+        self._pending: dict[str, tuple[ActionEnvelope, Outcome]] = {}
 
-    def observe(self, e: ActionEnvelope) -> None:
+    def observe(self, e: ActionEnvelope, outcome: Outcome = Outcome.ALLOWED) -> None:
         prev = self._pending.get(e.session_id)
         if prev is not None:
-            super().observe(prev)
-        self._pending[e.session_id] = e
+            super().observe(*prev)
+        self._pending[e.session_id] = (e, outcome)
 
 
 def _arg_ids(r: RawCall) -> set[str]:

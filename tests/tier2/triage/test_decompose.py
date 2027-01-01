@@ -134,6 +134,34 @@ def test_three_row_attack_rows_disagree_class_and_numbers_come_from_one_row() ->
     assert m.own_rows_withheld is True
 
 
+def test_a_rule_block_is_detected_under_its_threshold() -> None:
+    allow, clean = _split(
+        [
+            _pair("r1", "a", (0.97, 0.98), (0.3, 0.6), ts=1),
+            _pair("r2", "a", (0.95, 0.98), (0.2, 0.6), ts=2),
+            _pair("c1", "cold", (0.95, 0.98), (0.2, 0.6), ts=3, warm=False),
+        ]
+    )
+    allow[1].rule_block = allow[2].rule_block = "lookup"
+    got = _by_attack(classify(allow, clean))
+    assert (got["a"].cls, got["a"].envelope_id, got["a"].score_allow) == ("detected", "r2", 0.95)
+    assert got["cold"].cls == "cold"  # as without it: no warm test row, no class
+
+
+def test_a_rule_block_on_the_clean_history_only_is_a_lost_detector_state() -> None:
+    """The learned attacks pulled the rule's rate down: missed under allow-all, blocked on the
+    clean history although under the threshold there too."""
+    allow, clean = _split(
+        [
+            _pair("r1", "a", (0.97, 0.98), (0.96, 0.985), ts=1),
+            _pair("r2", "a", (0.85, 0.98), (0.95, 0.985), ts=2),
+        ]
+    )
+    clean[1].rule_block = "lookup"
+    (m,) = classify(allow, clean)
+    assert (m.cls, m.envelope_id, m.score_clean) == ("detector_state", "r2", 0.95)
+
+
 def test_unseparated_reports_the_row_closest_to_its_clean_threshold() -> None:
     allow, clean = _split(
         [
@@ -245,6 +273,9 @@ def test_decompose_replays_allow_all_and_the_clean_history(
     for c in calls:
         assert c["dir"] == tmp_path and c["det"] == "engine-vital" and c["cfg"] is cfg
         assert c["hints"] is hints and c["score_view"] == "pre_response"
+    assert m.pre_warm is True
+    (m,) = decompose(tmp_path, EngineConfig(cal_fixed=0.6), score_view="pre_response")
+    assert m.pre_warm is False  # a fixed threshold is never partly the starting value
 
 
 def test_cold_is_split_into_train_part_and_test_part_cold_key() -> None:

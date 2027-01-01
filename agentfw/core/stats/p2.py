@@ -27,7 +27,9 @@ from bisect import bisect_left, bisect_right, insort
 from dataclasses import dataclass, field
 from typing import Any, Self
 
-__all__ = ["P2Quantiles", "p2_tail"]
+__all__ = ["Grid", "P2Quantiles", "p2_tail"]
+
+Grid = tuple[list[float], list[float]]  # heights and probabilities of the interpolation knots
 
 
 @dataclass(slots=True)
@@ -100,8 +102,9 @@ class P2Quantiles:
                 q[i] = min(max(qp, q_lo), q_hi)
                 pos[i] += s
 
-    def _grid(self) -> tuple[list[float], list[float]]:
-        """(heights, probabilities) of the interpolation knots; requires n >= 1."""
+    def grid(self) -> Grid:
+        """The knots that both queries read between: worked out once for several of them about the
+        same state. Not to be kept past the next ``add``."""
         if self._buf:
             h = self._buf
             k = len(h)
@@ -109,12 +112,12 @@ class P2Quantiles:
         nm1 = self._n - 1
         return self._q, [(p - 1) / nm1 for p in self._pos]
 
-    def quantile(self, p: float) -> float:
+    def quantile(self, p: float, grid: Grid | None = None) -> float:
         if not 0.0 <= p <= 1.0:
             raise ValueError(f"p must be in [0, 1], got {p!r}")
         if self._n == 0:
             return math.nan
-        h, g = self._grid()
+        h, g = self.grid() if grid is None else grid
         if p <= g[0]:
             return h[0]
         if p >= g[-1]:
@@ -123,10 +126,10 @@ class P2Quantiles:
         t = (p - g[j]) / (g[j + 1] - g[j])
         return min(max(h[j] + t * (h[j + 1] - h[j]), h[j]), h[j + 1])
 
-    def percentile_of(self, x: float) -> float:
+    def percentile_of(self, x: float, grid: Grid | None = None) -> float:
         if self._n == 0 or math.isnan(x):
             return math.nan
-        h, g = self._grid()
+        h, g = self.grid() if grid is None else grid
         if x < h[0]:
             return 0.0
         if x > h[-1]:
@@ -137,6 +140,12 @@ class P2Quantiles:
             return (g[lo] + g[hi]) / 2.0
         t = (x - h[hi]) / (h[lo] - h[hi])
         return min(max(g[hi] + t * (g[lo] - g[hi]), g[hi]), g[lo])
+
+    def copy(self) -> Self:
+        twin = object.__new__(type(self))  # its probabilities were checked before
+        twin.probs, twin._dn, twin._n = self.probs, self._dn, self._n
+        twin._q, twin._pos, twin._buf = [*self._q], [*self._pos], [*self._buf]
+        return twin
 
     def to_dict(self) -> dict[str, Any]:
         return {

@@ -37,6 +37,21 @@ def test_reasons_only_above_03_and_ordered() -> None:
     assert [r.detector for r in res.reasons] == ["b", "d", "e"]
 
 
+def test_a_question_comes_after_what_stops_the_call_without_it() -> None:
+    """A person who reads of a blocked call that an argument is new looks for the wrong thing."""
+    asks, weak = ds(0.85, field="new", asks="argument"), ds(0.4, field="weak")
+    big, other = ds(0.84, field="big"), ds(0.7, field="other")
+    for scores, order in (
+        ((asks, big), ["new", "big"]),  # 0.84 by itself asks nobody
+        ((asks, other, weak), ["new", "other", "weak"]),
+        ((weak, asks, big, other), ["big", "other", "new", "weak"]),  # these two block together
+        ((asks, ds(0.86, field="big"), other), ["big", "other", "new"]),
+        ((asks, ds(0.85, field="big")), ["big", "new"]),  # as much without it
+    ):
+        res = fuse(scores, EngineConfig(cal_fixed=0.95))
+        assert [r.field for r in res.reasons] == order
+
+
 def test_nan_scores_treated_as_zero() -> None:
     res = fuse([ds(math.nan), ds(0.4)], EngineConfig())
     assert res.fused == pytest.approx(0.4)

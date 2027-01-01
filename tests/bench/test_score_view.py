@@ -13,6 +13,7 @@ import hashlib
 import math
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import orjson
 import pytest
@@ -35,12 +36,18 @@ from agentfw.core.envelope import (
     ActionEnvelope,
     Decision,
     DetectorResult,
+    Executed,
+    IdSnapshot,
     Label,
     Outcome,
     PrevResponse,
     RawCall,
     ResponseMeta,
 )
+from tests.recorded import every_digit, rounded_digest
+
+NO_IDS = IdSnapshot(frozenset(), None)
+NOTHING_RAN = Executed((), None, NO_IDS, NO_IDS, frozenset())
 
 FAKE60 = Path(__file__).resolve().parents[1] / "tier2" / "data" / "fake60"
 
@@ -56,12 +63,21 @@ PINNED_IFOREST = "a6b0fa458a820a7e0e8faa8e41b9a6a849bd67377d2ea64eae52b2d3ec2dff
 PINNED_FAKE60_REVIEW = "5f60e45eba89f63f01ef5ffc675961a2487694535dab2cf17e6f255d0e243c0a"
 
 
+def columns(r: ScoreRow) -> dict[str, Any]:
+    """Every ``ScoreRow`` field but the wall-clock ``latency_us``. ``rule_block``, a later column,
+    is left out while empty, so the pinned digests still hold."""
+    d = dataclasses.asdict(r)
+    d.pop("latency_us")
+    if d["rule_block"] is None:
+        del d["rule_block"]
+    return d
+
+
 def digest(rows: Sequence[ScoreRow]) -> str:
-    """sha256 over every ``ScoreRow`` field but the wall-clock ``latency_us`` (NaN as null)."""
+    """sha256 over the :func:`columns` of every row (NaN as null)."""
     h = hashlib.sha256()
     for r in rows:
-        d = dataclasses.asdict(r)
-        d.pop("latency_us")
+        d = columns(r)
         d = {k: None if isinstance(v, float) and math.isnan(v) else v for k, v in d.items()}
         h.update(orjson.dumps(d, option=orjson.OPT_SORT_KEYS))
         h.update(b"\n")
@@ -77,11 +93,13 @@ def sw1_small(tiny_dataset: Path) -> Path:
 # -- the default path is unchanged -------------------------------------------------------------
 
 
+@every_digit
 def test_default_arguments_are_byte_identical_to_before(sw1_small: Path) -> None:
     rows, _ = replay_detector(sw1_small, "engine", SplitSpec(), EngineConfig(), "allow")
     assert digest(rows) == PINNED
 
 
+@every_digit
 def test_default_arguments_are_byte_identical_under_review_and_for_a_batch_fit(
     sw1_small: Path,
 ) -> None:
@@ -91,6 +109,31 @@ def test_default_arguments_are_byte_identical_under_review_and_for_a_batch_fit(
     assert digest(rows) == PINNED_IFOREST
     rows, _ = replay_detector(FAKE60, "engine", SplitSpec(), EngineConfig(), "review")
     assert digest(rows) == PINNED_FAKE60_REVIEW
+
+
+@pytest.mark.parametrize(
+    ("data", "detector", "outcomes", "want"),
+    [
+        ("sw1", "engine", "allow", "2368e3355dd8fda1"),
+        ("sw1", "engine", "review", "7afbc00227822526"),
+        ("sw1", "isolation_forest", "allow", "0233c52eee9209bd"),
+        ("fake60", "engine", "review", "7e134fbe5bf35eb9"),
+    ],
+)
+def test_default_arguments_give_the_same_rounded_numbers_on_every_machine(
+    sw1_small: Path, data: str, detector: str, outcomes: OutcomeMode, want: str
+) -> None:
+    """The four replays above. Each digest is that of the rows whose exact digest is pinned.
+    (Recording anew: see ``tests/recorded.py``.)"""
+    d = sw1_small if data == "sw1" else FAKE60
+    config = EngineConfig() if detector == "engine" else None
+    rows, _ = replay_detector(d, detector, SplitSpec(), config, outcomes)
+    got = [columns(r) for r in rows]
+    for c in got:
+        text = c["per_detector_json"]
+        c["per_detector_json"] = orjson.loads(text)
+        assert orjson.dumps(c["per_detector_json"], option=orjson.OPT_SORT_KEYS).decode() == text
+    assert rounded_digest(got) == want
 
 
 def test_explicit_full_view_equals_the_default() -> None:
@@ -281,6 +324,7 @@ def test_pre_response_keeps_sessions_apart() -> None:
     [
         ("review", Decision.REQUIRE_APPROVAL, Outcome.DENIED),
         ("enforce", Decision.BLOCK, Outcome.BLOCKED),
+        ("unattended", Decision.REQUIRE_APPROVAL, Outcome.BLOCKED),
     ],
 )
 def test_denied_and_blocked_rows_leave_no_response_in_the_tracker(
@@ -296,6 +340,8 @@ def test_denied_and_blocked_rows_leave_no_response_in_the_tracker(
     assert second.prev_response == PrevResponse("svc.read_item", None)
     assert "s1-id-0" not in second.session_ids_seen and "s1-id-1" not in third.session_ids_seen
     assert second.prior_tools == ("svc.read_item",)
+    # what the calls that ran left behind: nothing, for none of them ran
+    assert third.executed == NOTHING_RAN
 
 
 def test_an_approved_row_is_learned_with_its_response() -> None:
@@ -314,6 +360,8 @@ def test_full_view_is_unchanged_for_refused_calls() -> None:
     _replay(raws, det, "full", outcomes="review", labels=_attack(raws))
     assert [o for _, o in det.updated] == [Outcome.DENIED] * 3
     assert all(e.response_meta is not None for e, _ in det.updated)
+    assert det.scored[1].prev_response == PrevResponse("svc.read_item", 1)
+    assert det.scored[2].executed == NOTHING_RAN
 
 
 def test_batchfit_fit_and_score_use_the_same_view() -> None:

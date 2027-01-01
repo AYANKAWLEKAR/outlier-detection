@@ -16,7 +16,7 @@ from hypothesis import strategies as st
 from agentfw.bench.ci_regress import CI_DATASET
 from agentfw.bench.dataset import load_dir, load_schema_hints
 from agentfw.bench.replay import ScoreRow, SplitSpec, read_score_table, replay, write_score_table
-from agentfw.core.config import EngineConfig
+from agentfw.core.config import EngineConfig, profile_config
 from agentfw.core.engine import KNOWN_DETECTORS, Engine
 from agentfw.core.envelope import (
     Decision,
@@ -225,6 +225,16 @@ def test_no_contributor_is_mature_and_vital_never_contributes() -> None:
     assert mat([vital(1.0), mag(0.9, 400)]) == "mature"
 
 
+def test_a_question_decides_only_where_no_sum_of_scores_does() -> None:
+    size = DetectorScore("magnitude", "amount", 0.8, {})
+    value = DetectorScore("novelty", "to", 0.6, {})
+    ask = DetectorScore("novelty", "memo", 0.85, {"asks": "argument"})
+    low = DetectorScore("sequence", None, 0.7, {"asks": "lookup"})
+    cfg = profile_config("hold-fixed")
+    assert contributors((size, value, ask), cfg) == [size, value]  # 0.95 with the bonus
+    assert contributors((ask, low), cfg) == [ask]
+
+
 def test_contributor_without_n_counts_as_cold() -> None:
     assert mat([DetectorScore("magnitude", "x", 0.9, {"non_finite": True})]) == "cold"
 
@@ -391,7 +401,7 @@ def test_score_row_maturity_and_regime_round_trip(tmp_path: Path) -> None:
     write_score_table(rows, p)
     assert read_score_table(p) == rows
     names = [f.name for f in dataclasses.fields(ScoreRow)]
-    assert names[-3:] == ["maturity", "regime", "threshold_eff"]
+    assert names[-4:] == ["maturity", "regime", "threshold_eff", "rule_block"]
 
 
 # -- the CI dataset: purity and the F8 audit ------------------------------------------------------

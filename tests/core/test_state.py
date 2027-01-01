@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar, Self
@@ -12,6 +13,7 @@ from hypothesis import strategies as st
 from agentfw.core.state import (
     DictStore,
     Record,
+    json_line,
     key_cal,
     key_flow,
     key_kind,
@@ -165,6 +167,29 @@ def test_dump_is_deterministic_sorted(tmp_path: Path) -> None:
     rows = [orjson.loads(line) for line in pa.read_bytes().splitlines()]
     assert [r["key"] for r in rows] == ["a", "m", "z"]
     assert set(rows[0]) == {"key", "kind", "data"} and rows[0]["kind"] == "toy"
+
+
+def test_a_text_json_cannot_carry_is_spelled_out_wherever_it_stands() -> None:
+    row = {"\ud800": ["\udc00", ("\ud800", 1, None)], "\u00e9": {"k": "\u00e9"}}
+    assert json.loads(json_line(row)) == {
+        "\\ud800": ["\\udc00", ["\\ud800", 1, None]],
+        "\u00e9": {"k": "\u00e9"},
+    }
+
+
+def test_a_text_json_cannot_carry_stops_no_dump(tmp_path: Path) -> None:
+    """Half a surrogate pair, in a key or in what is kept: everything else is still saved."""
+    s = DictStore()
+    s.put("k\ud800", Toy(1, 0.5, ["x\udc00y"]))
+    s.put("other", Toy(2, 0.5, ["\u00e9"]))
+    s.dump(tmp_path / "s.jsonl")
+    t = DictStore()
+    t.load(tmp_path / "s.jsonl")
+    assert dict(t.items()) == {
+        "k\\ud800": Toy(1, 0.5, ["x\\udc00y"]),
+        "other": Toy(2, 0.5, ["\u00e9"]),
+    }
+    assert t.nbytes() == s.nbytes()
 
 
 def test_load_unknown_kind_raises(tmp_path: Path) -> None:

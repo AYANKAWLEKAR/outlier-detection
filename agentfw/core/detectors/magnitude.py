@@ -50,6 +50,9 @@ envelope (call k+1), so a blocked k+1 never moves the response baseline ("score 
 update"). The envelope's own ``response_meta.item_count`` is never pushed directly; as a
 consequence a session's last response is never learned (accepted trade-off). With
 ``mag_resp_signal=False`` (Open Decision 5 sweep) the response signal is neither scored nor learned.
+Under ``forget_refused`` and ``strict_rules`` a refused call leaves the answer before it the last
+one, so one large answer would stop every later call of the session: once a call was refused after
+it (``PrevResponse.judged``) its size only asks (evidence ``asks: "answer"``, ``fusion.ask_line``).
 
 Every score's evidence carries ``n`` (0 when no record exists), ``direction`` and
 ``prior_used``, including cold and non-finite scores.
@@ -61,8 +64,8 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, ClassVar, Self, get_args
 
@@ -79,6 +82,7 @@ from agentfw.core.detectors.base import (
     squash,
 )
 from agentfw.core.envelope import ActionEnvelope, DetectorScore, FieldType, Scalar
+from agentfw.core.fusion import ask_line
 from agentfw.core.hints import ToolHint
 from agentfw.core.patterns import try_number
 from agentfw.core.schema_infer import TypeView, contradicts_bool
@@ -151,6 +155,12 @@ class MagRecord:
         self.ewma.add(y)
         self.ewma2.add(y * y)
         self.n += 1
+
+    def push_call(self, ys: Sequence[float]) -> None:
+        """Fold one call in by the one of its transformed values that it is judged by, the largest
+        or the one farthest from the median (``learn_per_call``)."""
+        mid = 0.0 if self.direction == "up" or not self.n else self.q.quantile(0.5)
+        self.push_y(max(ys, key=lambda y: y if self.direction == "up" else abs(y - mid)))
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -248,16 +258,16 @@ class MagnitudeDetector:
         if rec is None:
             return 0.0, {"cold": True, **self._base_evidence(ref)}
         cfg = self._cfg
-        q = rec.q
+        q, grid = rec.q, rec.q.grid()
         y = signed_log1p(x)
-        q25, q50, q75 = q.quantile(0.25), q.quantile(0.5), q.quantile(0.75)
+        q25, q50, q75 = q.quantile(0.25, grid), q.quantile(0.5, grid), q.quantile(0.75, grid)
         tail: dict[str, object] = {}
         if cfg.mag_score == "tail":  # spec A1.2
             d = y - q50
             if d >= 0.0:
-                sigma = max((q75 - q50) / _Z75, (q.quantile(0.95) - q50) / _Z95)
+                sigma = max((q75 - q50) / _Z75, (q.quantile(0.95, grid) - q50) / _Z95)
             else:
-                sigma = max((q50 - q25) / _Z75, (q50 - q.quantile(0.05)) / _Z95)
+                sigma = max((q50 - q25) / _Z75, (q50 - q.quantile(0.05, grid)) / _Z95)
             scale = max(sigma * ref.inflate, cfg.mag_eps)
             if ref.direction == "up":
                 z = max(d / scale, 0.0)
@@ -276,7 +286,7 @@ class MagnitudeDetector:
             "observed": x,
             "z": z,
             **tail,
-            "percentile": q.percentile_of(y),
+            "percentile": q.percentile_of(y, grid),
             "median_raw": signed_expm1(q50),
             "iqr_raw": clamp_finite(signed_expm1(q75) - signed_expm1(q25)),
             **self._base_evidence(ref),
@@ -329,6 +339,9 @@ class MagnitudeDetector:
         if self._cfg.mag_resp_signal and prev is not None and prev.item_count is not None:
             ref = self._ref(agent, prev.tool_id, RESP_FIELD)
             ds = self._score_values(ref, (prev.item_count,), RESP_FIELD, {"tool": prev.tool_id})
+            if ds is not None and prev.judged:
+                ev = {**ds.evidence, "asks": "answer"}
+                ds = replace(ds, score=min(ds.score, ask_line(self._cfg)), evidence=ev)
             if ds is not None:
                 out.append(ds)
         return out
@@ -345,6 +358,9 @@ class MagnitudeDetector:
                 cfg, direction_for(path, self._field_hints(tool), cfg.mag_direction_default)
             )
             self._store.put(key, rec)
+        if self._cfg.learn_per_call:
+            rec.push_call([signed_log1p(x) for x in xs])
+            return
         for x in xs:
             rec.push(x)
 

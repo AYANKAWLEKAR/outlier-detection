@@ -109,10 +109,11 @@ def gate(
             if types(path) != FieldType.ID or not _missing(e, path, refs.get(path, {})):
                 continue
             rec = seq.flow_record(agent, tool, path)
-            if rec is None or rec.total == 0 or rec.total < cfg.flow_min_obs:
+            share = None if rec is None else rec.share(cfg.flow_min_obs)
+            if share is None:
                 if cold is None:
                     cold = path
-            elif rec.present / rec.total >= cfg.gate_flow_rate:
+            elif share >= cfg.gate_flow_rate:
                 return GateOutcome("block", seq.usual_producer(agent, tool, path), path)
         if cold is not None:
             return GateOutcome("escalate", seq.usual_producer(agent, tool, cold), cold)

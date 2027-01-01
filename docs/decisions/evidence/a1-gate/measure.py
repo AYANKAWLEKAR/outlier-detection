@@ -697,8 +697,14 @@ def _label_sens_seed(md: str) -> str:
 
 def _gate_md(res: dict[str, dict[Any, GatePreview]], sens: Any) -> str:
     """The gate tables of one seed. The companion-source text is the gate CLI's, as when
-    ``matrix.md`` was rendered (the cells here are what ``gate_matrix`` computes, see ``cell``)."""
-    return render_gate_matrix(res, sensitivity=sens, companion_source=CLI_COMPANION_SOURCE)
+    ``matrix.md`` was rendered (the cells here are what ``gate_matrix`` computes, see ``cell``),
+    and so is the sentence on D-028, which was open then."""
+    return render_gate_matrix(
+        res,
+        sensitivity=sens,
+        companion_source=CLI_COMPANION_SOURCE,
+        protocol_rule="Which protocol closes Tier 1 is the user's open decision (D-028).",
+    )
 
 
 def _demote(md: str) -> str:

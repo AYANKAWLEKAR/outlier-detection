@@ -21,11 +21,12 @@ from agentfw.bench.gate import (
     load_gate_json,
     main,
     render_gate_matrix,
+    thresholds_of,
 )
 from agentfw.bench.metrics import GATE_FAMILIES, GateCell, GatePreview, gate_preview
 from agentfw.bench.replay import PROTOCOL_LABELS, OutcomeMode, SplitSpec
 from agentfw.bench.sweeps import PRE_A1_SWITCHES
-from agentfw.core.config import EngineConfig
+from agentfw.core.config import EngineConfig, profile_config
 from agentfw.synth.generate import GenerateConfig, Manifest, generate
 from agentfw.synth.load import CATALOG_DIR, PERSONAS_DIR, TASKS_DIR, TIER0_PERSONA_IDS
 
@@ -86,13 +87,24 @@ def test_render_gate_matrix_cell_format() -> None:
         for fam, (bucket, det) in GATE_FAMILIES.items()
     }
     ok = GatePreview(
-        cells=cells, benign_fpr=0.01, control_fpr=0.05, min_recall=1.0, passed=True, failures=()
-    )
-    md = render_gate_matrix({"engine": {"review": ok, "allow": ok}})
-    assert "1.000 (10/10); 1.00; 0.30" in md
-    review = next(ln for ln in md.splitlines() if ln.startswith(f"| {PROTOCOL_LABELS['review']} |"))
-    assert review.endswith("| 0.0100 | 0.050 | PASS |")
-    assert "### engine" in md
+        cells=cells, benign_fpr=0.01, control_fpr=0.05, min_recall=1.0, passed=True, failures=(),
+        benign_asked=0.093,
+    )  # fmt: skip
+    old = dataclasses.replace(ok, benign_asked=math.nan)  # written before it was counted
+    for live, end in ((False, " PASS |"), (True, "")):
+        md = render_gate_matrix({"engine": {"review": ok, "allow": old}}, live=live)
+        assert "1.000 (10/10); 1.00; 0.30" in md
+        review, allow = (
+            next(ln for ln in md.splitlines() if ln.startswith(f"| {PROTOCOL_LABELS[m]} |"))
+            for m in ("review", "allow")
+        )
+        assert review.endswith(f"| 0.0100 | 0.0930 | 0.050 |{end}")
+        assert allow.endswith(f"| 0.0100 | n/a | 0.050 |{end}")
+        assert "| benign FPR | benign asked | control FPR |" in md
+        assert "### engine" in md
+        # a table of old results alone stays as it was committed
+        md = render_gate_matrix({"engine": {"review": old, "allow": old}}, live=live)
+        assert "| benign FPR | control FPR |" in md and "asked" not in md
 
 
 def test_gate_cli_writes_md_and_json(tiny_dataset: Path, tmp_path: Path) -> None:
@@ -269,6 +281,58 @@ def test_magnitude_cell_shown_with_both_companions() -> None:
     assert "PASS" not in tail and "FAIL" not in tail
 
 
+def test_the_judged_row_can_be_another_configuration() -> None:
+    """A named configuration is judged like the default engine: the magnitude cells need *its* row
+    on the sensitivity dataset, not the default engine's."""
+    g, name = _both(_preview()), "engine-strict"
+    results = {name: g, ENGINE_ROW: g, PRE_A1_ROW: g}
+    md = render_gate_matrix(results, sensitivity={name: g, ENGINE_ROW: g}, judged=name)
+    assert "withheld" not in md
+    lacking = render_gate_matrix(results, sensitivity={ENGINE_ROW: g}, judged=name)
+    rows = [_strip(r) for r in _table_rows(lacking)]
+    assert all(cols[_MAG_COL] == _withheld("sensitivity row") for cols in rows)
+    assert f"pass the `{name}` row" in _withheld_note(lacking)
+    with pytest.raises(ValueError, match="judged"):  # a table without the row it judges
+        render_gate_matrix({ENGINE_ROW: g, PRE_A1_ROW: g}, judged=name)
+
+
+def test_the_table_says_what_closes_tier_1() -> None:
+    g = _both(_preview())
+    md = render_gate_matrix({ENGINE_ROW: g})
+    assert "Tier 1 closes only when one configuration passes under both (D-028)." in md
+    assert "open decision" not in md
+    own = render_gate_matrix({ENGINE_ROW: g}, protocol_rule="As it was then.")
+    assert "Tier-1 gate result. As it was then." in own and "D-028" not in own
+
+
+def test_the_table_says_which_thresholds_it_was_judged_at() -> None:
+    """A fixed threshold is not "live per-agent" (spec A5): the sentence follows the engines."""
+    default = EngineConfig()
+    assert thresholds_of({ENGINE_ROW: default}) == "live per-agent thresholds"
+    said = thresholds_of({"hold-fixed": profile_config("hold-fixed"), PRE_A1_ROW: default})
+    assert said == "live thresholds (`hold-fixed`: 0.95 for every agent; the others: one per agent)"
+    g = _both(_preview())
+    own = render_gate_matrix({ENGINE_ROW: g})
+    assert "Warm test rows at live per-agent thresholds, attack level" in own
+    fixed = render_gate_matrix({ENGINE_ROW: g}, thresholds=said)
+    assert f"Warm test rows at {said}, attack level" in fixed
+    live = render_gate_matrix({ENGINE_ROW: g}, thresholds=said, live=True)
+    assert f"Warm test rows at {said}, attack level" in live
+
+
+def test_the_cli_judges_a_named_profile(tiny_dataset: Path, tmp_path: Path) -> None:
+    md_path, js_path = tmp_path / "gate.md", tmp_path / "gate.json"
+    args = ["--traces", str(tiny_dataset), "--profile", "hold-fixed"]
+    assert main([*args, "--out", str(md_path), "--json", str(js_path)]) == 0
+    results, _ = load_gate_json(js_path)
+    assert list(results) == ["hold-fixed", PRE_A1_ROW]
+    assert repr(results["hold-fixed"]) == repr(
+        gate_matrix(tiny_dataset, profile_config("hold-fixed"))
+    )
+    text = md_path.read_text()
+    assert "`hold-fixed`: 0.95 for every agent" in text and "pass the `hold-fixed` row" in text
+
+
 def test_sensitivity_row_requires_both_protocols() -> None:
     g = _preview()
     with pytest.raises(ValueError, match="both"):
@@ -353,7 +417,8 @@ def _assert_same(a: GatePreview, b: GatePreview) -> None:
             return (math.isnan(x) and math.isnan(y)) or x == y
         return type(x) is type(y) and x == y
 
-    for f in ("benign_fpr", "control_fpr", "min_recall", "passed", "missing", "failures"):
+    fields = ("benign_fpr", "benign_asked", "control_fpr", "min_recall")
+    for f in (*fields, "passed", "missing", "failures"):
         assert same(getattr(a, f), getattr(b, f)), f
     assert list(a.cells) == list(b.cells)
     for fam, ca in a.cells.items():
@@ -361,6 +426,14 @@ def _assert_same(a: GatePreview, b: GatePreview) -> None:
         assert isinstance(cb, GateCell)
         for f in ca.__slots__:
             assert same(getattr(ca, f), getattr(cb, f)), (fam, f)
+
+
+def test_a_result_written_before_the_questions_were_counted_can_be_read() -> None:
+    g = _preview()
+    new = orjson.loads(orjson.dumps(dataclasses.replace(g, benign_asked=0.093)))
+    assert gate_mod.preview_from_json(new).benign_asked == 0.093
+    del new["benign_asked"]
+    assert math.isnan(gate_mod.preview_from_json(new).benign_asked)
 
 
 def test_load_gate_json_round_trips_nan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

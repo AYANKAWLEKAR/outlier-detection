@@ -10,7 +10,7 @@ import pytest
 
 from agentfw.bench.ablation import replay_detector
 from agentfw.bench.dataset import live_hints
-from agentfw.bench.replay import OutcomeMode, ScoreRow, SplitSpec
+from agentfw.bench.replay import OUTCOME_MODES, OutcomeMode, ScoreRow, SplitSpec
 from agentfw.core.config import EngineConfig
 from agentfw.core.engine import Engine
 from agentfw.tier2.triage import saturation as smod
@@ -140,6 +140,8 @@ def test_saturation_replays_both_protocols(monkeypatch: pytest.MonkeyPatch, tmp_
         n_cal_first_test=None,  # no test row
     )
     assert out["review"]["a1"].attack_share_of_learned_rows == 0.0
+    fixed = saturation(tmp_path, EngineConfig(cal_fixed=0.95), score_view="pre_response")
+    assert fixed["allow"]["a1"].pre_warm is False  # four samples of 500, and nothing to wait for
 
 
 def test_markdown_prints_both_protocols_and_marks_pre_warm_rows() -> None:
@@ -175,7 +177,7 @@ def test_an_agent_warm_only_at_its_end_is_marked() -> None:
     assert "| 510 | 400 | warm at end, first test row pre-warm |" in md
 
 
-@pytest.mark.parametrize("mode", ["allow", "review", "oracle"])
+@pytest.mark.parametrize("mode", OUTCOME_MODES)
 def test_learned_counts_equal_the_real_calibrators_count(mode: OutcomeMode) -> None:
     fake60 = Path(__file__).resolve().parents[2] / "tier2" / "data" / "fake60"
     rows, det = replay_detector(

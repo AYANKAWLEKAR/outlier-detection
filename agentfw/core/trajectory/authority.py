@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from agentfw.core.config import EngineConfig
 from agentfw.core.detectors.vital import NAME as VITAL
 from agentfw.core.envelope import Decision, DetectorScore, Maturity, Notice, Regime
+from agentfw.core.fusion import fuse
 from agentfw.core.trajectory.escalate import SEVERITY
 from agentfw.core.trajectory.gate import SCHEMA_REGIMES, GateOutcome
 
@@ -115,6 +116,12 @@ def contributors(
     floor applies to the fused score of the top scores, bonus included when earned (T-72). A
     top score of 0 contributes nothing whatever the floor."""
     v1 = [(0.0 if math.isnan(s.score) else s.score, s) for s in per if s.detector != VITAL]
+    asks = [(v, s) for v, s in v1 if "asks" in s.evidence]
+    if asks:  # outside the sum, as in ``fuse``
+        most = max(v for v, _ in asks)
+        v1 = [(v, s) for v, s in v1 if "asks" not in s.evidence]
+        if most > fuse([s for _, s in v1], cfg).fused:
+            v1 = [(v, s) for v, s in asks if v == most]
     ranked = sorted({v for v, _ in v1}, reverse=True)
     top1 = ranked[0] if ranked else 0.0
     out = [s for v, s in v1 if v == top1]  # a tie at the top is top1 and top2 at once

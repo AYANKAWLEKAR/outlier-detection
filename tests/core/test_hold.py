@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -7,6 +8,7 @@ import pytest
 from agentfw.core.config import EngineConfig
 from agentfw.core.envelope import DetectorScore
 from agentfw.core.hold import HoldRecord, HoldTable, pattern_key, top_hit
+from agentfw.core.names import record_name
 from agentfw.core.normalize import SessionTracker
 from agentfw.core.state import DictStore, key_hold
 from tests.factories import make_env
@@ -100,7 +102,7 @@ def test_unread_path_is_named_beside_another_sequence_part() -> None:
         plain = k(fired)
         assert k(fired | read | {"unread_path": None}) == plain
         assert k(fired | read | {"unread_path": "path"}) == f"{plain}|read:path"
-        assert k(fired | read | {"unread_path": "a|b"}) == f"{plain}|read:a/b"
+        assert k(fired | read | {"unread_path": "a|b"}) == f"{plain}|read:{record_name('a|b')}"
     assert k({"fired": "read", "unread_path": "path"}).endswith("||read:path")
     # a tool id that spells the suffix does not collide with it
     spelled = k({"fired": "prereq", "prereq_missing": "crm.get|read:path"})
@@ -132,9 +134,30 @@ def test_no_raw_value_in_novelty_key() -> None:
     assert pattern_key(env, [DetectorScore("novelty", "to", 0.9, {})], CFG).endswith("|to|")
 
 
+@pytest.mark.parametrize(
+    "hit",
+    [
+        lambda name: DetectorScore("novelty", name, 0.9, {"asks": "argument"}),
+        lambda name: DetectorScore("magnitude", name, 0.9, {"observed": 5.0}),
+        lambda name: DetectorScore(
+            "sequence", None, 0.9, {"fired": "flow", "missing_id_path": name}
+        ),
+        lambda name: DetectorScore("sequence", None, 0.9, {"fired": "read", "unread_path": name}),
+        lambda name: DetectorScore("sequence", None, 0.9, {"fired": "trans", "unread_path": name}),
+    ],
+)
+def test_a_name_that_is_data_is_not_in_the_key(hit: Callable[[str], DetectorScore]) -> None:
+    """``metadata.<mail address>``: the table is state, and two such names stay two patterns."""
+    one, two = (
+        pattern_key(env, [hit(f"notify.{who}@example.org")], CFG) for who in ("jane.roe", "j.doe")
+    )
+    assert one != two and "example" not in one and "roe" not in one
+
+
 def test_separator_is_sanitised_and_none_key() -> None:
     s = DetectorScore("novelty", "a|b", 0.9, {"value_hash": "x|y"})
-    assert pattern_key(env, [s], CFG).endswith("|novelty|a/b|x/y")
+    assert pattern_key(env, [s], CFG).endswith(f"|novelty|{record_name('a|b')}|x/y")
+    assert "|" not in record_name("a|b")
     assert (
         pattern_key(env, [DetectorScore("novelty", "to", 0.0, {})], CFG) == f"{env.tool_id}|none||"
     )
@@ -395,6 +418,18 @@ def test_back_dated_and_in_order_touches_share_the_current_days_tally() -> None:
         for i, day in enumerate(order):
             _back_dated(t, f"b{i}", day, i)
         assert _rec(store).keys["k"].days == [20_009], order
+
+
+def test_back_dated_first_times_count_on_the_current_day_too() -> None:
+    """Without a share (``share=False``) any day counts, but only one that has come: three late
+    calls dated on three past days are one day."""
+    t = HoldTable(store := DictStore(), FROZEN_RULE)
+    _busy_day(t, 9, n=1)
+    for i, day in enumerate((5, 4, 3)):
+        ts = DAY0 + day * DAY
+        t.observe_session("a", f"b{i}", ts)
+        assert not t.touch("a", "k", f"b{i}", ts, share=False).established
+    assert _rec(store).keys["k"].days == [20_009]
 
 
 def test_touch_without_a_counted_session_keeps_its_own_day() -> None:

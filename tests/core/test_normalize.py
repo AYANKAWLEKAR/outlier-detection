@@ -37,6 +37,31 @@ def test_id_prefix_and_url_host() -> None:
     assert d["u.__host__"] == ("files.example.com",)
 
 
+def test_every_address_of_a_text_has_its_domain() -> None:
+    _, d = flatten({"to": ["Bob <bob@acme.example>", "ann@b.example, eve@c.example "]})
+    assert d["to[].__domain__"] == ("acme.example", "b.example", "c.example")
+    long = "Accounts Payable Department <ap@acme.example>"
+    flat, d = flatten({"to": long})
+    assert flat == {} and d == {"to.__strlen__": (len(long),), "to.__domain__": ("acme.example",)}
+
+
+def test_a_long_text_that_names_no_address_and_no_link_is_marked() -> None:
+    """Only its length is kept, so nobody can see later that nothing else was read in it."""
+    note, to = (
+        "please add this to the usual monthly bill",
+        "Accounts Payable <ap@firm.example> thanks",
+    )
+    args = {
+        "note": note,
+        "short": "as usual",
+        "link": f"https://firm.example/{'x' * 40}",
+        "to": ["Accounts Payable Department <ap@firm.example>", to],
+        "deep": {"note": note},
+    }
+    assert normalize(make_raw(args=args), SessionTracker()).unread == {"note", "to[]", "deep.note"}
+    assert normalize(make_raw(args={"short": "as usual"}), SessionTracker()).unread == frozenset()
+
+
 def test_domain_case_and_idn_normalized() -> None:
     _, d = flatten({"to": "Bob@ACME.example", "cc": "a@BÜCHER.example"})
     assert d["to.__domain__"] == ("acme.example",)
@@ -65,13 +90,18 @@ def test_messy_args_do_not_crash() -> None:
     assert flat["none"] == (None,) and flat["flag"] == (True,)
 
 
-def test_values_json_cannot_carry_normalize_and_observe() -> None:
-    """Huge ints and lone surrogates reach the call fingerprint and the ring without raising."""
+def test_values_json_cannot_carry_normalize_and_observe(tmp_path: Path) -> None:
+    """Huge ints and lone surrogates reach the call fingerprint and the ring without raising, and
+    the session can still be saved."""
     t = SessionTracker()
-    for i, args in enumerate([{"n": 10**5000}, {"s": "x\ud800y"}, {"k\udc00": -(2**70)}]):
-        e = make_env(make_raw(seq_no=i, args=args), t)
+    odd = [{"n": 10**5000}, {"s": "x\ud800y"}, {"k\udc00": -(2**70)}, {"to": "\ud800@acme.example"}]
+    answer = ResponseMeta(item_count=1, ids=("cus_Aa1Bb2Cc3Dd4",))
+    for i, args in enumerate(odd):
+        e = make_env(make_raw(seq_no=i, args=args, response_meta=answer), t)
         t.observe(e)
         assert e.call_fp != 0 and t.recent("s1")[-1].call_fp == e.call_fp
+    t.dump(tmp_path / "t.jsonl")
+    assert SessionTracker.load(tmp_path / "t.jsonl").recent("s1") == t.recent("s1")
 
 
 def test_tracker_is_causal_and_bounded() -> None:
@@ -107,6 +137,31 @@ def test_ids_overflow_to_bloom_and_sessions_isolated() -> None:
     assert all(f"ch_{i:010d}" in snap for i in range(50)) and len(snap.exact) == 10
     assert sum(f"zz_{i:010d}" in snap for i in range(10_000)) < 100
     assert "ch_0000000001" not in normalize(make_raw(session_id="s2"), tr).session_ids_seen
+
+
+def test_far_more_ids_than_a_session_holds_stay_apart_from_unknown_ones() -> None:
+    """The set of what was seen, what was looked up and what has a producer: none may come to say
+    yes to everything, or a session that pages through a long list knows every id."""
+    tr = SessionTracker(max_ids=10)
+    for page in range(100):
+        ids = tuple(f"ch_{page:03d}{i:07d}" for i in range(100))
+        tr.observe(make_env(make_raw(seq_no=page, response_meta=ResponseMeta(ids=ids)), tr))
+    e, ledger = normalize(make_raw(seq_no=100), tr), tr.ledger("s1")
+    assert e.executed is not None and ledger is not None
+    for known in (e.session_ids_seen, e.executed.returned, ledger):
+        assert all(f"ch_{page:03d}{i:07d}" in known for page in range(100) for i in range(100))
+        assert sum(f"ch_zz{i:08d}" in known for i in range(10_000)) < 100
+
+
+def test_the_exact_ids_are_frozen_once_there_are_no_more() -> None:
+    tr = SessionTracker(max_ids=10)
+    seen = []
+    for page in range(3):
+        ids = tuple(f"ch_{page:03d}{i:07d}" for i in range(10))
+        tr.observe(make_env(make_raw(seq_no=page, response_meta=ResponseMeta(ids=ids)), tr))
+        seen.append(normalize(make_raw(seq_no=page + 1), tr).session_ids_seen)
+    assert seen[1].exact is seen[2].exact and seen[1].bloom is not seen[2].bloom
+    assert "ch_0020000001" in seen[2] and "ch_0020000001" not in seen[1]
 
 
 def test_normalize_does_not_observe_and_snapshot_is_immutable() -> None:

@@ -205,6 +205,13 @@ class VelocityRecord:
         )
 
 
+def _money_name(path: str) -> bool:
+    low = path.lower()  # most names hold neither word, and the pattern costs more than to look
+    if "amount" not in low and "total" not in low:
+        return False
+    return _MONEY_NAME.search(path.rsplit(".", 1)[-1]) is not None
+
+
 def _anscombe(k: float) -> float:
     """Anscombe transform of a count: a Poisson count has standard deviation 1 under it."""
     return 2.0 * math.sqrt(max(k, 0.0) + 0.375)
@@ -265,11 +272,8 @@ class VelocityDetector:
         out: list[tuple[str, float]] = []
         for path, values in e.flat_args.items():
             hint = hints.get(path)
-            if hint is None:  # implies direction_for(path) == "up" (same anchored keywords)
-                money = _MONEY_NAME.search(path.rsplit(".", 1)[-1]) is not None
-            else:
-                money = hint == "money"
-            if not money:
+            # a name implies direction_for(path) == "up" (same anchored keywords)
+            if not (_money_name(path) if hint is None else hint == "money"):
                 continue
             xs = [x for x in map(try_number, values) if x is not None and math.isfinite(x)]
             if xs:
@@ -296,10 +300,11 @@ class VelocityDetector:
         if hist is None or n == 0:
             return _Signal(0.0, {"baseline_median": None, "n_hist": 0, "z": None, "cold": True})
         if pending:
-            hist = P2Quantiles.from_dict(hist.to_dict())  # work on a copy
+            hist = hist.copy()
             for v in pending:
                 hist.add(v)
-        q25, q50, q75 = (hist.quantile(p) for p in _HIST_PROBS)
+        grid = hist.grid()
+        q25, q50, q75 = (hist.quantile(p, grid) for p in _HIST_PROBS)
         ev: dict[str, object] = {"baseline_median": signed_expm1(q50), "n_hist": n}
         if n < cfg.vel_cold_n:
             return _Signal(0.0, {**ev, "z": None, "cold": True})

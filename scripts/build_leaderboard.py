@@ -267,9 +267,10 @@ def _doc(
         "test labels (spec §5.4). It is not the engine's live calibration.",
         "",
         f"Tier-1 gate (spec A1.7; live per-agent thresholds, split `{GATE_SPLIT}`): on this "
-        f"dataset {_gate_sentence(reports)}. Which protocol's result closes Tier 1 is the user's "
-        f"open decision (D-028); a pass under {PROTOCOL_LABELS['review']} alone is a pass under "
-        "that protocol only. See [docs/decisions/008-tier1-gate.md](decisions/008-tier1-gate.md) "
+        f"dataset {_gate_sentence(reports)}. Tier 1 closes only when one configuration passes "
+        f"under both protocols (D-028); a pass under {PROTOCOL_LABELS['review']} alone is a pass "
+        "under that protocol only. See "
+        "[docs/decisions/008-tier1-gate.md](decisions/008-tier1-gate.md) "
         "and [docs/writeup.md](writeup.md).",
         "",
         "The companion rows on the sensitivity dataset (seed "

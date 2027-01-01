@@ -61,6 +61,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter, deque
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, Self
 
@@ -71,7 +72,7 @@ from agentfw.core.envelope import FieldType, Scalar
 from agentfw.core.patterns import is_id_like, try_number
 from agentfw.core.state import StateStore, key_type, register_record
 
-__all__ = ["TypeChange", "TypeInference", "TypeRecord", "TypeView", "contradicts_bool"]
+__all__ = ["TypeChange", "TypeInference", "TypeRecord", "TypeView", "contradicts_bool", "truth"]
 
 _DISTINCT_CAP = 1024
 _BIGINT = "<bigint>"  # bounded stand-in for ints too large to stringify
@@ -192,6 +193,13 @@ def _is_boolish(v: Scalar) -> bool:
     return isinstance(v, str) and v.strip().lower() in _BOOL_STRINGS
 
 
+def truth(v: Scalar) -> bool | None:
+    """A boolean-like value as true or false; ``None`` for any other."""
+    if not _is_boolish(v):
+        return None
+    return v.strip().lower() in ("true", "1") if isinstance(v, str) else bool(v)
+
+
 def _is_num(v: Scalar) -> bool:
     """The inference's numeric flag: parses as a number and is not id-like."""
     return try_number(v) is not None and not (isinstance(v, str) and is_id_like(v))
@@ -211,6 +219,14 @@ def _contradicts_bool(v: Scalar, num: bool) -> bool:
         return v not in (0, 1)
     x = try_number(v)
     return x is not None and math.isfinite(x) and x not in (0.0, 1.0)
+
+
+def _speaker(given: Sequence[Scalar]) -> Sequence[Scalar]:
+    """The one value that says for a list of what kind it is (``learn_per_call``): its first, or the
+    first number that is no switch where that one reads like a switch, as in ``[1, 40]``."""
+    if len(given) > 1 and _is_boolish(given[0]):
+        return [next(filter(contradicts_bool, given), given[0])]
+    return given[:1]
 
 
 def _render(v: Scalar) -> str:
@@ -267,12 +283,11 @@ class TypeInference:
         key = key_type(agent, tool, path)
         rec = self._get(key)
         change: TypeChange | None = None
-        for v in values:
-            if v is None:
-                continue
+        given = [v for v in values if v is not None]
+        for v in _speaker(given) if self._cfg.learn_per_call else given:
             if rec is None:
                 rec = TypeRecord(
-                    seed=xxhash.xxh64_intdigest(key.encode()),
+                    seed=xxhash.xxh64_intdigest(key.encode("utf-8", "surrogatepass")),
                     window=deque(maxlen=self._cfg.type_sticky_window),
                     reservoir_size=self._cfg.reservoir_size,
                 )

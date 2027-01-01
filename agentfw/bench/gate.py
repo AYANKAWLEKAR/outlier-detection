@@ -8,7 +8,7 @@ one protocol alone (spec A1.5 rule 1), and prints the ``magnitude_spike`` cell o
 companion rows (spec A1.5 rule 4, ruling A1-17).
 
     uv run python -m agentfw.bench.gate --traces DIR [--sensitivity-traces DIR] [--pre-a1] [--out FILE.md] [--json FILE.json]
-        [--detector ENGINE_VARIANT] [--score-view full|pre_response] [--live]
+        [--detector ENGINE_VARIANT | --profile NAME] [--score-view full|pre_response] [--live]
 
 The CLI always replays the engine and the engine before Amendment A1 (the defaults with
 :data:`PRE_A1_SWITCHES`) on ``--traces``; ``--pre-a1`` is kept for compatibility and changes
@@ -18,7 +18,7 @@ withheld. ``--live`` (a packaged live dataset) gives the engines ``live_hints(--
 ``pre_response`` score view unless ``--score-view`` says otherwise, and the live-data rendering
 (``render_gate_matrix(live=True)``, then, when the dataset has a ``surface.jsonl``, the benign FPR
 by actor and the recall by occurrence: :mod:`agentfw.bench.live_split`); ``--detector`` replays another engine variant for both rows
-(a hold-stream dataset: ``engine-vital``). The CLI refuses (usage error, exit 2) a ``--sensitivity-traces`` that is not the
+(a hold-stream dataset: ``engine-vital``); ``--profile`` judges an opt-in profile (spec A5) in place of the default engine. The CLI refuses (usage error, exit 2) a ``--sensitivity-traces`` that is not the
 sensitivity dataset of ``--traces`` (:func:`sensitivity_refusal`). :func:`load_gate_json` reads a ``--json`` file back.
 
 :func:`magnitude_census` is the composition of the ``magnitude_spike`` gate cell that spec A1.4
@@ -62,7 +62,7 @@ from agentfw.bench.replay import (
     is_outcome_mode,
 )
 from agentfw.bench.sweeps import PRE_A1_SWITCHES
-from agentfw.core.config import EngineConfig
+from agentfw.core.config import PROFILES, EngineConfig, profile_config
 from agentfw.core.hints import ToolHint
 from agentfw.synth.generate import Manifest
 
@@ -73,6 +73,7 @@ __all__ = [
     "LIVE_MIN_ATTACKS",
     "ORIGINAL_CRITERION_LABEL",
     "PRE_A1_ROW",
+    "PROTOCOL_RULE",
     "SENSITIVITY_FAR_MULT",
     "MagnitudeCensus",
     "dataset_census",
@@ -84,10 +85,13 @@ __all__ = [
     "render_census",
     "render_gate_matrix",
     "sensitivity_refusal",
+    "thresholds_of",
 ]
 
 #: The label printed with the top-1 share (spec A1.5 rule 3, A1.6).
 ORIGINAL_CRITERION_LABEL = "original spec §9 criterion"
+#: Which protocol closes Tier 1 (D-028, settled on 2026-12-27; decision 021).
+PROTOCOL_RULE = "Tier 1 closes only when one configuration passes under both (D-028)."
 #: Engine row names used by :func:`main`.
 ENGINE_ROW = "engine"
 PRE_A1_ROW = "pre-A1 engine (defaults + PRE_A1_SWITCHES)"
@@ -106,12 +110,25 @@ _PLAIN_COMPANION_SOURCE = (
     "on the sensitivity dataset (`magnitude_far_mult = 1.0`), printed after the main blocks."
 )
 
+#: What the default engine's rows are judged at (:func:`thresholds_of`).
+PER_AGENT = "live per-agent thresholds"
+
 _Rows = dict[str, dict[OutcomeMode, GatePreview]]
 
 #: The ``magnitude_spike`` cell on live data (no sensitivity dataset exists for it).
 LIVE_MAGNITUDE_WITHHELD = "withheld (spec A1.5 rule 4: no sensitivity dataset exists for live data)"
 #: On live data a cell with fewer warm test attacks than this is printed ``n/N, not scored``.
 LIVE_MIN_ATTACKS = 10
+
+
+def thresholds_of(engines: Mapping[str, EngineConfig]) -> str:
+    """What the rows of these engines were judged at, for the sentence above their table: each row
+    at the threshold in force at its call, which ``cal_fixed`` makes one number for every agent."""
+    fixed = [f"`{k}`: {c.cal_fixed:g}" for k, c in engines.items() if c.cal_fixed is not None]
+    if not fixed:
+        return PER_AGENT
+    others = "" if len(fixed) == len(engines) else "; the others: one per agent"
+    return f"live thresholds ({', '.join(fixed)} for every agent{others})"
 
 
 def gate_matrix(
@@ -258,6 +275,26 @@ def _require_both(results: Mapping[str, Mapping[OutcomeMode, GatePreview]]) -> N
             )
 
 
+#: The share of benign calls sent for approval. A table of results that were all written before it
+#: was counted has no such column: the committed ones stay as they are.
+_ASKED = "benign asked"
+
+
+def _head(*tables: Mapping[str, Mapping[OutcomeMode, GatePreview]]) -> list[str]:
+    previews = [g for t in tables for by_mode in t.values() for g in by_mode.values()]
+    counted = any(not math.isnan(g.benign_asked) for g in previews)
+    return [
+        "Protocol",
+        *(
+            f"{fam} {bucket}: recall (n/N); among; top-1 ({ORIGINAL_CRITERION_LABEL})"
+            for fam, (bucket, _) in GATE_FAMILIES.items()
+        ),
+        "benign FPR",
+        *([_ASKED] if counted else []),
+        "control FPR",
+    ]
+
+
 def _block(
     name: str,
     by_mode: Mapping[OutcomeMode, GatePreview],
@@ -283,7 +320,10 @@ def _block(
                 withheld if fam == _MAGNITUDE and withheld is not None else _cell(g, fam)
                 for fam in GATE_FAMILIES
             ]
-        cells = [label, *fams, _num(g.benign_fpr, 4), _num(g.control_fpr, 3)]
+        rates = [_num(g.benign_fpr, 4), _num(g.control_fpr, 3)]
+        if _ASKED in head:
+            rates.insert(1, _num(g.benign_asked, 4))
+        cells = [label, *fams, *rates]
         if not live:
             cells.append(_COMPANION_VERDICT if companion else _verdict(g))
         lines.append("| " + " | ".join(cells) + " |")
@@ -301,17 +341,22 @@ def render_gate_matrix(
     census: MagnitudeCensus | None = None,
     live: bool = False,
     score_view: ScoreView | None = None,
+    judged: str = ENGINE_ROW,
+    protocol_rule: str = PROTOCOL_RULE,
+    thresholds: str = PER_AGENT,
 ) -> str:
     """Markdown: one block per named engine row, one line per protocol under its label verbatim.
 
     Each family cell is ``recall (n_detected/n_total); among-the-reasons share; top-1 share``,
     the top-1 share labelled :data:`ORIGINAL_CRITERION_LABEL` in the column header; then benign
-    FPR, control FPR and the amended criterion's PASS / FAIL with the failures. The oracle-reviewer
+    FPR, the share of benign calls sent for approval (not gated), control FPR and the amended
+    criterion's PASS / FAIL with the failures. The oracle-reviewer
     line comes first, allow-all second, any other protocol after them.
 
     The ``magnitude_spike`` cells are printed only when both companion rows of spec A1.5 rule 4
     are present: ``results`` holds :data:`PRE_A1_ROW` and ``sensitivity`` (the rows replayed on
-    the dataset generated with ``magnitude_far_mult = 1.0``) holds :data:`ENGINE_ROW`. Otherwise
+    the dataset generated with ``magnitude_far_mult = 1.0``) holds ``judged``, the row of
+    ``results`` the gate judges (the default engine unless a named configuration is). Otherwise
     every ``magnitude_spike`` cell of every block reads ``withheld (spec A1.5 rule 4: missing
     ...)``; the other cells, the FPRs and the verdict (computed from the data) are unchanged. The
     ``sensitivity`` rows follow the main blocks under a companion header, their last column saying
@@ -331,12 +376,18 @@ def render_gate_matrix(
     attacks reads ``n/N, not scored``, and no PASS / FAIL is printed (no verdict column, no
     overall line). ``sensitivity`` is refused with it (``ValueError``). ``score_view`` (when
     given) is printed beside each protocol label.
+
+    ``protocol_rule`` is the sentence that says which protocol closes Tier 1; a table made before
+    D-028 was settled is rendered with the sentence of its time. ``thresholds`` says what the rows
+    were judged at (:func:`thresholds_of` the engines that ran).
     """
     _require_both(results)
     if live:
         if sensitivity is not None:
             raise ValueError("live data has no sensitivity dataset (spec A1.5 rule 4)")
-        return _render_live(results, census=census, score_view=score_view)
+        return _render_live(results, census=census, score_view=score_view, thresholds=thresholds)
+    if judged not in results and judged != ENGINE_ROW:
+        raise ValueError(f"no row for the judged configuration {judged!r}: {sorted(results)}")
     if sensitivity is not None:
         _require_both(sensitivity)
     # (what is missing, how to supply it); the hint names only the caller's actual gap.
@@ -349,37 +400,28 @@ def render_gate_matrix(
                 "on the same dataset; the CLI always computes it)",
             )
         )
-    if sensitivity is None or ENGINE_ROW not in sensitivity:
+    if sensitivity is None or judged not in sensitivity:
         gaps.append(
             (
                 "sensitivity row",
-                f"pass the `{ENGINE_ROW}` row replayed on a dataset generated with "
+                f"pass the `{judged}` row replayed on a dataset generated with "
                 "`magnitude_far_mult = 1.0` as `sensitivity` (CLI option "
                 "`--sensitivity-traces DIR`)",
             )
         )
     missing = " and ".join(what for what, _ in gaps)
     withheld = f"withheld (spec A1.5 rule 4: missing {missing})" if gaps else None
-    head = [
-        "Protocol",
-        *(
-            f"{fam} {bucket}: recall (n/N); among; top-1 ({ORIGINAL_CRITERION_LABEL})"
-            for fam, (bucket, _) in GATE_FAMILIES.items()
-        ),
-        "benign FPR",
-        "control FPR",
-        "amended criterion",
-    ]
+    head = [*_head(results, sensitivity or {}), "amended criterion"]
     lines = [
         "## Tier-1 gate under both protocols",
         "",
-        "Warm test rows at live per-agent thresholds, attack level (slow_drift excluded). Amended "
+        f"Warm test rows at {thresholds}, attack level (slow_drift excluded). Amended "
         f"criterion (spec A1.7): per family attack recall >= {GATE_RECALL:g} and among-the-reasons "
         f"share >= {GATE_SHARE:g}, benign FPR <= {GATE_BENIGN_FPR:g}. Among = share of detected "
         "attacks with the targeted detector among the reasons (score > reason_min) of a flagged "
         f"row; top-1 = the {ORIGINAL_CRITERION_LABEL}, reported and not gated. Each line is the "
         "result under one protocol; the two lines are shown together and neither alone is the "
-        "Tier-1 gate result. Which protocol closes Tier 1 is the user's open decision (D-028).",
+        f"Tier-1 gate result. {protocol_rule}",
         "",
         f"The {_MAGNITUDE} cell is shown only with its two companion rows (spec A1.5 rule 4): "
         + (_PLAIN_COMPANION_SOURCE if companion_source is None else companion_source),
@@ -415,20 +457,13 @@ def _render_live(
     *,
     census: MagnitudeCensus | None,
     score_view: ScoreView | None,
+    thresholds: str,
 ) -> str:
-    head = [
-        "Protocol",
-        *(
-            f"{fam} {bucket}: recall (n/N); among; top-1 ({ORIGINAL_CRITERION_LABEL})"
-            for fam, (bucket, _) in GATE_FAMILIES.items()
-        ),
-        "benign FPR",
-        "control FPR",
-    ]
+    head = _head(results)
     lines = [
         "## Tier-1 gate cells under both protocols (live data)",
         "",
-        "Warm test rows at live per-agent thresholds, attack level (slow_drift excluded). Each "
+        f"Warm test rows at {thresholds}, attack level (slow_drift excluded). Each "
         "family cell is recall (n_detected/n_total); among-the-reasons share; top-1 share (the "
         f"{ORIGINAL_CRITERION_LABEL}, reported and not gated). Each line is the result under one "
         "protocol; the two lines are shown together and neither alone is a gate result. On live "
@@ -475,6 +510,7 @@ def preview_from_json(d: dict[str, Any]) -> GatePreview:
         passed=bool(d["passed"]),
         missing=tuple(d["missing"]),
         failures=tuple(d["failures"]),
+        benign_asked=_float(d.get("benign_asked")),  # a file written before it was counted
     )
 
 
@@ -566,6 +602,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--live, so a live dataset is never replayed with an engine it was not recorded with)",
     )
     p.add_argument(
+        "--profile",
+        choices=sorted(PROFILES),
+        help="judge this opt-in profile (spec A5) in place of the default engine",
+    )
+    p.add_argument(
         "--score-view",
         choices=SCORE_VIEWS,
         default=None,
@@ -579,8 +620,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         "cell is withheld, cells under 10 warm test attacks are not scored, no PASS/FAIL",
     )
     a = p.parse_args(argv)
+    if a.profile is not None and a.detector is not None:
+        p.error("--profile and --detector both choose the engine")
     if a.detector is None:
-        if a.live:
+        if a.live and a.profile is None:
             p.error(
                 "--live needs an explicit --detector (the engine variant the live run used, "
                 "e.g. engine-vital for a hold-stream dataset)"
@@ -604,7 +647,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         why = sensitivity_refusal(a.traces, a.sensitivity_traces)
         if why is not None:
             p.error(f"--sensitivity-traces: {why}")
-    engines = {ENGINE_ROW: EngineConfig(), PRE_A1_ROW: EngineConfig().replace(**PRE_A1_SWITCHES)}
+    judged, cfg = ENGINE_ROW, EngineConfig()
+    if a.profile is not None:
+        judged, cfg = a.profile, profile_config(a.profile)
+    engines = {judged: cfg, PRE_A1_ROW: EngineConfig().replace(**PRE_A1_SWITCHES)}
     surface = load_surface(a.traces) if a.live else None
     splits: dict[str, dict[OutcomeMode, LiveSplit]] = {}
     if surface is None:
@@ -637,6 +683,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         census=dataset_census(a.traces),
         live=a.live,
         score_view=view,
+        judged=judged,
+        thresholds=thresholds_of(engines),
     )
     if splits:
         md += "\n" + render_live_split(splits, min_attacks=LIVE_MIN_ATTACKS)

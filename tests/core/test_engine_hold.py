@@ -449,7 +449,7 @@ def _nov_rec(eng: Engine, path: str) -> NoveltyRecord:
     return rec
 
 
-def _counts(eng: Engine, path: str) -> tuple[int, int, int]:
+def _counts(eng: Engine, path: str) -> tuple[int, float, int]:
     rec = _nov_rec(eng, path)
     return rec.n_total, rec.n_singletons, rec.n_distinct
 
@@ -963,9 +963,19 @@ NOT_TRAJECTORY: Final = frozenset(
         "vel_count_stat",
         "seq_prereq_graded",
         "seq_read_index",
+        "rule_block",
+        "strict_rules",
+        "seq_prereq_acyclic",
+        "lenient_reads",
+        "forget_refused",
+        "learn_per_call",
+        "ask_first_time",
+        "ask_while_learning",
         "cal_censor",
         "learn_flagged",
         "hold_cal",
+        "hold_from_start",
+        "hold_each_reason",
         "hold_nov_count",
         "hold_cal_est",
     }
@@ -980,10 +990,10 @@ def test_every_switch_of_the_config_is_trajectory_or_listed_as_not() -> None:
     switch other than off (``True`` for a bool, every other mode of a mode field) is listed here as
     lifted (:data:`HOLD_LIFTED`, the engine's ``_HOLD_LIFTED``) or refused (:data:`HOLD_REFUSED`),
     never both, and the engine agrees: a lifted pair builds under hold, a refused one raises. So a
-    switch or a mode value added later fails here until it is classified. ``vital``, which the
-    engine refuses by name, is the only detector beyond the v1 four. A switch of another kind (a
-    count or a rate where 0 is off) is not seen here: every trajectory switch so far is a bool or
-    a mode."""
+    switch or a mode value added later fails here until it is classified. ``vital``, which runs
+    with hold and is only reported, is the one detector beyond the v1 four. A switch of another
+    kind (a count or a rate where 0 is off) is not seen here: every trajectory switch so far is a
+    bool or a mode."""
     import dataclasses
 
     from agentfw.bench.registry import TRAJ_SWITCHES

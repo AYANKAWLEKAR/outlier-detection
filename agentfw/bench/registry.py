@@ -10,7 +10,7 @@ from typing import Any
 from agentfw.bench.baselines.isolation_forest import IsolationForestBaseline
 from agentfw.bench.baselines.llm_judge import LlmJudge
 from agentfw.bench.baselines.random_ import RandomDetector
-from agentfw.bench.baselines.static_threshold import StaticThreshold
+from agentfw.bench.baselines.static_threshold import CheckedThreshold, StaticThreshold
 from agentfw.bench.dataset import load_schema_hints
 from agentfw.bench.protocol import Detector
 from agentfw.core.config import EngineConfig
@@ -64,6 +64,7 @@ def _engine(
 DETECTORS: dict[str, Callable[..., Detector]] = {
     "random": RandomDetector,
     "static_threshold": StaticThreshold,
+    "static_threshold_checked": CheckedThreshold,
     "isolation_forest": IsolationForestBaseline,
     "llm_judge": LlmJudge,
     "engine": _engine(),

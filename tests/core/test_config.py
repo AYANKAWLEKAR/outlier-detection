@@ -62,7 +62,16 @@ GATE_SWITCH_DEFAULTS: dict[str, object] = {
     "cal_censor": "none",
     "cal_censor_min_n": 0,
     "cal_warm_ceiling": None,  # opt-in, 2026-12-24
+    "cal_fixed": None,  # opt-in, 2026-12-27
     "seq_read_index": False,  # opt-in, 2026-12-25
+    "rule_block": False,  # opt-in, 2026-12-26
+    "strict_rules": False,  # opt-in, 2026-12-27
+    "seq_prereq_acyclic": False,  # opt-in, 2026-12-28, as the next four
+    "lenient_reads": False,
+    "forget_refused": False,
+    "learn_per_call": False,
+    "ask_first_time": False,
+    "ask_while_learning": False,
 }
 
 # User decision 2026-11-10 (decision 008, "User decision"): three engine switches on by default.
@@ -97,6 +106,8 @@ A2_DEFAULTS: dict[str, object] = {
     "learn_flagged": "all",
     "hold_cal": "theta",
     "hold_warm_n": 500,
+    "hold_from_start": False,  # opt-in, 2026-12-27
+    "hold_each_reason": False,  # opt-in, 2026-12-28
     "hold_min_sessions": 3,
     "hold_min_days": 3,
     "hold_max_keys": 4096,

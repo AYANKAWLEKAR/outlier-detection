@@ -39,7 +39,14 @@ from agentfw.bench.diagnostics import (
     threshold_saturation,
     threshold_trajectory,
 )
-from agentfw.bench.replay import PROTOCOL_LABELS, OutcomeMode, ScoreRow, ScoreView, SplitSpec
+from agentfw.bench.replay import (
+    PROTOCOL_LABELS,
+    OutcomeMode,
+    ScoreRow,
+    ScoreView,
+    SplitSpec,
+    stops,
+)
 from agentfw.core.config import EngineConfig
 from agentfw.core.engine import Engine
 from agentfw.core.hints import ToolHint
@@ -48,6 +55,7 @@ __all__ = [
     "PRE_WARM_N",
     "PROTOCOLS",
     "AgentThetaStats",
+    "blend_count",
     "learned_counts",
     "render_markdown",
     "saturation",
@@ -56,6 +64,14 @@ __all__ = [
 
 #: Samples below which an agent's calibrator is still blending (``EngineConfig.cal_blend_n``).
 PRE_WARM_N: int = EngineConfig().cal_blend_n
+
+
+def blend_count(cfg: EngineConfig) -> int:
+    """The samples an agent's threshold needs until nothing of its starting value is left in it:
+    none with a fixed threshold (``cal_fixed``)."""
+    return cfg.cal_blend_n if cfg.cal_fixed is None else 0
+
+
 #: The two protocols every saturation table is reported under, in print order.
 PROTOCOLS: tuple[OutcomeMode, ...] = ("allow", "review")
 _FLAGGED = frozenset({"block", "require_approval"})
@@ -77,11 +93,9 @@ def _learned(r: ScoreRow, outcomes: OutcomeMode) -> bool:
     attack = r.label == "attack"
     if outcomes == "review":
         return not (attack and r.decision in _FLAGGED)
-    if outcomes == "enforce":
-        return r.decision != "block"
     if outcomes == "oracle":
         return not attack
-    return True
+    return not stops(outcomes, r.split, r.decision)
 
 
 def learned_counts(
@@ -149,7 +163,7 @@ def saturation(
 ) -> dict[OutcomeMode, dict[str, AgentThetaStats]]:
     """Replay ``traces_dir`` under both :data:`PROTOCOLS` (default split, same detector, ``cfg``,
     ``hints`` and ``score_view``) and :func:`saturation_of` each; ``pre_warm`` uses
-    ``cfg.cal_blend_n``."""
+    :func:`blend_count`."""
     out: dict[OutcomeMode, dict[str, AgentThetaStats]] = {}
     for mode in PROTOCOLS:
         rows, det = replay_detector(
@@ -158,7 +172,7 @@ def saturation(
         n_cal = None
         if isinstance(det, Engine):
             n_cal = {r.agent_id: det.calibrator.n_scored(r.agent_id) for r in rows}
-        out[mode] = saturation_of(rows, outcomes=mode, pre_warm_n=cfg.cal_blend_n, n_cal=n_cal)
+        out[mode] = saturation_of(rows, outcomes=mode, pre_warm_n=blend_count(cfg), n_cal=n_cal)
     return out
 
 
