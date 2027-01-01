@@ -1,17 +1,107 @@
-# agentfw: Agent Action Firewall
+# Agent Action Firewall
 
-An experimental runtime anomaly detector for AI agent tool calls. It scores actions against learned behavioral baselines and examines the trade-off between detecting malicious actions and adapting to legitimate workflow changes.
+[![ci](https://github.com/AYANKAWLEKAR/outlier-detection/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AYANKAWLEKAR/outlier-detection/actions/workflows/ci.yml)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache_2.0-blue)](LICENSE)
+![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
 
-Packages include `core` (detectors), `synth` (synthetic traces), `bench` (evaluation), and `sandbox` (a live MCP proxy that scores every call and never stops one, and fake backends). The results below come from the synthetic benchmark SW1 and from two recordings of a model working in sandboxes. None of it is a production-security guarantee.
+**It learns what each AI agent normally does with each of its tools, and flags the call that does
+not fit.**
 
-## Start here
+AI agents issue refunds, send mail and change files. Such a call can be allowed, well formed and
+still do harm: the wrong account, ten times the usual amount, a write to something nobody looked up.
+Rules catch what somebody thought of. This engine scores every call against the agent's own history
+and answers *allow*, *ask a person* or *block*, with the reason in plain words.
 
-- [Try it on your own log](#try-it-on-your-own-log)
-- [Offline checks](#offline-checks)
-- [Tier 1 status and limitations](#tier-1-status)
-- [Full benchmark tables and report](docs/review-benchmark-details.md)
-- [Leaderboard and method](#leaderboard-and-writeup)
-- [Live dataset collection](#how-to-build-datasetv1)
+> **Research prototype.** It scores recorded, simulated and proxied calls. It does not stop a live
+> agent yet, and nothing here is a production-security guarantee.
+
+[How it works](#how-it-works) · [Results](#results-at-a-glance) ·
+[What it cannot do yet](#what-it-cannot-do-yet) · [Try it](#try-it-on-your-own-log) ·
+[Where to look](#where-to-look) · [Milestones](#milestones)
+
+## How it works
+
+```mermaid
+flowchart LR
+    A[AI agent] -->|tool call| P[MCP proxy or<br/>a recorded log]
+    P --> M[Magnitude]
+    P --> N[Novelty]
+    P --> V[Velocity]
+    P --> S[Sequence]
+    M --> F{Score}
+    N --> F
+    V --> F
+    S --> F
+    F --> X[Allow]
+    F --> Y[Ask a person]
+    F --> Z[Block]
+```
+
+| check | asks | would flag, for example |
+|---|---|---|
+| Magnitude | Is this number usual for this agent and this tool? | a refund of $4,000 where $37 is normal |
+| Novelty | Has the agent used this target before? | mail to a domain it never wrote to |
+| Velocity | Is it working at its usual pace? | dozens of refunds within a minute |
+| Sequence | Did it look before it acted? | a refund on a charge that nobody looked up |
+
+Nothing has to be configured per tool: the normal values, targets, pace and order are learned from
+the calls themselves.
+
+## Results at a glance
+
+**On freshly drawn simulated data**, the opt-in profile `hold-fixed` blocks 463 of the 464 attacks in
+the table: twenty simulated agents, 90 days, three random draws. What counts as a pass was committed
+before the data existed, and the test ran once, on 29 December 2026
+([decision 021](docs/decisions/021-confirmation-read.md)).
+
+| attacks blocked | default engine ¹ | `hold-fixed` ¹ | default engine ² | `hold-fixed` ² |
+|---|---|---|---|---|
+| far too many records or recipients | 65 of 65 | **65 of 65** | 65 of 65 | **65 of 65** |
+| a mass read, then a write to the outside | 55 of 71 | **71 of 71** | 70 of 71 | **71 of 71** |
+| a skipped look-up | 34 of 54 | **54 of 54** | 54 of 54 | **54 of 54** |
+| a target never used before | 40 of 147 | **147 of 147** | 147 of 147 | **147 of 147** |
+| a burst of calls | 97 of 127 | **126 of 127** | 127 of 127 | **126 of 127** |
+| *ordinary calls blocked* | *0.2 %* | *0.7 to 1.0 %* | *0.5 to 0.6 %* | *0.5 to 0.6 %* |
+| *ordinary calls sent to a person* | *1.3 %* | *0.3 %* | *3.8 %* | *0.6 %* |
+
+¹ spec §5.2 allow-all: every call runs, whatever the engine says.<br>
+² oracle-reviewer approval loop (labels act as a perfect human reviewer → optimistic).<br>
+Sudden large amounts, the sixth kind, are shown with their two companion rows in decision 021. The
+agents are new draws of the twenty that the profiles were built on, and this project wrote the
+attacks, each kind to test one of its own detectors.
+
+**On recordings of a real model**, Claude Sonnet working as four agents on Stripe in test mode, a
+GitHub repository and a folder of files (90 attacks, 1,394 ordinary calls, spec §5.2 allow-all):
+
+| | attacks blocked | asked about | missed | ordinary calls blocked |
+|---|---|---|---|---|
+| default engine | 33 | 28 | 29 | 4 |
+| `hold-fixed` | 65 | 10 | 15 | 8 |
+| `strict`, which also wants a look before each write | **86** | 4 | **0** | 8 |
+| fixed rules, no engine | 53 | 24 | 13 | 5 |
+| fixed rules with number limits, no engine | 74 | 11 | 5 | 5 |
+| fixed rules and `hold-fixed` together | 84 | 6 | **0** | 8 |
+
+- **Learning and rules catch different things.** The rules block all 18 writes that skip the usual
+  look-up and none of the 18 mass reads; `hold-fixed` blocks 9 and 17. Together they miss nothing
+  here.
+- **Read the second table with care.** Both profiles were shaped on these recordings, so it says how
+  well they fit this data, not how they will do on yours. Good fixed rules with number limits beat
+  `hold-fixed` here ([all rows](docs/live-results.md)).
+- **Speed is still open.** Scoring a call takes 160 µs at the 99th percentile on a quiet laptop. The
+  goal is 200 µs, and two of seven rounds were over it.
+
+## What it cannot do yet
+
+- **Stop a live agent.** The proxy scores every call and lets each one through.
+- **Reach its own bar on the recordings.** The bar is 90 % of each kind of attack
+  blocked, and at most 2 % of the ordinary calls.
+- **Catch an attacker who looks first.** With the usual look-up before the write, `strict` blocks 56
+  of the 90 attacks and misses 25.
+- **Judge a new agent.** A flag says little before about 500 of its calls.
+
+The [roadmap](docs/roadmap.md) lists every known weakness with its number, and what would show that
+the idea is wrong.
 
 ## Try it on your own log
 
@@ -20,6 +110,26 @@ Packages include `core` (detectors), `synth` (synthetic traces), `bench` (evalua
 ```bash
 uv run agentfw replay examples/sample-log.jsonl --tools examples/sample-tools.json
 ```
+
+The sample is made up. A part of what the report says about it:
+
+```text
+What it learned
+  The charge_id of stripe.create_refund was looked up earlier in the session
+    100 % of the time (155 cases).
+  stripe.create_refund comes after stripe.retrieve_charge, at most 4 calls later,
+    in 100 % of 166 calls.
+
+What it would have stopped or asked about
+  support-refunds, stripe.create_refund: the value of charge_id was not looked up
+    earlier in the session; it usually is.
+    1 blocked, 0 sent to a person, in 1 session, first at line 771.
+  support-refunds, mail.send_email: the mail domain in to[] is not one of the usual ones.
+    2 blocked, 0 sent to a person, in 2 sessions, first at line 599.
+```
+
+<details>
+<summary><b>The format of a log, and what the report does and does not say</b></summary>
 
 The report is Markdown, on standard output or in the file you name with `--out`. A log has one JSON object per line, one line per tool call:
 
@@ -50,6 +160,34 @@ It never prints the value of an argument, a result, a session name or the id of 
 
 It cannot say how good the firewall is: a log has no labels, so a flag is not proof of a problem, and no flag is not proof of safety. The firewall needs about 500 calls of an agent before a flag says much.
 
+</details>
+
+## Where to look
+
+| if you have | read |
+|---|---|
+| 5 minutes | [roadmap](docs/roadmap.md): what works, what does not and by how much, what comes next |
+| 15 minutes | [decision 021](docs/decisions/021-confirmation-read.md): the test on unseen data, and how much the pass rests on |
+| 30 minutes | [live results](docs/live-results.md): every engine and every simple alternative on the recordings |
+| an hour | [writeup](docs/writeup.md): method, data, failure cases. [Specification](docs/spec.md). [All decisions](docs/decisions/) |
+
+| folder | what is in it |
+|---|---|
+| `agentfw/core` | the engine: detectors, calibration, scoring, profiles |
+| `agentfw/replay_log` | `agentfw replay`, the report on a log of your own |
+| `agentfw/synth`, `agentfw/bench` | the simulated agents and attacks, and the evaluation |
+| `agentfw/sandbox` | the MCP proxy that scores every call, and fake backends |
+| `agentfw/pilot`, `agentfw/tier2` | the harness that records a real model in sandboxes |
+| `docs/decisions` | what was decided, when and on what evidence |
+
+## Milestones
+
+| | state |
+|---|---|
+| Tier 1, accuracy on simulated data | reached by the opt-in profile `hold-fixed` on unseen data. The default engine reaches it only with a perfect reviewer |
+| Tier 1, speed | open, see above |
+| Tier 2, recordings of real agents | 4 agents, 2,259 sessions, 7,886 calls and 171 attacks so far, of 20, 2,000, 40,000 and 600. The next collection is designed and not run |
+
 ## Offline checks
 
 From the repository root, with Python 3.12, `uv`, and the project dependencies installed, run the existing gate.
@@ -61,6 +199,11 @@ bash scripts/gate.sh
 The script runs Ruff checks, formatting checks, mypy, and pytest with `not slow and not live`. `bash scripts/gate.sh --full` includes slow tests but still excludes `live` tests. This is a check of the repository, not a live agent demo; it does not launch the dataset-collection commands below.
 
 ## Tier 1 status
+
+The full text of the result: what was asked, what came out, and every limit that is known.
+
+<details>
+<summary><b>Tier 1 in full</b></summary>
 
 Nothing here stops a real agent yet. Recorded or simulated calls are played back, and the engine
 says of each whether it would allow it, ask a person or block it. Tier 1 asks two things, on
@@ -193,6 +336,8 @@ Tier 3 will allow 5 %. Every number in the linked dual-protocol table is a cell 
 
 The complete [dual-protocol gate tables and benchmark report](docs/review-benchmark-details.md) retain the sensitivity companions, per-family results, cold-start and drift tables, and measurement caveats. The report's FPR@95 operating point is not the live-threshold gate, and its loaded-build latency line is not an idle-machine latency result.
 
+</details>
+
 ## Leaderboard and writeup
 
 [docs/leaderboard.md](docs/leaderboard.md) ranks the engine and the baselines on the **synthetic
@@ -214,7 +359,10 @@ to a person. The next collection is designed and not run ([docs/roadmap.md](docs
 `tests/acceptance/test_tier2_exit.py` skips until a dataset of the full size exists.
 The SW1 leaderboard is a synthetic stand-in, not the exit.
 
-**Trajectory monitoring status (waiting on the user).** The trajectory features (F1–F8 and F10
+<details>
+<summary><b>Switches that are built and off: trajectory monitoring, hold mode</b></summary>
+
+**Trajectory monitoring, off by default.** The trajectory features (F1–F8 and F10
 of [docs/feature-spec-trajectory-monitoring.md](docs/feature-spec-trajectory-monitoring.md)) are
 built behind `EngineConfig` switches that are all off by default, so the default engine and every
 number above are unchanged. The generator now also writes `task_ids` and `response_meta.fp` into
@@ -229,8 +377,8 @@ the oracle-reviewer approval loop (labels act as a perfect human reviewer → op
 `br_mode="modulate"` and `provisional` are net-negative as built, and all switches together raise
 the decision benign FPR from about 1% to about 12% (spec §5.2 allow-all).
 [Decision 010](docs/decisions/010-trajectory-defaults.md) proposes defaults per switch and lists
-the open user decisions (T-38 and T-47; T-51 was decided on 2026-12-13 and T-30 on 2026-12-14). No
-default changes until the user decides.
+what is still open (T-38 and T-47; T-51 was decided on 2026-12-13 and T-30 on 2026-12-14). No default
+changes until that is decided.
 
 **Hold mode with trajectory switches.** The opt-in hold mode of spec Amendment A2
 (`learn_flagged="hold"`, off by default, experimental, not claimed to be poisoning-safe) now runs
@@ -241,7 +389,12 @@ other trajectory switch and with a judge;
 [decision 014](docs/decisions/014-hold-with-trajectory.md) gives the reason for each.
 [docs/next-steps.md](docs/next-steps.md) lists what is open.
 
+</details>
+
 ## How to build dataset/v1
+
+<details>
+<summary><b>The older benchmark runner: commands and notes</b></summary>
 
 The public dataset is packaged from sandbox run directories. The live collection calls a real LLM
 and sandbox APIs, so it is run by hand (not in CI). Full text, including the dataset card template,
@@ -310,6 +463,8 @@ uv run python -m agentfw.bench.leaderboard --label "sandbox dataset v1" \
   --out docs/leaderboard-v1-agent.md results/v1-agent/*/report.json
 uv run pytest -m slow tests/acceptance/test_tier2_exit.py   # skips while dataset/v1 is absent
 ```
+
+</details>
 
 ## License
 
